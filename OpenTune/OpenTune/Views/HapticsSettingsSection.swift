@@ -33,24 +33,29 @@ struct HapticsSettingsSection: View {
 
     @ViewBuilder
     private var systemStatusRow: some View {
+        // Status symbols are Apple's designated Music Haptics symbols
+        // (developer.apple.com/documentation/mediaaccessibility/music-haptics):
+        // .note = active, .note.slash = paused, .exclamationmark.triangle =
+        // unavailable. "Checking" has no designated symbol, so it uses the
+        // note in a secondary style while the availability check is in flight.
         if !haptics.isSupported {
-            Label("This device doesn't support haptics.", systemImage: "waveform")
+            Label("This device doesn't support haptics.", systemImage: "apple.haptics.and.exclamationmark.triangle")
                 .foregroundStyle(.secondary)
         } else if !haptics.systemSettingOn {
-            Label("Turn on Music Haptics in Settings → Accessibility → Music Haptics.", systemImage: "waveform")
+            Label("Turn on Music Haptics in Settings → Accessibility → Music Haptics.", systemImage: "apple.haptics.and.music.note.slash")
                 .foregroundStyle(.secondary)
         } else if haptics.activeMode == .system {
-            Label("Playing Apple's haptic track for this song.", systemImage: "waveform")
+            Label("Playing Apple's haptic track for this song.", systemImage: "apple.haptics.and.music.note")
         } else if !haptics.currentTrackHasISRC {
-            Label("This recording has no ISRC, so Apple can't match a haptic track to it.", systemImage: "waveform")
+            Label("This recording has no ISRC, so Apple can't match a haptic track to it.", systemImage: "apple.haptics.and.exclamationmark.triangle")
                 .foregroundStyle(.secondary)
         } else if haptics.systemHapticTrackAvailable == false {
-            Label("Apple has no haptic track for this recording.", systemImage: "waveform")
+            Label("Apple has no haptic track for this recording.", systemImage: "apple.haptics.and.exclamationmark.triangle")
                 .foregroundStyle(.secondary)
         } else if haptics.systemHapticTrackAvailable == true {
-            Label("Apple has a haptic track for this song.", systemImage: "waveform")
+            Label("Apple has a haptic track for this song.", systemImage: "apple.haptics.and.music.note")
         } else {
-            Label("Checking for a haptic track…", systemImage: "waveform")
+            Label("Checking for a haptic track…", systemImage: "apple.haptics.and.music.note")
                 .foregroundStyle(.secondary)
         }
     }
