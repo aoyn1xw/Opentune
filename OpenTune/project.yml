@@ -67,6 +67,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio, processing]
+        MusicHapticsSupported: true
         BGTaskSchedulerPermittedIdentifiers:
           - com.opentune.downloads.refresh
         ITSAppUsesNonExemptEncryption: false

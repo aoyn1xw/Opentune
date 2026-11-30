@@ -887,6 +887,20 @@ final class Player: ObservableObject {
     var isEqualizerActive: Bool { eqEnabled && isUsingAudioEngine }
 
     var current: Song? { queueState.current }
+    /**
+     * The ISRC of the current song, when the catalogue carries one.
+     *
+     * Music Haptics identifies the recording through the ISRC published in
+     * the Now Playing info (`MPNowPlayingInfoPropertyInternationalStandardRecordingCode`).
+     * `Song` has no ISRC field today — YouTube Music results carry none —
+     * so this is nil for every catalog track until an ISRC enrichment lands
+     * (the iTunes Search lookup in the provider design is the natural
+     * source). This property is the seam that enrichment plugs into;
+     * `updateNowPlaying()` writes it whenever it is non-nil, and
+     * `MusicHapticsManager` reads it to report honestly whether system
+     * haptics can identify the current track.
+     */
+    var currentSongISRC: String? { nil }
     var upNext: ArraySlice<Song> { queueState.upNext }
 
     private var player = AVPlayer()
@@ -2608,6 +2622,8 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(speed),
         ]
         if let album = song.albumName { info[MPMediaItemPropertyAlbumTitle] = album }
+        // Music Haptics matches the recording by ISRC; nil today (see `currentSongISRC`).
+        if let isrc = currentSongISRC { info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc }
         let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo
         if artworkFor == song.videoId, let art = existing?[MPMediaItemPropertyArtwork] { info[MPMediaItemPropertyArtwork] = art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
