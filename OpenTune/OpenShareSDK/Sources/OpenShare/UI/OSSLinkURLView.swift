@@ -94,7 +94,7 @@ struct OSSLinkURLView: View {
                 imageData: customArtworkData, url: customArtworkData == nil ? coordinator.sourceArtworkURL : nil,
                 size: OSMetrics.coverArtwork, symbol: "music.note.list"
             )
-            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+            .shadow(color: .primary.opacity(0.18), radius: 14, y: 6)
             .accessibilityHidden(false)
             .accessibilityElement()
             .accessibilityLabel(coverDescription)
@@ -276,16 +276,15 @@ struct OSSLinkURLView: View {
                         .controlSize(.small)
                         .accessibilityLabel("Checking link")
                 }
-                if coordinator.urlText.isEmpty {
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let pasted = strings.first else { return }
-                        Task { @MainActor in
-                            coordinator.urlText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
+                PasteButton(payloadType: String.self) { strings in
+                    guard let pasted = strings.first else { return }
+                    Task { @MainActor in
+                        coordinator.urlText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
-                    .labelStyle(.iconOnly)
-                    .accessibilityLabel("Paste link from clipboard")
-                } else {
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityLabel("Paste link from clipboard")
+                if !coordinator.urlText.isEmpty {
                     Button {
                         coordinator.clearURL()
                         focus = .url

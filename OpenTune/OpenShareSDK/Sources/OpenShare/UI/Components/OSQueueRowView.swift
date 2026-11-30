@@ -44,6 +44,12 @@ struct OSQueueRowView: View {
                 Spacer(minLength: OSMetrics.spacingS)
                 OSStatusBadge(state: item.state)
             }
+            // Only the header is one VoiceOver element: the expanded error area below
+            // (including its Retry button) stays separate so it remains reachable.
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint(item.state == .error ? "Double tap for error details" : "")
+            .accessibilityAddTraits(item.state == .error ? .isButton : [])
             if isExpanded, item.state == .error {
                 expandedError
             }
@@ -54,10 +60,6 @@ struct OSQueueRowView: View {
             guard item.state == .error else { return }
             isExpanded.toggle()
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(item.state == .error ? "Double tap for error details" : "")
-        .accessibilityAddTraits(item.state == .error ? .isButton : [])
     }
 
     private var subtitle: String {

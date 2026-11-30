@@ -80,9 +80,9 @@ struct OSTransferFinishedView: View {
                     url: coordinator.customArtworkData == nil ? coordinator.session?.playlistArtwork?.url : nil,
                     size: OSMetrics.coverArtwork, symbol: "music.note.list"
                 )
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                .shadow(color: .primary.opacity(0.18), radius: 14, y: 6)
                 Image(systemName: result.outcome.symbolName)
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.largeTitle.bold())
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, result.outcome.color)
                     .background(Circle().fill(OSColor.groupedBackground).padding(-3))
@@ -400,7 +400,17 @@ struct OSTransferFinishedView: View {
         }
         .padding(.vertical, OSMetrics.spacingS)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Done, \(transferred.source.title), \(transferred.source.artistText)")
+        .accessibilityLabel(transferredAccessibilityLabel(transferred))
+    }
+
+    /** VoiceOver reads the same "Added as:" destination title sighted users see. */
+    private func transferredAccessibilityLabel(_ transferred: OpenShareTransferredTrack) -> String {
+        var parts = ["Done", transferred.source.title]
+        if !transferred.source.artistText.isEmpty { parts.append(transferred.source.artistText) }
+        if Self.differs(transferred) {
+            parts.append("Added as: \(transferred.destination.title)\(transferred.destination.artistText.isEmpty ? "" : " – \(transferred.destination.artistText)")")
+        }
+        return parts.joined(separator: ", ")
     }
 
     /** Whether the destination track's name differs enough from the source's to be worth showing. */

@@ -42,7 +42,7 @@ public struct OpenShareTransferView: View {
     public var body: some View {
         NavigationStack {
             content
-                .osAnimation(.smooth, value: coordinator.screen)
+                .osAnimation(.osSmooth, value: coordinator.screen)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
@@ -91,6 +91,7 @@ public struct OpenShareTransferView: View {
                 .transition(.opacity)
             } else {
                 ProgressView()
+                    .accessibilityLabel("Loading transfer results")
             }
         }
     }

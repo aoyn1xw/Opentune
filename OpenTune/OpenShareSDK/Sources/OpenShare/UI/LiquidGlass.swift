@@ -144,8 +144,32 @@ extension View {
     }
 
     /** Animates [value] changes, or applies them instantly when Reduce Motion is on. */
-    func osAnimation<V: Equatable>(_ animation: Animation = .snappy, value: V) -> some View {
+    func osAnimation<V: Equatable>(_ animation: Animation = .osDefault, value: V) -> some View {
         modifier(OSMotionAwareAnimation(animation: animation, value: value))
+    }
+}
+
+extension Animation {
+    /**
+     * The snappy spring on iOS 17+ / macOS 14+, a plain ease on earlier systems.
+     * `Animation.snappy` doesn't exist below iOS 17, so the preset is chosen behind
+     * an availability check here instead of being spelled out at a call site.
+     */
+    static var osDefault: Animation {
+        if #available(iOS 17.0, macOS 14.0, visionOS 1.0, *) {
+            .snappy
+        } else {
+            .easeInOut
+        }
+    }
+
+    /** The smooth spring on iOS 17+ / macOS 14+, a plain ease on earlier systems. */
+    static var osSmooth: Animation {
+        if #available(iOS 17.0, macOS 14.0, visionOS 1.0, *) {
+            .smooth
+        } else {
+            .easeInOut
+        }
     }
 }
 
