@@ -12,9 +12,9 @@ import FoundationNetworking
  * transfer methods exist for command-line tools, automation, tests and platforms without SwiftUI.
  */
 public final class OpenShareClient: Sendable {
-    /** Source providers this client can use. Register more at any time. */
-    public let registry: OpenShareProviderRegistry
-    public let storage: OpenShareStorage
+    /** Source providers this client can use. Register more at any time. Kept in-package: applications use `register(_:)` and `provider(for:)`. */
+    package let registry: OpenShareProviderRegistry
+    package let storage: OpenShareStorage
 
     package let store: TransferSessionStore
     package let http: OpenShareHTTPClient
@@ -36,6 +36,7 @@ public final class OpenShareClient: Sendable {
         resolver = OpenSharePlaylistResolver(registry: registry, session: urlSession)
         try? storage.prepare()
         storage.removeTemporaryFiles()
+        Task { await store.pruneStorage() }
     }
 
     // MARK: - Providers

@@ -117,16 +117,16 @@ struct OpenSharePublicPageFetcher: Sendable {
  * the playlist *may* contain more; that is `possiblyTruncated`, never a claim of
  * completeness. The transfer engine compares this against what it retrieved.
  */
-public struct SpotifyEmbedRetrieval: Sendable, Hashable {
-    public var tracks: [OpenShareTrack]
-    public var title: String
-    public var artwork: OpenShareArtwork?
+package struct SpotifyEmbedRetrieval: Sendable, Hashable {
+    package var tracks: [OpenShareTrack]
+    package var title: String
+    package var artwork: OpenShareArtwork?
     /** True when exactly 100 tracks were read — the embed page's cap — or a total was found and fewer tracks were read. */
-    public var possiblyTruncated: Bool
+    package var possiblyTruncated: Bool
     /** A total track count found on the page, when the page states one. Nil in practice: the embed page shows none. */
-    public var expectedTotal: Int?
+    package var expectedTotal: Int?
 
-    public init(tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool, expectedTotal: Int? = nil) {
+    package init(tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool, expectedTotal: Int? = nil) {
         self.tracks = tracks
         self.title = title
         self.artwork = artwork
@@ -159,11 +159,11 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
     public var urlPatterns: [OpenShareURLPattern] { SpotifyLinkParser.urlPatterns }
 
     /** `OpenSharePlaylist.metadata` key: `true` when the embed page may have held more tracks than were read. */
-    public static let possiblyTruncatedMetadataKey = "possiblyTruncated"
+    package static let possiblyTruncatedMetadataKey = "possiblyTruncated"
     /** `OpenSharePlaylist.metadata` key: a total track count stated on the page, when one was found. */
-    public static let expectedTotalMetadataKey = "expectedTotal"
+    package static let expectedTotalMetadataKey = "expectedTotal"
     /** Most tracks the embed page lists. */
-    public static let embedTrackLimit = 100
+    package static let embedTrackLimit = 100
     /** Longest embed page read (the page is small; anything larger is not a playlist page). */
     static let maxEmbedPageBytes = 512 * 1024
     /** Longest oEmbed response read. */

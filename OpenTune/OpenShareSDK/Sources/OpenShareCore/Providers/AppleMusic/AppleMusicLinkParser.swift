@@ -8,12 +8,12 @@ import Foundation
  * Foundation-only, so it also runs on Linux; Apple Music retrieval is page-based
  * (`AppleMusicPageProvider`), not MusicKit.
  */
-public enum AppleMusicLinkParser {
+package enum AppleMusicLinkParser {
     /** Hosts Apple Music links are served from. */
-    public static let hosts: [String] = ["music.apple.com", "embed.music.apple.com", "geo.music.apple.com", "itunes.apple.com"]
+    package static let hosts: [String] = ["music.apple.com", "embed.music.apple.com", "geo.music.apple.com", "itunes.apple.com"]
 
     /** Link shapes for "supported links" UI. */
-    public static let urlPatterns: [OpenShareURLPattern] = [
+    package static let urlPatterns: [OpenShareURLPattern] = [
         OpenShareURLPattern(hosts: hosts, example: "https://music.apple.com/us/playlist/…/pl.…"),
         OpenShareURLPattern(hosts: hosts, example: "https://music.apple.com/us/album/…/…"),
         OpenShareURLPattern(hosts: hosts, example: "https://music.apple.com/library/playlist/p.…"),
@@ -23,7 +23,7 @@ public enum AppleMusicLinkParser {
     private static let notPlaylist = OpenShareError.notAPlaylist(reason: "That Apple Music link doesn't point to a playlist or album.")
 
     /** Classifies [input]: an Apple Music playlist, library playlist or album; a rejected Apple Music link; or not Apple Music at all. */
-    public static func recognize(_ input: String) -> OpenShareLinkRecognition {
+    package static func recognize(_ input: String) -> OpenShareLinkRecognition {
         guard case let .success(link) = OpenShareLinkSyntax.parseHTTPS(input, bareHosts: Set(hosts)), hosts.contains(link.host) else {
             return .notRecognized
         }
@@ -104,17 +104,17 @@ public enum AppleMusicLinkParser {
     }
 
     /** "pl." followed by 1–64 of [A-Za-z0-9-] (public user playlists are "pl.u-…"). */
-    public static func isCatalogPlaylistID(_ text: String) -> Bool {
+    package static func isCatalogPlaylistID(_ text: String) -> Bool {
         text.hasPrefix("pl.") && isIDBody(text.dropFirst(3))
     }
 
     /** "p." followed by 1–64 of [A-Za-z0-9-]: a playlist in someone's own library. */
-    public static func isLibraryPlaylistID(_ text: String) -> Bool {
+    package static func isLibraryPlaylistID(_ text: String) -> Bool {
         text.hasPrefix("p.") && isIDBody(text.dropFirst(2))
     }
 
     /** 1–20 decimal digits: a catalog album or song id. */
-    public static func isNumericID(_ text: String) -> Bool {
+    package static func isNumericID(_ text: String) -> Bool {
         (1...20).contains(text.utf8.count) && text.unicodeScalars.allSatisfy(OpenShareLinkSyntax.isASCIIDigit)
     }
 

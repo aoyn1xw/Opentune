@@ -1,7 +1,7 @@
 import Foundation
 
 /** Apple Music's content advisory for a song or music video. */
-public enum AppleMusicContentRating: String, Codable, Hashable, Sendable {
+package enum AppleMusicContentRating: String, Codable, Hashable, Sendable {
     case explicit, clean
 }
 
@@ -9,25 +9,25 @@ public enum AppleMusicContentRating: String, Codable, Hashable, Sendable {
  * One playlist or album track as MusicKit reported it: a MusicKit-independent mirror, so the
  * mapping into `OpenShareTrack` can be tested without MusicKit (and on Linux).
  */
-public struct AppleMusicTrackRecord: Sendable, Hashable {
+package struct AppleMusicTrackRecord: Sendable, Hashable {
     /** The MusicKit item id: a catalog id ("1440857781") or a library id ("i.ABCD…"). */
-    public var id: String
-    public var title: String
+    package var id: String
+    package var title: String
     /** The combined artist credit, e.g. "A, B & C". */
-    public var artistName: String
-    public var albumTitle: String?
-    public var durationSeconds: Double?
-    public var isrc: String?
-    public var releaseDate: Date?
-    public var contentRating: AppleMusicContentRating?
-    public var url: URL?
-    public var discNumber: Int?
-    public var trackNumber: Int?
-    public var artwork: OpenShareArtwork?
+    package var artistName: String
+    package var albumTitle: String?
+    package var durationSeconds: Double?
+    package var isrc: String?
+    package var releaseDate: Date?
+    package var contentRating: AppleMusicContentRating?
+    package var url: URL?
+    package var discNumber: Int?
+    package var trackNumber: Int?
+    package var artwork: OpenShareArtwork?
     /** The catalog id of a library item, when MusicKit exposed one. */
-    public var catalogID: String?
+    package var catalogID: String?
 
-    public init(
+    package init(
         id: String, title: String, artistName: String, albumTitle: String? = nil, durationSeconds: Double? = nil,
         isrc: String? = nil, releaseDate: Date? = nil, contentRating: AppleMusicContentRating? = nil, url: URL? = nil,
         discNumber: Int? = nil, trackNumber: Int? = nil, artwork: OpenShareArtwork? = nil, catalogID: String? = nil
@@ -48,19 +48,19 @@ public struct AppleMusicTrackRecord: Sendable, Hashable {
     }
 
     /** The Apple Music catalog id: `catalogID`, or `id` itself when it is a catalog id (all digits). */
-    public var resolvedCatalogID: String? {
+    package var resolvedCatalogID: String? {
         if let catalogID, AppleMusicNormalizer.isCatalogID(catalogID) { return catalogID }
         return AppleMusicNormalizer.isCatalogID(id) ? id : nil
     }
 }
 
 /** The rules that turn Apple Music metadata into OpenShare models. Nothing is invented for missing fields. */
-public enum AppleMusicNormalizer {
+package enum AppleMusicNormalizer {
     /** `OpenShareTrack.metadata` key holding a personal-library id, which only means something on that account. */
-    public static let libraryIDKey = "appleMusicLibraryID"
+    package static let libraryIDKey = "appleMusicLibraryID"
 
     /** Catalog ids are decimal numbers; library ids look like "i.…", "l.…" or "p.…". */
-    public static func isCatalogID(_ id: String) -> Bool {
+    package static func isCatalogID(_ id: String) -> Bool {
         AppleMusicLinkParser.isNumericID(id)
     }
 
@@ -68,7 +68,7 @@ public enum AppleMusicNormalizer {
      * The `OpenShareTrack` for [record] at 0-based [position]. Entries the catalog no longer
      * offers keep whatever metadata they have; `sourceID` is set only for a real catalog id.
      */
-    public static func track(_ record: AppleMusicTrackRecord, position: Int) -> OpenShareTrack {
+    package static func track(_ record: AppleMusicTrackRecord, position: Int) -> OpenShareTrack {
         let catalog = record.resolvedCatalogID
         let album = OpenShareProviderText.clean(record.albumTitle)
         let releaseDate = record.releaseDate.map(formatReleaseDate)
@@ -100,7 +100,7 @@ public enum AppleMusicNormalizer {
     }
 
     /** Tracks for [records] in order, positions 0…, capped at `OpenShareLimits.maxTracksPerPlaylist`. */
-    public static func tracks(_ records: [AppleMusicTrackRecord]) -> [OpenShareTrack] {
+    package static func tracks(_ records: [AppleMusicTrackRecord]) -> [OpenShareTrack] {
         records.prefix(OpenShareLimits.maxTracksPerPlaylist).enumerated().map { track($1, position: $0) }
     }
 
@@ -112,7 +112,7 @@ public enum AppleMusicNormalizer {
      * " & " themselves (a duo's name) are split; the matcher compares artist
      * sets, so this only widens the search.
      */
-    public static func splitArtistName(_ raw: String) -> [String] {
+    package static func splitArtistName(_ raw: String) -> [String] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         // Parenthesised features: "A (feat. B)" → "A feat. B".
@@ -147,7 +147,7 @@ public enum AppleMusicNormalizer {
     }
 
     /** "2011-01-21": the day in UTC, which is how Apple Music publishes release dates. */
-    public static func formatReleaseDate(_ date: Date) -> String {
+    package static func formatReleaseDate(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
         let c = calendar.dateComponents([.year, .month, .day], from: date)
@@ -159,12 +159,12 @@ public enum AppleMusicNormalizer {
     }
 
     /** "us-rc1-76-07839" → "USRC17607839"; nil unless it is 12 alphanumerics in ISRC shape. */
-    public static func normalizedISRC(_ raw: String?) -> String? {
+    package static func normalizedISRC(_ raw: String?) -> String? {
         OpenShareProviderText.normalizedISRC(raw)
     }
 
     /** Trimmed text, or nil when nothing is left. */
-    public static func nonEmpty(_ text: String?) -> String? {
+    package static func nonEmpty(_ text: String?) -> String? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return trimmed
     }

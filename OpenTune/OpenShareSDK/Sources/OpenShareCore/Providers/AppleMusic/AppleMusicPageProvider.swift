@@ -12,15 +12,15 @@ import FoundationNetworking
  * honestly partial, never a silent success. The transfer engine compares this against
  * what it retrieved.
  */
-public struct AppleMusicPageRetrieval: Sendable, Hashable {
-    public var tracks: [OpenShareTrack]
-    public var title: String
-    public var description: String?
-    public var artwork: OpenShareArtwork?
+package struct AppleMusicPageRetrieval: Sendable, Hashable {
+    package var tracks: [OpenShareTrack]
+    package var title: String
+    package var description: String?
+    package var artwork: OpenShareArtwork?
     /** The "N Songs" total the page states; nil when the page states none. */
-    public var expectedTotal: Int?
+    package var expectedTotal: Int?
 
-    public init(
+    package init(
         tracks: [OpenShareTrack], title: String, description: String? = nil, artwork: OpenShareArtwork? = nil,
         expectedTotal: Int? = nil
     ) {
@@ -32,7 +32,7 @@ public struct AppleMusicPageRetrieval: Sendable, Hashable {
     }
 
     /** True when the page states more tracks than were read. */
-    public var isPartial: Bool { expectedTotal.map { tracks.count < $0 } ?? false }
+    package var isPartial: Bool { expectedTotal.map { tracks.count < $0 } ?? false }
 }
 
 // MARK: - Provider
@@ -60,7 +60,7 @@ public final class AppleMusicPageProvider: OpenShareProvider {
     public var urlPatterns: [OpenShareURLPattern] { AppleMusicLinkParser.urlPatterns }
 
     /** `OpenSharePlaylist.metadata` key: the "N Songs" total the page stated. */
-    public static let expectedTotalMetadataKey = "expectedTotal"
+    package static let expectedTotalMetadataKey = "expectedTotal"
     /** Longest Apple Music page read (the payload is large; anything larger is not a playlist page). */
     static let maxPageBytes = 2 * 1024 * 1024
 

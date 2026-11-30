@@ -37,7 +37,7 @@ public enum OpenShareAuthorizationStatus: Hashable, Sendable {
     /** The provider can't be authorized in this build; the reason is shown to the user. */
     case unavailable(reason: String)
 
-    public var isUsable: Bool {
+    package var isUsable: Bool {
         switch self {
         case .notRequired, .authorized: return true
         case .notAuthorized, .unavailable: return false
