@@ -162,6 +162,10 @@ public struct OpenShareTransferItem: Codable, Hashable, Sendable, Identifiable {
     public package(set) var failure: OpenShareTrackFailure?
     /** Alternative catalog tracks the user can choose from when the match wasn't accepted. */
     public package(set) var candidates: [OpenShareMatchCandidate]
+    /** Structured verification evidence for the accepted candidate, when one was accepted. */
+    public package(set) var evidence: OpenShareVerificationEvidence?
+    /** Candidates verification rejected as the wrong recording, with their evidence. Never offered for review. */
+    public package(set) var rejected: [OpenShareMatchCandidate]
 
     package init(track: OpenShareTrack) {
         self.track = track
@@ -171,6 +175,25 @@ public struct OpenShareTransferItem: Codable, Hashable, Sendable, Identifiable {
         self.classification = nil
         self.failure = nil
         self.candidates = []
+        self.evidence = nil
+        self.rejected = []
+    }
+
+    /**
+     * Lenient decoding: `evidence` and `rejected` postdate checkpoints that lack them,
+     * so a missing key falls back to its default instead of failing the whole session.
+     */
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        track = try container.decode(OpenShareTrack.self, forKey: .track)
+        state = try container.decode(OpenShareTrackTransferState.self, forKey: .state)
+        operation = try container.decodeIfPresent(OpenShareTrackOperation.self, forKey: .operation)
+        destinationTrack = try container.decodeIfPresent(OpenShareCatalogTrack.self, forKey: .destinationTrack)
+        classification = try container.decodeIfPresent(OpenShareMatchClassification.self, forKey: .classification)
+        failure = try container.decodeIfPresent(OpenShareTrackFailure.self, forKey: .failure)
+        candidates = try container.decodeIfPresent([OpenShareMatchCandidate].self, forKey: .candidates) ?? []
+        evidence = try container.decodeIfPresent(OpenShareVerificationEvidence.self, forKey: .evidence)
+        rejected = try container.decodeIfPresent([OpenShareMatchCandidate].self, forKey: .rejected) ?? []
     }
 
     /** 0-based position in the source playlist. */
@@ -439,11 +462,14 @@ public struct OpenShareTransferredTrack: Codable, Hashable, Sendable, Identifiab
     public var source: OpenShareTrack
     public var destination: OpenShareCatalogTrack
     public var classification: OpenShareMatchClassification?
+    /** Structured verification evidence for the accepted candidate, when it was scored. */
+    public var evidence: OpenShareVerificationEvidence?
 
-    public init(source: OpenShareTrack, destination: OpenShareCatalogTrack, classification: OpenShareMatchClassification? = nil) {
+    public init(source: OpenShareTrack, destination: OpenShareCatalogTrack, classification: OpenShareMatchClassification? = nil, evidence: OpenShareVerificationEvidence? = nil) {
         self.source = source
         self.destination = destination
         self.classification = classification
+        self.evidence = evidence
     }
 }
 
@@ -453,11 +479,17 @@ public struct OpenShareFailedTrack: Codable, Hashable, Sendable, Identifiable {
     public var source: OpenShareTrack
     public var failure: OpenShareTrackFailure
     public var candidates: [OpenShareMatchCandidate]
+    /** The match classification, when the matcher classified the track (nil for provider/network failures). */
+    public var classification: OpenShareMatchClassification?
+    /** Candidates verification rejected as the wrong recording, with their evidence. */
+    public var rejected: [OpenShareMatchCandidate]
 
-    public init(source: OpenShareTrack, failure: OpenShareTrackFailure, candidates: [OpenShareMatchCandidate] = []) {
+    public init(source: OpenShareTrack, failure: OpenShareTrackFailure, candidates: [OpenShareMatchCandidate] = [], classification: OpenShareMatchClassification? = nil, rejected: [OpenShareMatchCandidate] = []) {
         self.source = source
         self.failure = failure
         self.candidates = candidates
+        self.classification = classification
+        self.rejected = rejected
     }
 }
 

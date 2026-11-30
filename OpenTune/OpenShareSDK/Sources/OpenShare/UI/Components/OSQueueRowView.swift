@@ -150,6 +150,14 @@ struct OSQueueRowView: View {
                     OSCandidateEvidenceDisclosure(candidate: candidate)
                 }
             }
+            if !item.rejected.isEmpty {
+                Text("Rejected as the wrong recording")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OSColor.error)
+                ForEach(item.rejected) { candidate in
+                    OSCandidateEvidenceDisclosure(candidate: candidate)
+                }
+            }
             if let onRetry, item.failure?.isRetryable == true {
                 Button(action: onRetry) {
                     Label("Retry", systemImage: "arrow.clockwise")

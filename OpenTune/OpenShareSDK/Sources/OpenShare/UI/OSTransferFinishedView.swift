@@ -24,6 +24,7 @@ struct OSTransferFinishedView: View {
     @State private var showsAllTransferred = false
     /** Failed tracks whose verification details are expanded. */
     @State private var expandedFailedIDs: Set<String> = []
+    @State private var expandedTransferredIDs: Set<String> = []
 
     /** Rows shown before "Show All" on long playlists. */
     private static let collapsedTransferredCount = 25
@@ -363,14 +364,8 @@ struct OSTransferFinishedView: View {
         .padding(.vertical, OSMetrics.spacingM)
     }
 
-    /**
-     * The result doesn't carry a classification for failed tracks, so a rejected track is
-     * recognised by the engine's failure message for `.rejected`. Carrying the classification
-     * on `OpenShareFailedTrack` would remove this matching.
-     */
-    private static let rejectedFailureMessage = "The closest matches failed verification."
     private static func isRejected(_ failed: OpenShareFailedTrack) -> Bool {
-        failed.failure.reason == .ambiguousMatch && failed.failure.message == rejectedFailureMessage
+        failed.classification == .rejected
     }
 
     /** The per-candidate verification evidence behind each failed track, plus its Rejected badge when it was rejected. */
@@ -384,6 +379,14 @@ struct OSTransferFinishedView: View {
             }
             ForEach(failed.candidates) { candidate in
                 OSCandidateEvidenceDisclosure(candidate: candidate)
+            }
+            if !failed.rejected.isEmpty {
+                Text("Rejected as the wrong recording")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OSColor.error)
+                ForEach(failed.rejected) { candidate in
+                    OSCandidateEvidenceDisclosure(candidate: candidate)
+                }
             }
         }
     }
@@ -422,39 +425,62 @@ struct OSTransferFinishedView: View {
     }
 
     private func transferredRow(_ transferred: OpenShareTransferredTrack) -> some View {
-        HStack(spacing: OSMetrics.spacingM) {
-            OSArtworkView(url: transferred.destination.artworkURL ?? transferred.source.artwork?.url, size: OSMetrics.rowArtwork)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(transferred.source.title)
-                    .font(.body)
-                    .lineLimit(1)
-                if !transferred.source.artistText.isEmpty {
-                    Text(transferred.source.artistText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let isExpandable = transferred.evidence != nil
+        let isExpanded = expandedTransferredIDs.contains(transferred.id)
+        return VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
+            HStack(spacing: OSMetrics.spacingM) {
+                OSArtworkView(url: transferred.destination.artworkURL ?? transferred.source.artwork?.url, size: OSMetrics.rowArtwork)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(transferred.source.title)
+                        .font(.body)
                         .lineLimit(1)
+                    if !transferred.source.artistText.isEmpty {
+                        Text(transferred.source.artistText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if Self.differs(transferred) {
+                        Text("Added as: \(transferred.destination.title)\(transferred.destination.artistText.isEmpty ? "" : " – \(transferred.destination.artistText)")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let classification = transferred.classification {
+                        Label(classification.shortLabel, systemImage: classification.symbolName)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(classification.color)
+                    }
                 }
-                if Self.differs(transferred) {
-                    Text("Added as: \(transferred.destination.title)\(transferred.destination.artistText.isEmpty ? "" : " – \(transferred.destination.artistText)")")
-                        .font(.caption2)
+                Spacer(minLength: 0)
+                if isExpandable {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .osAnimation(value: isExpanded)
+                        .accessibilityHidden(true)
                 }
-                if let classification = transferred.classification {
-                    Label(classification.shortLabel, systemImage: classification.symbolName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(classification.color)
-                }
+                Image(systemName: OpenShareTrackTransferState.done.symbolName)
+                    .font(.title3)
+                    .foregroundStyle(OSColor.done)
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
-            Image(systemName: OpenShareTrackTransferState.done.symbolName)
-                .font(.title3)
-                .foregroundStyle(OSColor.done)
-                .accessibilityHidden(true)
+            .padding(.vertical, OSMetrics.spacingS)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(transferredAccessibilityLabel(transferred))
+            .accessibilityHint(isExpandable ? "Double tap for verification details" : "")
+            .accessibilityAddTraits(isExpandable ? .isButton : [])
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard isExpandable else { return }
+                if isExpanded { expandedTransferredIDs.remove(transferred.id) } else { expandedTransferredIDs.insert(transferred.id) }
+            }
+
+            if isExpanded, let evidence = transferred.evidence {
+                OSVerificationEvidenceView(evidence: evidence)
+            }
         }
-        .padding(.vertical, OSMetrics.spacingS)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(transferredAccessibilityLabel(transferred))
     }
 
     /** VoiceOver reads the same "Added as:" destination title sighted users see. */

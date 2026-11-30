@@ -586,10 +586,11 @@ package actor TransferEngine {
                     item.operation = .committing
                     item.classification = result.classification
                     item.candidates = result.candidates
+                    item.evidence = result.evidence
                 }
                 startCommitting()
             } else {
-                await fail(index, Self.failure(for: result.classification), candidates: result.candidates, classification: result.classification)
+                await fail(index, Self.failure(for: result.classification), candidates: result.candidates, classification: result.classification, rejected: result.rejected)
             }
         case let .failure(error):
             let failure: OpenShareTrackFailure
@@ -598,7 +599,7 @@ package actor TransferEngine {
             case .network: failure = OpenShareTrackFailure(reason: .networkFailure)
             default: failure = OpenShareTrackFailure(reason: .networkFailure, message: error.userMessage)
             }
-            await fail(index, failure, candidates: [], classification: nil)
+            await fail(index, failure, candidates: [], classification: nil, rejected: [])
         }
         updateRunStage()
     }
@@ -616,7 +617,8 @@ package actor TransferEngine {
     }
 
     private func fail(
-        _ index: Int, _ failure: OpenShareTrackFailure, candidates: [OpenShareMatchCandidate]?, classification: OpenShareMatchClassification?
+        _ index: Int, _ failure: OpenShareTrackFailure, candidates: [OpenShareMatchCandidate]?, classification: OpenShareMatchClassification?,
+        rejected: [OpenShareMatchCandidate] = []
     ) async {
         mutate(index) { item in
             item.state = .error
@@ -625,6 +627,7 @@ package actor TransferEngine {
             item.destinationTrack = nil
             if let candidates { item.candidates = candidates }
             if let classification { item.classification = classification }
+            item.rejected = rejected
         }
         await journal([.failed(itemID: session.items[index].id, failure: failure)])
     }
@@ -935,11 +938,12 @@ package actor TransferEngine {
             switch item.state {
             case .done:
                 if let destinationTrack = item.destinationTrack {
-                    transferred.append(OpenShareTransferredTrack(source: item.track, destination: destinationTrack, classification: item.classification))
+                    transferred.append(OpenShareTransferredTrack(source: item.track, destination: destinationTrack, classification: item.classification, evidence: item.evidence))
                 }
             case .error:
                 failed.append(OpenShareFailedTrack(
-                    source: item.track, failure: item.failure ?? OpenShareTrackFailure(reason: .notFound), candidates: item.candidates
+                    source: item.track, failure: item.failure ?? OpenShareTrackFailure(reason: .notFound), candidates: item.candidates,
+                    classification: item.classification, rejected: item.rejected
                 ))
             case .queued, .inProgress:
                 skipped += 1
