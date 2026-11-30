@@ -731,6 +731,35 @@ final class Player: ObservableObject {
     @Published private(set) var duration: Double = 0 {
         didSet { if progress.duration != duration { progress.duration = duration } }
     }
+
+    /**
+     * Where the current `duration` came from. The scrubber, the queue's
+     * Currently Playing row, and the system media controls all read the one
+     * `duration` above, so it has exactly one writer — `setDuration` — and a
+     * strict ordering: the catalog value is only the starting estimate, stream
+     * metadata may refine it, and the actual media duration (local file,
+     * engine, or `AVPlayerItem`) wins once known and is never overwritten by
+     * a weaker source arriving later. `durationSource` resets on every new
+     * track load or hand-over.
+     */
+    private enum DurationSource: Int, Comparable {
+        case none = 0
+        case catalog = 1
+        case streamMetadata = 2
+        case media = 3
+
+        static func < (lhs: DurationSource, rhs: DurationSource) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    private var durationSource: DurationSource = .none
+
+    /** The single funnel for `duration` writes; see `DurationSource`. */
+    private func setDuration(_ seconds: Double, source: DurationSource) {
+        guard seconds.isFinite, seconds > 0 else { return }
+        guard source >= durationSource else { return }
+        durationSource = source
+        duration = seconds
+    }
     /** High-frequency playback progress, observed only by views that draw the playhead. */
     let progress = PlaybackProgress()
     @Published private(set) var error: String?
@@ -1361,7 +1390,9 @@ final class Player: ObservableObject {
         error = nil
         countedPlay = false
         position = max(0, initialPosition ?? 0)
-        duration = Double(song.durationMs) / 1000
+        duration = 0
+        durationSource = .none
+        setDuration(Double(song.durationMs) / 1000, source: .catalog)
         isBuffering = true
         if play { ensureAudioSessionActive() }
 
@@ -1383,7 +1414,7 @@ final class Player: ObservableObject {
                 applyNormalization()
                 readReplayGainIfNeeded(offline.url, for: song.videoId)
                 if audioEnginePlayer.duration > 0 {
-                    duration = audioEnginePlayer.duration
+                    setDuration(audioEnginePlayer.duration, source: .media)
                 }
                 if let initialPosition, initialPosition > 0 {
                     audioEnginePlayer.seek(to: initialPosition)
@@ -1458,7 +1489,7 @@ final class Player: ObservableObject {
                     }
 
                     self.setLoudness(stream.loudnessDb)
-                    if let ms = stream.durationMs, ms > 0 { self.duration = Double(ms) / 1000 }
+                    if let ms = stream.durationMs { self.setDuration(Double(ms) / 1000, source: .streamMetadata) }
                     self.updateDiagnostics(
                         codec: Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
                         bitrateKbps: stream.bitrate.map { max(1, $0 / 1000) },
@@ -1725,9 +1756,14 @@ final class Player: ObservableObject {
 
                 let elapsed = incomingPlayer.currentTime().seconds
                 self.position = elapsed.isFinite ? max(0, elapsed) : 0
-                self.duration = prepared.durationMs.map { Double($0) / 1000 } ?? (Double(incomingSong.durationMs) / 1000)
+                self.duration = 0
+                self.durationSource = .none
+                self.setDuration(
+                    prepared.durationMs.map { Double($0) / 1000 } ?? (Double(incomingSong.durationMs) / 1000),
+                    source: prepared.isOffline ? .catalog : .streamMetadata
+                )
                 if prepared.item.duration.isNumeric {
-                    self.duration = prepared.item.duration.seconds
+                    self.setDuration(prepared.item.duration.seconds, source: .media)
                 }
                 self.updateDiagnostics(
                     codec: prepared.codec,
@@ -1897,7 +1933,10 @@ final class Player: ObservableObject {
         recordPlaybackEvent(.queueTransition, song: outgoing, message: "Gapless hand-over to next track", detail: "now playing: \(song.title)")
         countedPlay = false
         error = nil
-        duration = audioEnginePlayer.duration > 0 ? audioEnginePlayer.duration : Double(song.durationMs) / 1000
+        duration = 0
+        durationSource = .none
+        setDuration(Double(song.durationMs) / 1000, source: .catalog)
+        setDuration(audioEnginePlayer.duration, source: .media)
         position = audioEnginePlayer.currentTime
         let offline = library.offline(song.videoId)
         setLoudness(offline?.loudnessDb, replayGain: offline.flatMap { cachedReplayGain($0.url) })
@@ -1956,7 +1995,7 @@ final class Player: ObservableObject {
                         self.handleAVPlayerFailure(item.error, item: item)
                     }
                     if item.status == .readyToPlay, item.duration.isNumeric {
-                        self.duration = item.duration.seconds
+                        self.setDuration(item.duration.seconds, source: .media)
                     }
                 }
             },

@@ -4,13 +4,14 @@ import OpenTuneCore
 import SwiftUI
 
 /// Full-screen Now Playing experience with adaptive artwork-derived Liquid Glass,
-/// seamless Cover / Lyrics / Queue switching, full transport & utility controls,
-/// and an advanced QueuePane with manual vs. autoplay separation, undo, and history.
+/// Lyrics / Queue panes, full transport & utility controls, and an advanced
+/// QueuePane with manual vs. autoplay separation, undo, and history.
 struct PlayerView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @AppStorage("player.background") private var background = "artwork"
     @AppStorage("player.animatedBackground") private var animatedBackground = true
@@ -23,7 +24,6 @@ struct PlayerView: View {
     @State private var showingTrackInfo = false
     @State private var animateBackdropPhase = false
     @State private var presentedRoute: PresentedRoute?
-    @Namespace private var paneNamespace
 
     /** An album or artist page opened from the player, shown in its own navigation sheet. */
     struct PresentedRoute: Identifiable {
@@ -41,14 +41,6 @@ struct PlayerView: View {
         case queue = "Queue"
 
         var id: String { rawValue }
-
-        var icon: String {
-            switch self {
-            case .cover: return "square.stack"
-            case .lyrics: return "quote.bubble"
-            case .queue: return "list.bullet"
-            }
-        }
     }
 
     private var activeTint: Color {
@@ -56,21 +48,62 @@ struct PlayerView: View {
     }
 
     var body: some View {
+        Group {
+            if verticalSizeClass == .compact {
+                compactBody
+            } else {
+                portraitBody
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { backdrop }
+        .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
+        .preferredColorScheme(.dark)
+        .task(id: player.current?.videoId) {
+            await loadArtworkTint(for: player.current)
+        }
+        .sheet(isPresented: $showingAudioSettings) {
+            AudioSettingsSheet()
+        }
+        .sheet(isPresented: $showingTrackInfo) {
+            TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
+        }
+        .sheet(item: $presentedRoute) { item in
+            PlayerRouteSheet(route: item.route)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
+            pane = .lyrics
+        }
+        // The player is a sheet outside the tabs' stacks, so album / artist links open here.
+        .environment(\.openRoute) { route in
+            presentedRoute = PresentedRoute(route: route)
+        }
+    }
+
+    /** The current pane, in a frame that flexes to whatever space is left. */
+    private var paneContent: some View {
+        Group {
+            switch pane {
+            case .cover:
+                coverPane
+            case .lyrics:
+                LyricsPane()
+            case .queue:
+                QueuePane()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+    }
+
+    /** Portrait: header, pane, title, transport, volume, utility bar. The pane is
+     the only flexible child, so it absorbs the artwork space on tall screens and
+     shrinks toward zero on short ones instead of pushing fixed controls offscreen. */
+    private var portraitBody: some View {
         VStack(spacing: AppSpacing.md) {
             headerBar
 
-            Group {
-                switch pane {
-                case .cover:
-                    coverPane
-                case .lyrics:
-                    LyricsPane()
-                case .queue:
-                    QueuePane()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            paneContent
 
             titleRow
 
@@ -110,31 +143,34 @@ struct PlayerView: View {
             VolumeBar(tint: activeTint)
             bottomBar
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, AppSpacing.md)
         .padding(.bottom, AppSpacing.sm)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { backdrop }
-        .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
-        .preferredColorScheme(.dark)
-        .task(id: player.current?.videoId) {
-            await loadArtworkTint(for: player.current)
+    }
+
+    /** Landscape / compact height: the pane takes the left half and the controls
+     scroll on the right, so nothing is clipped when the screen is ~390 pt tall. */
+    private var compactBody: some View {
+        VStack(spacing: AppSpacing.xs) {
+            headerBar
+
+            HStack(alignment: .top, spacing: AppSpacing.md) {
+                paneContent
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: AppSpacing.sm) {
+                        titleRow
+                        seekBar
+                        controls
+                        VolumeBar(tint: activeTint)
+                        bottomBar
+                    }
+                    .padding(.bottom, AppSpacing.xs)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .sheet(isPresented: $showingAudioSettings) {
-            AudioSettingsSheet()
-        }
-        .sheet(isPresented: $showingTrackInfo) {
-            TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
-        }
-        .sheet(item: $presentedRoute) { item in
-            PlayerRouteSheet(route: item.route)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
-            pane = .lyrics
-        }
-        // The player is a sheet outside the tabs' stacks, so album / artist links open here.
-        .environment(\.openRoute) { route in
-            presentedRoute = PresentedRoute(route: route)
-        }
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.vertical, AppSpacing.xs)
     }
 
     // MARK: - Backdrop
@@ -236,8 +272,20 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Header & Pane Switcher
+    /** The current pane's name, shown in the header so the player always says where you are. */
+    private var paneTitle: String {
+        switch pane {
+        case .cover: return String(localized: "Now Playing")
+        case .lyrics: return String(localized: "Lyrics")
+        case .queue: return String(localized: "Queue")
+        }
+    }
 
+    // MARK: - Header
+
+    /** Dismiss + pane title + options. Lyrics and Queue live in the bottom bar,
+     so there is no second pane switcher here — the old fixed-size segmented
+     capsule is what overflowed 320 pt screens. */
     private var headerBar: some View {
         VStack(spacing: AppSpacing.sm) {
             Capsule()
@@ -261,41 +309,12 @@ struct PlayerView: View {
 
                 Spacer(minLength: 4)
 
-                LiquidGlassContainer(spacing: 4) {
-                    HStack(spacing: 2) {
-                        ForEach(Pane.allCases) { item in
-                            let isSelected = pane == item
-                            Button {
-                                Haptics.selection()
-                                pane = item
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: item.icon)
-                                        .font(.caption.weight(.semibold))
-                                    Text(LocalizedStringKey(item.rawValue))
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(isSelected ? .black : .white.opacity(0.85))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background {
-                                    if isSelected {
-                                        Capsule()
-                                            .fill(.white)
-                                            .matchedGeometryEffect(id: "activePane", in: paneNamespace)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(LocalizedStringKey(item.rawValue)))
-                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                        }
-                    }
-                    .padding(3)
-                    .liquidGlass(in: Capsule())
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                Text(paneTitle)
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer(minLength: 4)
 
@@ -594,40 +613,25 @@ struct PlayerView: View {
         .font(.title3)
     }
 
-    // MARK: - Bottom Utility Bar
-
+    /** Lyrics / Sleep / AirPlay / Speed / Queue. Items take their intrinsic width
+     with spacers between them — the old equal-share cells are what clipped the
+     Speed and Sleep labels on ≤390 pt screens. The equalizer button is gone:
+     it duplicated the "Equalizer & Audio" item in the header menu. */
     private var bottomBar: some View {
         LiquidGlassContainer(spacing: 0) {
             HStack(spacing: 0) {
                 paneButton(.lyrics, "quote.bubble", label: "Lyrics")
-                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 2)
                 SleepMenu(accentTint: activeTint)
-                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 2)
                 AirPlayButton(activeTint: UIColor(activeTint))
                     .frame(width: 36, height: 36)
-                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Audio output")
                     .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
+                Spacer(minLength: 2)
                 SpeedMenu()
-                    .frame(maxWidth: .infinity)
-                Button {
-                    Haptics.impact(.light)
-                    showingAudioSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.title3)
-                        .foregroundStyle(player.isEqualizerActive ? activeTint : .white.opacity(0.85))
-                        .frame(width: 38, height: 34)
-                        .background(
-                            player.isEqualizerActive ? AnyShapeStyle(activeTint.opacity(0.2)) : AnyShapeStyle(.clear),
-                            in: Capsule()
-                        )
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("Equalizer and audio settings")
+                Spacer(minLength: 2)
                 paneButton(.queue, "list.bullet", label: "Queue")
-                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, AppSpacing.xs)
             .padding(.vertical, 6)
@@ -658,10 +662,14 @@ struct PlayerView: View {
 
 // MARK: - Advanced Queue Pane
 
+/** The queue: a compact Currently Playing row, Manually Queued, and Up Next /
+ Autoplay. Rows are not in edit mode by default — delete is a swipe action,
+ reorder and the delete affordances appear only in explicit edit mode. */
 struct QueuePane: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
 
+    @State private var editMode: EditMode = .inactive
     @State private var showingHistory = false
     @State private var showingSavePlaylist = false
     @State private var playlistName = ""
@@ -685,10 +693,10 @@ struct QueuePane: View {
             List {
                 if let now = player.current {
                     Section {
-                        SongRow(song: now) {}
+                        currentlyPlayingRow(song: now)
                             .listRowBackground(Color.white.opacity(0.06))
                     } header: {
-                        Text("Now Playing")
+                        Text("Currently Playing")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.7))
                     }
@@ -762,7 +770,7 @@ struct QueuePane: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(.active))
+            .environment(\.editMode, $editMode)
         }
         .sheet(isPresented: $showingHistory) {
             QueueHistorySheet()
@@ -778,47 +786,88 @@ struct QueuePane: View {
         }
     }
 
-    private var queueToolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AppSpacing.xs) {
-                if player.canUndoQueue {
-                    Button {
-                        Haptics.impact(.light)
-                        player.undoQueueChange()
-                    } label: {
-                        Label("Undo", systemImage: "arrow.uturn.backward")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                    }
-                    .liquidGlass(in: Capsule(), tint: AppTheme.accent.opacity(0.3), interactive: true)
-                    .buttonStyle(.plain)
-                }
+    /** One compact row for the song already shown in the title row above — small
+     artwork, the playing indicator, and the one authoritative duration from
+     `Player` (the scrubber's value), never the catalog text. */
+    private func currentlyPlayingRow(song: Song) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            Artwork(url: song.thumbnailUrl, size: Art.row, corner: 6)
+                .frame(width: 44, height: 44)
 
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(song.artist)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            NowPlayingBars(playing: player.isPlaying)
+
+            Text(player.duration > 0 ? formatTime(player.duration) : (song.durationText ?? ""))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityLabel("Duration \(player.duration > 0 ? formatTime(player.duration) : (song.durationText ?? "unknown"))")
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Currently playing: \(song.title) by \(song.artist)"))
+    }
+
+    /** Undo when there is something to undo, an explicit Edit/Done toggle, and
+     one menu for History, Save Playlist, and Clear — no permanent action
+     buttons above the queue. */
+    private var queueToolbar: some View {
+        HStack(spacing: AppSpacing.xs) {
+            if player.canUndoQueue {
+                Button {
+                    Haptics.impact(.light)
+                    player.undoQueueChange()
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                }
+                .liquidGlass(in: Capsule(), tint: AppTheme.accent.opacity(0.3), interactive: true)
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+            }
+
+            Spacer()
+
+            Button {
+                Haptics.selection()
+                withAnimation { editMode = editMode == .active ? .inactive : .active }
+            } label: {
+                Text(editMode == .active ? "Done" : "Edit")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+            }
+            .liquidGlass(in: Capsule(), interactive: true)
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .accessibilityLabel(editMode == .active ? "Done editing queue" : "Edit queue")
+
+            Menu {
                 Button {
                     Haptics.selection()
                     showingHistory = true
                 } label: {
                     Label("History", systemImage: "clock.arrow.circlepath")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
                 }
-                .liquidGlass(in: Capsule(), interactive: true)
-                .buttonStyle(.plain)
 
                 if player.current != nil || !player.upNext.isEmpty {
                     Button {
                         playlistName = player.current.map { "\($0.title) Mix" } ?? "Saved Queue"
                         showingSavePlaylist = true
                     } label: {
-                        Label("Save Playlist", systemImage: "text.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                        Label("Save Queue as Playlist", systemImage: "text.badge.plus")
                     }
-                    .liquidGlass(in: Capsule(), interactive: true)
-                    .buttonStyle(.plain)
                 }
 
                 if !player.upNext.isEmpty {
@@ -826,19 +875,19 @@ struct QueuePane: View {
                         Haptics.impact(.medium)
                         player.clearUpcoming()
                     } label: {
-                        Label("Clear", systemImage: "trash")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red.opacity(0.95))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                        Label("Clear Queue", systemImage: "trash")
                     }
-                    .liquidGlass(in: Capsule(), interactive: true)
-                    .buttonStyle(.plain)
                 }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
             }
-            .foregroundStyle(.white)
-            .padding(.vertical, 2)
+            .liquidGlass(in: Circle(), interactive: true)
+            .accessibilityLabel("Queue options")
         }
+        .padding(.vertical, 2)
     }
 
     private func move(within section: [(offset: Int, song: Song)], from localSource: IndexSet, to localDestination: Int) {
@@ -940,7 +989,9 @@ private struct TrackDiagnosticsSheet: View {
                         if let year = song.releaseYear {
                             LabeledContent("Year", value: String(year))
                         }
-                        if let duration = song.durationText, !duration.isEmpty {
+                        if player.duration > 0 {
+                            LabeledContent("Duration", value: formatTime(player.duration))
+                        } else if let duration = song.durationText, !duration.isEmpty {
                             LabeledContent("Duration", value: duration)
                         }
                         LabeledContent("Source", value: sourceDescription(for: song))
@@ -999,29 +1050,6 @@ private struct TrackDiagnosticsSheet: View {
     }
 }
 
-// MARK: - Diagnostics Summary Helper
-
-/** A display summary of `AudioDiagnostics`; nothing is assumed when the pipeline doesn't report it. */
-enum DiagnosticsInspector {
-    struct Snapshot {
-        var codec: String
-        var bitrate: String
-        var outputRoute: String
-        var eqActive: Bool
-        var crossfadeActive: Bool
-    }
-
-    static func read(from diagnostics: AudioDiagnostics, isEqualizerActive: Bool, crossfadeDuration: Double) -> Snapshot {
-        Snapshot(
-            codec: diagnostics.codec.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Not reported"),
-            bitrate: diagnostics.bitrateKbps.map { String(localized: "\($0) kbps") } ?? String(localized: "Not reported"),
-            outputRoute: diagnostics.outputRoute,
-            eqActive: isEqualizerActive,
-            crossfadeActive: crossfadeDuration > 0
-        )
-    }
-}
-
 // MARK: - Speed & Sleep Menus & AirPlay
 
 /// Playback speed and pitch preservation menu.
@@ -1040,6 +1068,8 @@ struct SpeedMenu: View {
         } label: {
             Text(Self.label(player.speed))
                 .font(.subheadline.weight(.bold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(player.speed == 1 ? .white.opacity(0.85) : .black)
                 .frame(minWidth: 38, minHeight: 34)
                 .padding(.horizontal, 6)
@@ -1091,6 +1121,7 @@ struct SleepMenu: View {
                         Text(formatTime(max(0, at.timeIntervalSince(context.date))))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                 }
             }
@@ -1157,6 +1188,7 @@ struct VolumeBar: View {
                 .accessibilityHidden(true)
             SystemVolumeSlider(tint: UIColor(tint))
                 .frame(height: 34)
+                .accessibilityLabel("Volume")
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
@@ -1183,6 +1215,9 @@ final class SystemVolumeContainer: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // The volume row already sits next to the AirPlay button in the bottom
+        // bar; the route button MPVolumeView would inject here is a duplicate.
+        volumeView.showsRouteButton = false
         volumeView.tintColor = .white
         addSubview(volumeView)
     }
@@ -1191,20 +1226,11 @@ final class SystemVolumeContainer: UIView {
 
     func apply(tint: UIColor) {
         volumeView.tintColor = tint
-        configureSlider()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         volumeView.frame = bounds
-        configureSlider()
-    }
-
-    private func configureSlider() {
-        guard let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first else { return }
-        slider.minimumTrackTintColor = .white
-        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
-        slider.accessibilityLabel = String(localized: "Volume")
     }
 }
 

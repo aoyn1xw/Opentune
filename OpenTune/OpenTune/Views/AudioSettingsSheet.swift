@@ -2,9 +2,12 @@ import OpenTuneCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Professional Equalizer & Audio Effects sheet with 10-band graphic EQ,
-/// preamp, presets (built-in + custom JSON import/export), crossfade, stereo balance,
-/// mono audio, loudness normalization, and live audio pipeline diagnostics.
+/// Equalizer & Audio sheet as a native Form: 10-band graphic EQ, preamp,
+/// presets (built-in + custom JSON import/export), crossfade, gapless,
+/// playback speed, streaming quality, stereo balance, mono audio, and
+/// loudness normalization. Controls that only apply to one pipeline are
+/// disabled with a concise explanation instead of a banner, and the old
+/// Diagnostics section is gone — that data lives in Settings > Diagnostics.
 struct AudioSettingsSheet: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
@@ -27,18 +30,13 @@ struct AudioSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: AppSpacing.md) {
-                    capabilityBanner
-                    equalizerCard
-                    presetsCard
-                    effectsCard
-                    diagnosticsCard
-                }
-                .padding(.horizontal, AppSpacing.md)
-                .padding(.vertical, AppSpacing.sm)
+            Form {
+                equalizerSection
+                presetsSection
+                playbackSection
+                qualitySection
+                outputSection
             }
-            .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle("Equalizer & Audio")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -79,63 +77,23 @@ struct AudioSettingsSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
-    // MARK: - Capability Banner
+    // MARK: - Equalizer
 
-    @ViewBuilder
-    private var capabilityBanner: some View {
-        if !player.isEqualizerActive {
-            HStack(alignment: .top, spacing: AppSpacing.sm) {
-                Image(systemName: "info.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.orange)
-                    .padding(.top, 2)
+    /** The EQ curve is real DSP on the audio engine, which only processes
+     downloaded and local tracks. While a remote stream plays the sliders are
+     disabled — adjustable sliders would be tuning an EQ that does nothing —
+     but the toggle and presets stay available, since they shape the curve
+     that applies when a local track plays. */
+    private var equalizerSection: some View {
+        Section {
+            Toggle("Enable Equalizer", isOn: $player.eqEnabled)
+                .tint(AppTheme.accent)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(player.eqEnabled ? "EQ Standby (Remote Stream)" : "Equalizer Inactive")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                    Text("Equalizer, preamp, and stereo balance apply to downloaded/local tracks processed by AVAudioEngine. Remote streams play via AVPlayer and bypass DSP.")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.subtle)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(AppSpacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), tint: .orange.opacity(0.18))
-        } else {
-            HStack(spacing: AppSpacing.sm) {
-                Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(AppTheme.success)
-                Text("AVAudioEngine DSP Active on Local Track")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-                Spacer()
-            }
-            .padding(AppSpacing.sm)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), tint: AppTheme.success.opacity(0.16))
-        }
-    }
-
-    // MARK: - Equalizer & 10-Band Sliders
-
-    private var equalizerCard: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.md) {
-            HStack {
-                Toggle("Enable Equalizer", isOn: $player.eqEnabled)
-                    .font(.headline)
-                    .tint(AppTheme.accent)
-            }
-
-            // Preamp slider
-            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("Preamp")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primaryText)
                     Spacer()
                     Text(formatDb(player.eqPreampDb))
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -153,88 +111,78 @@ struct AudioSettingsSheet: View {
                 .accessibilityLabel("Preamp")
                 .accessibilityValue(formatDb(player.eqPreampDb))
             }
-            .opacity(player.eqEnabled ? 1 : 0.5)
-            .disabled(!player.eqEnabled)
+            .disabled(!player.isEqualizerActive)
 
-            Divider().overlay(AppTheme.separator)
-
-            // 10-band vertical graphic EQ
-            ScrollView(.horizontal, showsIndicators: false) {
+            ForEach(0..<Self.bandLabels.count, id: \.self) { index in
+                let currentDb: Float = player.eqBands.indices.contains(index) ? player.eqBands[index] : 0
                 HStack(spacing: AppSpacing.sm) {
-                    ForEach(0..<Self.bandLabels.count, id: \.self) { index in
-                        let currentDb: Float = player.eqBands.indices.contains(index) ? player.eqBands[index] : 0
-                        VerticalBandSlider(
-                            label: Self.bandLabels[index],
-                            value: Binding(
-                                get: { player.eqBands.indices.contains(index) ? player.eqBands[index] : 0 },
-                                set: { newValue in
-                                    guard player.eqBands.indices.contains(index) else { return }
-                                    player.eqBands[index] = newValue
-                                }
-                            ),
-                            range: minGainDb...maxGainDb,
-                            isEnabled: player.eqEnabled
-                        )
-                        .accessibilityLabel("\(Self.bandLabels[index]) band")
-                        .accessibilityValue(formatDb(currentDb))
-                    }
+                    Text(Self.bandLabels[index])
+                        .font(.subheadline)
+                        .frame(width: 52, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: { Double(player.eqBands.indices.contains(index) ? player.eqBands[index] : 0) },
+                            set: { newValue in
+                                guard player.eqBands.indices.contains(index) else { return }
+                                player.eqBands[index] = Float(newValue)
+                            }
+                        ),
+                        in: Double(minGainDb)...Double(maxGainDb),
+                        step: 0.5
+                    )
+                    .tint(AppTheme.accent)
+                    .accessibilityLabel("\(Self.bandLabels[index]) band")
+                    .accessibilityValue(formatDb(currentDb))
+                    Text(formatDb(currentDb))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(currentDb == 0 ? AppTheme.subtle : AppTheme.accent)
+                        .frame(width: 52, alignment: .trailing)
                 }
-                .padding(.vertical, AppSpacing.xs)
             }
-            .opacity(player.eqEnabled ? 1 : 0.45)
+            .disabled(!player.isEqualizerActive)
 
-            HStack(spacing: AppSpacing.sm) {
+            HStack {
                 Button {
                     Haptics.impact(.light)
                     player.resetEqualizer()
                 } label: {
                     Label("Reset to Flat", systemImage: "arrow.counterclockwise")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
                 }
-                .liquidGlassButton(prominent: false)
+
+                Spacer()
 
                 Button {
                     newPresetName = ""
                     showingSavePresetAlert = true
                 } label: {
                     Label("Save Preset", systemImage: "plus.circle")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
                 }
-                .liquidGlassButton(prominent: true, tint: AppTheme.accent)
+            }
+        } header: {
+            Text("Equalizer")
+        } footer: {
+            if !player.eqEnabled {
+                Text("Applies to downloaded and local tracks. Remote streams play through AVPlayer and bypass the equalizer.")
+            } else if !player.isEqualizerActive {
+                Text("The equalizer is on, but the current track is a remote stream — it will apply to downloaded and local tracks.")
             }
         }
-        .padding(AppSpacing.md)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
     }
 
-    // MARK: - Presets & Import/Export
+    // MARK: - Presets
 
-    private var presetsCard: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack {
-                Text("Presets")
-                    .font(.headline)
-                    .foregroundStyle(AppTheme.primaryText)
-                Spacer()
-                Button {
-                    showingImporter = true
-                } label: {
-                    Label("Import", systemImage: "square.and.arrow.down")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+    private var presetsSection: some View {
+        Section {
+            Button {
+                showingImporter = true
+            } label: {
+                Label("Import Preset…", systemImage: "square.and.arrow.down")
+            }
 
-                Button {
-                    prepareExport()
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            Button {
+                prepareExport()
+            } label: {
+                Label("Export Current Preset", systemImage: "square.and.arrow.up")
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: AppSpacing.xs)], spacing: AppSpacing.xs) {
@@ -275,24 +223,18 @@ struct AudioSettingsSheet: View {
                     }
                 }
             }
+        } header: {
+            Text("Presets")
         }
-        .padding(AppSpacing.md)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
     }
 
-    // MARK: - Audio Effects (Crossfade, Stereo Balance, Mono, Loudness)
+    // MARK: - Playback
 
-    private var effectsCard: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.md) {
-            Text("Audio Effects")
-                .font(.headline)
-                .foregroundStyle(AppTheme.primaryText)
-
-            // Crossfade duration
-            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+    private var playbackSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("Crossfade Duration")
-                        .font(.subheadline.weight(.medium))
                     Spacer()
                     Text(player.crossfadeDuration <= 0 ? "Off" : String(format: "%.1fs", player.crossfadeDuration))
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -303,14 +245,60 @@ struct AudioSettingsSheet: View {
                     .accessibilityLabel("Crossfade duration")
                     .accessibilityValue(player.crossfadeDuration <= 0 ? "Off" : String(format: "%.1f seconds", player.crossfadeDuration))
             }
+            // Crossfade is a two-player stream hand-over; a local track plays
+            // gaplessly on the engine instead.
+            .disabled(player.diagnostics.isOffline)
 
-            Divider().overlay(AppTheme.separator)
+            Toggle("Gapless Playback", isOn: $player.gaplessEnabled)
+                .tint(AppTheme.accent)
 
-            // Stereo Balance
-            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+            Picker("Playback Speed", selection: $player.speed) {
+                ForEach(SpeedMenu.speeds, id: \.self) { value in
+                    Text(SpeedMenu.label(value)).tag(value)
+                }
+            }
+
+            Toggle("Keep the Pitch", isOn: $player.keepPitch)
+                .tint(AppTheme.accent)
+
+            Toggle("Loudness Normalization", isOn: $player.loudnessNormalization)
+                .tint(AppTheme.accent)
+        } header: {
+            Text("Playback")
+        } footer: {
+            Text("Crossfade applies to streamed tracks. Gapless playback applies to downloaded and local tracks.")
+        }
+    }
+
+    // MARK: - Streaming Quality
+
+    private var qualitySection: some View {
+        Section {
+            Picker("Wi-Fi Quality", selection: $player.wifiOnlyQuality) {
+                Text("Low (64 kbps)").tag("low")
+                Text("Medium (128 kbps)").tag("medium")
+                Text("High (Best Available)").tag("high")
+            }
+
+            Picker("Cellular Quality", selection: $player.cellularQuality) {
+                Text("Low (64 kbps)").tag("low")
+                Text("Medium (128 kbps)").tag("medium")
+                Text("High (Best Available)").tag("high")
+            }
+        } header: {
+            Text("Streaming Quality")
+        } footer: {
+            Text("Lower quality uses less data. High has no bitrate cap.")
+        }
+    }
+
+    // MARK: - Output
+
+    private var outputSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("Stereo Balance")
-                        .font(.subheadline.weight(.medium))
                     Spacer()
                     Text(balanceLabel(player.stereoBalance))
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -346,55 +334,12 @@ struct AudioSettingsSheet: View {
                 }
             }
 
-            Divider().overlay(AppTheme.separator)
-
             Toggle("Mono Audio", isOn: $player.monoAudio)
-                .font(.subheadline.weight(.medium))
                 .tint(AppTheme.accent)
-
-            Toggle("Loudness Normalization", isOn: $player.loudnessNormalization)
-                .font(.subheadline.weight(.medium))
-                .tint(AppTheme.accent)
-        }
-        .padding(AppSpacing.md)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-    }
-
-    // MARK: - Live Diagnostics Readout
-
-    private var diagnosticsCard: some View {
-        let info = DiagnosticsInspector.read(
-            from: player.diagnostics,
-            isEqualizerActive: player.isEqualizerActive,
-            crossfadeDuration: player.crossfadeDuration
-        )
-
-        return VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            Label("Live Audio Diagnostics", systemImage: "waveform.path.ecg")
-                .font(.headline)
-                .foregroundStyle(AppTheme.primaryText)
-
-            VStack(spacing: AppSpacing.xs) {
-                diagnosticRow("Codec", info.codec)
-                diagnosticRow("Bitrate", info.bitrate)
-                diagnosticRow("Output Route", info.outputRoute)
-                diagnosticRow("EQ Active", info.eqActive ? "Active" : "Bypassed", highlight: info.eqActive)
-                diagnosticRow("Crossfade Active", info.crossfadeActive ? "Active" : "Off", highlight: info.crossfadeActive)
-            }
-        }
-        .padding(AppSpacing.md)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-    }
-
-    private func diagnosticRow(_ title: String, _ value: String, highlight: Bool = false) -> some View {
-        HStack {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.subtle)
-            Spacer()
-            Text(value)
-                .font(.subheadline.weight(.medium).monospacedDigit())
-                .foregroundStyle(highlight ? AppTheme.success : AppTheme.primaryText)
+        } header: {
+            Text("Output")
+        } footer: {
+            Text("Stereo balance and mono audio apply to downloaded and local tracks.")
         }
     }
 
@@ -466,91 +411,6 @@ struct AudioSettingsSheet: View {
         if abs(balance) <= 0.02 { return "Center" }
         let pct = Int((abs(balance) * 100).rounded())
         return balance < 0 ? "\(pct)% Left" : "\(pct)% Right"
-    }
-}
-
-// MARK: - Vertical Band Slider
-
-private struct VerticalBandSlider: View {
-    let label: String
-    @Binding var value: Float
-    let range: ClosedRange<Float>
-    let isEnabled: Bool
-
-    private let trackHeight: CGFloat = 160
-
-    var body: some View {
-        VStack(spacing: AppSpacing.xs) {
-            Text(shortDb(value))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(value == 0 ? AppTheme.subtle : AppTheme.primaryText)
-                .frame(width: 40)
-
-            GeometryReader { geo in
-                let height = geo.size.height
-                let span = CGFloat(range.upperBound - range.lowerBound)
-                let normalized = CGFloat(value - range.lowerBound) / max(span, 0.001)
-                let thumbY = height * (1 - normalized)
-                let zeroY = height * 0.5
-
-                ZStack(alignment: .top) {
-                    Capsule()
-                        .fill(AppTheme.separator)
-                        .frame(width: 4, height: height)
-
-                    // Center 0 dB tick
-                    Rectangle()
-                        .fill(Color.white.opacity(0.35))
-                        .frame(width: 14, height: 1)
-                        .offset(y: zeroY)
-
-                    // Active fill from 0 dB to current value
-                    Capsule()
-                        .fill(isEnabled ? AppTheme.accent : AppTheme.subtle)
-                        .frame(
-                            width: 4,
-                            height: max(2, abs(thumbY - zeroY))
-                        )
-                        .offset(y: min(thumbY, zeroY))
-
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 18, height: 18)
-                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                        .offset(y: min(max(thumbY - 9, 0), height - 18))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { drag in
-                            guard isEnabled else { return }
-                            let clampedY = min(max(drag.location.y, 0), height)
-                            let ratio = 1 - (clampedY / height)
-                            let raw = range.lowerBound + Float(ratio) * (range.upperBound - range.lowerBound)
-                            // Snap to 0.5 dB steps
-                            value = (raw * 2).rounded() / 2
-                        }
-                )
-            }
-            .frame(width: 42, height: trackHeight)
-
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(AppTheme.subtle)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAdjustableAction { direction in
-            guard isEnabled else { return }
-            let delta: Float = direction == .increment ? 1.0 : -1.0
-            value = min(max(value + delta, range.lowerBound), range.upperBound)
-        }
-    }
-
-    private func shortDb(_ db: Float) -> String {
-        if abs(db) < 0.25 { return "0" }
-        return db > 0 ? String(format: "+%.0f", db) : String(format: "%.0f", db)
     }
 }
 

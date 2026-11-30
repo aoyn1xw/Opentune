@@ -1,9 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 import UniformTypeIdentifiers
-#if canImport(Translation)
-import Translation
-#endif
 
 // MARK: - Lyrics Font Size Preference
 
@@ -64,11 +61,103 @@ struct LyricsPane: View {
     @State private var showReportConfirmation = false
     @State private var reportMessage = ""
 
-    // Translation (on-device, Apple Translation framework). Never written to disk.
-    @AppStorage("lyrics.showTranslation") private var showTranslation = false
-    @State private var translations: [Int: String] = [:]
+    // Translation, owned by LyricsTranslationManager (OpenTuneCore): on-device
+    // Apple Translation with a persistent cache in Application Support. This
+    // view only displays what the manager returns — it never translates here.
+    @State private var translated: TranslatedLyrics?
     @State private var translationStatus: TranslationStatus = .idle
-    @State private var showSystemTranslation = false
+    @State private var translationTask: Task<Void, Never>?
+
+    private var manager: LyricsTranslationManager { LyricsTranslationManager.shared }
+
+    /** The manager's display mode (.original / .originalAndTranslated / .translatedOnly). */
+    private var translationDisplayMode: LyricsTranslationMode { manager.translationMode }
+
+    /** True when a translation should be shown for the current lyrics. */
+    private var translationActive: Bool {
+        translationDisplayMode != .original && player.lyrics != nil
+    }
+
+    /** The translation for one lyric line, or nil when there is none (or the
+     line already reads the same in the target language). */
+    private func translationText(at index: Int) -> String? {
+        guard let translated, translated.lines.indices.contains(index) else { return nil }
+        let line = translated.lines[index]
+        let text = line.translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              text.caseInsensitiveCompare(line.original.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame else {
+            return nil
+        }
+        return line.translated
+    }
+
+    /** BCP-47 codes offered for lyric translation; "" is the system language. */
+    private static let translationLanguageCodes = [
+        "", "en", "es", "fr", "de", "it", "pt", "nl", "ja", "ko",
+        "zh", "ru", "ar", "hi", "sv", "pl", "tr", "uk"
+    ]
+
+    private func translationLanguageName(for code: String) -> String {
+        if code.isEmpty { return String(localized: "System Language") }
+        return Locale.current.localizedString(forLanguageCode: code) ?? code
+    }
+
+    private func translationModeName(_ mode: LyricsTranslationMode) -> String {
+        switch mode {
+        case .original: return String(localized: "Original Only")
+        case .originalAndTranslated: return String(localized: "Original + Translation")
+        case .translatedOnly: return String(localized: "Translation Only")
+        }
+    }
+
+    /** (Re)loads the translation for the current song through the manager:
+     cache first, translate now when uncached. A stale result for a song that
+     has since changed is discarded. */
+    private func loadTranslation() async {
+        guard let song = player.current, let lyrics = player.lyrics else {
+            translated = nil
+            translationStatus = .idle
+            return
+        }
+        guard translationDisplayMode != .original else {
+            translated = nil
+            translationStatus = .idle
+            return
+        }
+        let target = manager.effectiveTargetLanguage()
+        translationStatus = .translating
+        if let cached = await manager.cachedTranslation(for: song, target: target) {
+            guard !Task.isCancelled, player.current?.videoId == song.videoId else { return }
+            translated = cached
+            translationStatus = .done
+            return
+        }
+        if let result = await manager.translatedLyrics(for: song, target: target) {
+            guard !Task.isCancelled, player.current?.videoId == song.videoId else { return }
+            translated = result
+            translationStatus = .done
+            return
+        }
+        guard !Task.isCancelled, player.current?.videoId == song.videoId else { return }
+        translated = nil
+        // Nil means "no translation", not "failed" — distinguish "already in
+        // this language" from "cannot translate" so the footer says something true.
+        let sample = lyrics.lineTexts.prefix(8).joined(separator: "\n")
+        switch await manager.availability(for: nil, target: target, sample: sample) {
+        case .unsupported:
+            translationStatus = .failed(String(localized: "Translation isn't available for this language."))
+        case .unavailable:
+            translationStatus = .failed(String(localized: "Translation isn't available on this device."))
+        case .supported:
+            translationStatus = .failed(String(localized: "These lyrics are already in your language."))
+        }
+    }
+
+    /** Cancels any in-flight load and starts a fresh one for the current song. */
+    private func refreshTranslation() {
+        translationTask?.cancel()
+        translationTask = Task { await loadTranslation() }
+    }
 
     // Alternate versions from LRCLIB.
     @State private var showVersionPicker = false
@@ -82,21 +171,6 @@ struct LyricsPane: View {
         case translating
         case done
         case failed(String)
-    }
-
-    /** Batch translation on iOS 18+; the system translation sheet on 17.4–17.x; nothing earlier. */
-    private var translationMode: TranslationMode {
-        #if canImport(Translation)
-        if #available(iOS 18.0, *) { return .inline }
-        if #available(iOS 17.4, *) { return .systemSheet }
-        #endif
-        return .unavailable
-    }
-
-    enum TranslationMode { case inline, systemSheet, unavailable }
-
-    private var inlineTranslationActive: Bool {
-        translationMode == .inline && showTranslation && player.lyrics != nil
     }
 
     private static let instrumentalGapThresholdMs: Int64 = 4_000
@@ -186,52 +260,40 @@ struct LyricsPane: View {
             isUserScrolling = false
             searchQuery = ""
             isSearching = false
-            translations = [:]
+            translated = nil
             translationStatus = .idle
             candidates = []
             candidateError = nil
             appliedCandidate = nil
+            refreshTranslation()
         }
         .onChange(of: player.lyrics) { _ in
-            translations = [:]
+            translated = nil
             translationStatus = .idle
+            refreshTranslation()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LyricsTranslationManager.didUpdateTranslationNotification)) { note in
+            guard let recordingId = note.userInfo?[LyricsTranslationManager.notificationRecordingIdKey] as? String,
+                  recordingId == player.current?.videoId else { return }
+            refreshTranslation()
+        }
+        .task {
+            refreshTranslation()
         }
         .sheet(isPresented: $showVersionPicker) {
             versionPicker
         }
-        .modifier(LyricsTranslationModifier(
-            enabled: inlineTranslationActive,
-            lines: player.lyrics?.lineTexts ?? [],
-            translations: $translations,
-            status: $translationStatus,
-            showSystemSheet: $showSystemTranslation,
-            fullText: player.lyrics?.fullText ?? ""
-        ))
     }
 
     // MARK: - Controls Header
 
+    /** One ellipsis menu holds every lyric tool — search, sync offset,
+     translation, version picker, refresh, import, report — so the content
+     area shows lyrics, not utility buttons. An active sync offset still
+     shows as a small chip on the left, since it changes what you hear. */
     private var controlsHeader: some View {
         HStack(spacing: AppSpacing.xs) {
-            Button {
-                Haptics.selection()
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isSearching.toggle()
-                    if !isSearching {
-                        searchQuery = ""
-                    }
-                }
-            } label: {
-                Image(systemName: isSearching ? "magnifyingglass.circle.fill" : "magnifyingglass")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSearching ? AppTheme.accent : AppTheme.primaryText)
-                    .frame(width: 34, height: 34)
-            }
-            .liquidGlass(in: Circle(), interactive: true)
-            .accessibilityLabel(isSearching ? "Close lyrics search" : "Search lyrics")
-            .accessibilityHint("Filter and highlight matching lines")
-
-            if case .synced = player.lyrics {
+            if case .synced = player.lyrics, player.lyricOffsetMs != 0 {
                 Button {
                     Haptics.selection()
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -241,14 +303,12 @@ struct LyricsPane: View {
                     HStack(spacing: 4) {
                         Image(systemName: "timer")
                             .font(.subheadline.weight(.semibold))
-                        if player.lyricOffsetMs != 0 {
-                            Text(formattedOffset(player.lyricOffsetMs))
-                                .font(.caption2.weight(.bold).monospacedDigit())
-                        }
+                        Text(formattedOffset(player.lyricOffsetMs))
+                            .font(.caption2.weight(.bold).monospacedDigit())
                     }
-                    .foregroundStyle(showOffsetControls || player.lyricOffsetMs != 0 ? AppTheme.accent : AppTheme.primaryText)
-                    .padding(.horizontal, player.lyricOffsetMs != 0 ? 10 : 0)
-                    .frame(minWidth: 34, minHeight: 34)
+                    .foregroundStyle(AppTheme.accent)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
                 }
                 .liquidGlass(in: Capsule(), interactive: true)
                 .accessibilityLabel("Adjust lyrics timing")
@@ -258,50 +318,69 @@ struct LyricsPane: View {
 
             Spacer()
 
-            if translationMode != .unavailable {
-                Button {
-                    Haptics.selection()
-                    if translationMode == .inline {
-                        showTranslation.toggle()
-                    } else {
-                        showSystemTranslation = true
-                    }
-                } label: {
-                    Group {
-                        if translationStatus == .translating && inlineTranslationActive {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "translate")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .foregroundStyle(inlineTranslationActive ? AppTheme.accent : AppTheme.primaryText)
-                    .frame(width: 34, height: 34)
-                }
-                .liquidGlass(in: Circle(), interactive: true)
-                .accessibilityLabel("Translate lyrics")
-                .accessibilityValue(translationMode == .inline ? (showTranslation ? Text("On") : Text("Off")) : Text(""))
-                .accessibilityHint("Shows an on-device translation into your preferred language")
-            }
-
             Menu {
                 Picker("Text Size", selection: $fontSizeRaw) {
                     ForEach(LyricsFontSize.allCases) { size in
                         Text(size.displayName).tag(size.rawValue)
                     }
                 }
-                if translationMode == .inline {
-                    Toggle(isOn: $showTranslation) {
-                        Label("Show Translation", systemImage: "translate")
+
+                Button {
+                    Haptics.selection()
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        isSearching.toggle()
+                        if !isSearching {
+                            searchQuery = ""
+                        }
                     }
-                } else if translationMode == .systemSheet {
+                } label: {
+                    Label(isSearching ? "Close Search" : "Search Lyrics", systemImage: "magnifyingglass")
+                }
+
+                if case .synced = player.lyrics {
                     Button {
-                        showSystemTranslation = true
+                        Haptics.selection()
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            showOffsetControls.toggle()
+                        }
                     } label: {
-                        Label("Translate Lyrics", systemImage: "translate")
+                        Label("Adjust Synchronization", systemImage: "timer")
                     }
                 }
+
+                Picker("Translation", selection: Binding(
+                    get: { manager.translationMode },
+                    set: { mode in
+                        manager.translationMode = mode
+                        refreshTranslation()
+                    }
+                )) {
+                    ForEach(LyricsTranslationMode.allCases, id: \.self) { mode in
+                        Text(translationModeName(mode)).tag(mode)
+                    }
+                }
+
+                Picker("Translation Language", selection: Binding(
+                    get: { manager.preferredTargetLanguage?.identifier ?? "" },
+                    set: { code in
+                        manager.preferredTargetLanguage = code.isEmpty ? nil : Locale.Language(identifier: code)
+                        refreshTranslation()
+                    }
+                )) {
+                    ForEach(Self.translationLanguageCodes, id: \.self) { code in
+                        Text(translationLanguageName(for: code)).tag(code)
+                    }
+                }
+
+                if translationStatus == .translating && translationActive {
+                    Button {} label: {
+                        Label("Translating…", systemImage: "hourglass")
+                    }
+                    .disabled(true)
+                }
+
                 Divider()
+
                 Button {
                     openVersionPicker()
                 } label: {
@@ -311,14 +390,16 @@ struct LyricsPane: View {
                     appliedCandidate = nil
                     player.refreshLyrics()
                 } label: {
-                    Label("Search Again", systemImage: "arrow.clockwise")
+                    Label("Refresh Lyrics", systemImage: "arrow.clockwise")
                 }
                 Button {
                     isImportingLRC = true
                 } label: {
                     Label("Import .lrc File", systemImage: "doc.badge.plus")
                 }
+
                 Divider()
+
                 Button {
                     showReportDialog = true
                 } label: {
@@ -333,19 +414,6 @@ struct LyricsPane: View {
             .liquidGlass(in: Circle(), interactive: true)
             .accessibilityLabel("Lyrics options")
             .accessibilityValue(Text("Text size \(fontSize.displayName)"))
-
-            Button {
-                Haptics.selection()
-                isImportingLRC = true
-            } label: {
-                Image(systemName: "doc.badge.plus")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .frame(width: 34, height: 34)
-            }
-            .liquidGlass(in: Circle(), interactive: true)
-            .accessibilityLabel("Import LRC lyrics file")
-            .accessibilityHint("Choose a local plain-text LRC file for this track")
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
@@ -526,7 +594,7 @@ struct LyricsPane: View {
                             .padding(.top, AppSpacing.md)
                     }
                     .padding(.horizontal, AppSpacing.md)
-                    .padding(.vertical, 100)
+                    .padding(.vertical, 64)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .simultaneousGesture(
@@ -576,8 +644,8 @@ struct LyricsPane: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.08),
-                        .init(color: .black, location: 0.88),
+                        .init(color: .black, location: 0.05),
+                        .init(color: .black, location: 0.93),
                         .init(color: .clear, location: 1)
                     ],
                     startPoint: .top,
@@ -612,16 +680,21 @@ struct LyricsPane: View {
             return distanceFromActive > 2 ? 1.1 : 0.4
         }()
 
+        // In translation-only mode the translation is the line; word timing
+        // belongs to the original, so word-synced colouring is skipped there.
+        let mainText = translationDisplayMode == .translatedOnly ? (translationText(at: index) ?? line.text) : line.text
+        let showWordSync = isActive && mainText == line.text
+
         Group {
             if hasActiveFilter && isSearchMatch {
-                highlightedText(line.text, query: searchQuery)
+                highlightedText(mainText, query: searchQuery)
                     .font(syncedFont)
-            } else if isActive, let words = line.words, !words.isEmpty {
+            } else if showWordSync, let words = line.words, !words.isEmpty {
                 // Genuine word-synchronized rendering (only when LRC <mm:ss.xx> word tags exist).
                 wordSyncedText(words: words, positionMs: positionMs)
                     .font(syncedFont)
             } else {
-                Text(line.text)
+                Text(mainText)
                     .font(syncedFont)
                     .foregroundStyle(AppTheme.primaryText)
             }
@@ -629,14 +702,17 @@ struct LyricsPane: View {
         .lineSpacing(4)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(TranslatedLineModifier(translation: inlineTranslationActive ? translations[index] : nil, font: plainFont))
+        .modifier(TranslatedLineModifier(
+            translation: translationDisplayMode == .originalAndTranslated && translationActive ? translationText(at: index) : nil,
+            font: plainFont
+        ))
         .contentShape(Rectangle())
         .opacity(baseOpacity)
         .scaleEffect(isActive || (hasActiveFilter && isSearchMatch) ? 1.0 : 0.96, anchor: .leading)
         .blur(radius: blurRadius)
         .adaptiveAnimation(.spring(response: 0.42, dampingFraction: 0.92), value: isActive, reduceMotion: reduceMotion)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [line.text, inlineTranslationActive ? translations[index] : nil].compactMap { $0 }.joined(separator: ". ")))
+        .accessibilityLabel(Text(verbatim: [mainText, translationDisplayMode == .originalAndTranslated ? translationText(at: index) : nil].compactMap { $0 }.joined(separator: ". ")))
         .accessibilityHint("Double-tap to jump to this line")
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
     }
@@ -679,13 +755,22 @@ struct LyricsPane: View {
                                 .opacity(isMatch || line.isEmpty ? 1.0 : 0.3)
                         }
                     }
-                } else if inlineTranslationActive && !translations.isEmpty {
+                } else if translationDisplayMode == .translatedOnly && translationActive && translated != nil {
+                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            Text(translationText(at: index) ?? line)
+                                .font(plainFont)
+                                .foregroundStyle(AppTheme.primaryText)
+                        }
+                    }
+                    .textSelection(.enabled)
+                } else if translationActive && translated != nil {
                     VStack(alignment: .leading, spacing: AppSpacing.xs) {
                         ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                             Text(line)
                                 .font(plainFont)
                                 .foregroundStyle(AppTheme.primaryText)
-                                .modifier(TranslatedLineModifier(translation: translations[index], font: plainFont))
+                                .modifier(TranslatedLineModifier(translation: translationText(at: index), font: plainFont))
                         }
                     }
                     .textSelection(.enabled)
@@ -771,10 +856,10 @@ struct LyricsPane: View {
                 if let appliedCandidate, source == "LRCLIB" {
                     Text("Version: \(appliedCandidate.trackName) — \(appliedCandidate.artistName)")
                 }
-                if inlineTranslationActive, translationStatus == .done, !translations.isEmpty {
+                if translationActive, translationStatus == .done, translated != nil {
                     Text("Translated on device")
                 }
-                if case let .failed(reason) = translationStatus, inlineTranslationActive {
+                if case let .failed(reason) = translationStatus, translationActive {
                     Text(reason).foregroundStyle(.orange)
                 }
             }
@@ -1048,121 +1133,3 @@ private struct TranslatedLineModifier: ViewModifier {
         }
     }
 }
-
-/**
- * Wires Apple's on-device Translation into the lyrics: batch translation of every
- * line on iOS 18+, or the system translation sheet for the full text on 17.4–17.x.
- * Results live only in view state; nothing is persisted.
- */
-private struct LyricsTranslationModifier: ViewModifier {
-    let enabled: Bool
-    let lines: [String]
-    @Binding var translations: [Int: String]
-    @Binding var status: LyricsPane.TranslationStatus
-    @Binding var showSystemSheet: Bool
-    let fullText: String
-
-    func body(content: Content) -> some View {
-        #if canImport(Translation)
-        if #available(iOS 18.0, *) {
-            content.modifier(BatchLyricsTranslation(enabled: enabled, lines: lines, translations: $translations, status: $status))
-        } else if #available(iOS 17.4, *) {
-            content.translationPresentation(isPresented: $showSystemSheet, text: fullText)
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
-    }
-}
-
-#if canImport(Translation)
-/**
- * Carries the session handed to `translationTask` into a nonisolated helper. The session
- * is only used inside that task's lifetime, as the framework requires.
- */
-@available(iOS 18.0, *)
-private struct SessionBox: @unchecked Sendable {
-    let session: TranslationSession
-}
-
-@available(iOS 18.0, *)
-private struct BatchLyricsTranslation: ViewModifier {
-    /** One batch request for every line; returns (line index, source, translation). */
-    nonisolated private static func translate(_ box: SessionBox, lines: [(Int, String)]) async throws -> [(Int, String, String)] {
-        let requests = lines.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
-        let responses = try await box.session.translations(from: requests)
-        return responses.compactMap { response in
-            guard let id = response.clientIdentifier, let index = Int(id) else { return nil }
-            return (index, response.sourceText, response.targetText)
-        }
-    }
-
-    let enabled: Bool
-    let lines: [String]
-    @Binding var translations: [Int: String]
-    @Binding var status: LyricsPane.TranslationStatus
-    @State private var configuration: TranslationSession.Configuration?
-
-    private var target: Locale.Language {
-        Locale.Language(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .translationTask(configuration) { session in
-                await translate(with: session)
-            }
-            .onAppear(perform: refresh)
-            .onChange(of: enabled) { _ in refresh() }
-            .onChange(of: lines) { _ in refresh() }
-    }
-
-    private func refresh() {
-        guard enabled, !lines.isEmpty, translations.isEmpty else {
-            if !enabled { configuration = nil }
-            return
-        }
-        if configuration == nil {
-            configuration = TranslationSession.Configuration(source: nil, target: target)
-        } else {
-            configuration?.invalidate()
-        }
-    }
-
-    private func translate(with session: TranslationSession) async {
-        let indexed = lines.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard !indexed.isEmpty else { return }
-        status = .translating
-
-        // Check the pair first so an unsupported language fails clearly instead of hanging.
-        let sample = indexed.prefix(8).map(\.element).joined(separator: "\n")
-        if let availability = try? await LanguageAvailability().status(for: sample, to: target), availability == .unsupported {
-            status = .failed(String(localized: "Translation isn't available for this language."))
-            return
-        }
-
-        do {
-            let pairs = try await Self.translate(SessionBox(session: session), lines: indexed.map { ($0.offset, $0.element) })
-            var result: [Int: String] = [:]
-            for (index, source, target) in pairs {
-                let translated = target.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Lines already in the target language come back unchanged; don't repeat them.
-                if translated.caseInsensitiveCompare(source.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
-                    result[index] = translated
-                }
-            }
-            guard !Task.isCancelled else { return }
-            translations = result
-            status = result.isEmpty
-                ? .failed(String(localized: "These lyrics are already in your language."))
-                : .done
-        } catch is CancellationError {
-            status = .idle
-        } catch {
-            status = .failed(String(localized: "Couldn't translate these lyrics: \(error.localizedDescription)"))
-        }
-    }
-}
-#endif
