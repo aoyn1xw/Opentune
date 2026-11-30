@@ -1918,14 +1918,20 @@ final class Player: ObservableObject {
             artworkFor = song.videoId
             Task {
                 guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+                let artwork = Self.makeArtwork(image)
                 await MainActor.run {
                     guard self.current?.videoId == song.videoId else { return }
                     var now = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
-                    now[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    now[MPMediaItemPropertyArtwork] = artwork
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = now
                 }
             }
         }
+    }
+
+    /** Built off-MainActor so MediaPlayer's background queue can invoke the handler without tripping Swift 6 isolation checks. */
+    private nonisolated static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     private static func describe(_ error: Error?) -> String {
