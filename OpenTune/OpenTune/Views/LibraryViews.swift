@@ -2750,7 +2750,6 @@ struct BulkPlaylistPicker: View {
     let songs: [Song]
     let onComplete: () -> Void
     @State private var showNew = false
-    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
@@ -2787,18 +2786,12 @@ struct BulkPlaylistPicker: View {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .alert("New Playlist", isPresented: $showNew) {
-                TextField("Name", text: $newName)
-                Button("Create") {
-                    let id = library.createPlaylist(newName)
-                    for song in songs {
-                        library.add(song, to: id)
-                    }
+            .sheet(isPresented: $showNew) {
+                CreatePlaylistView(initialSongs: songs) { _ in
                     Haptics.notification(.success)
                     onComplete()
                     dismiss()
                 }
-                Button("Cancel", role: .cancel) {}
             }
         }
         .presentationDetents([.medium, .large])
