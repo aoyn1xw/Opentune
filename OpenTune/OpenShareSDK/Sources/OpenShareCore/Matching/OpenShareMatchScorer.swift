@@ -1,62 +1,22 @@
 import Foundation
 
-/**
- * Deterministic scoring of destination catalog tracks against a source track.
- *
- * Scores are internal heuristics for ordering and thresholds, not probabilities, and
- * must never be shown as a percentage. A candidate gets a tier from rules; the policy's
- * score thresholds can only lower that tier, never raise it. Every scored candidate also
- * carries structured `OpenShareVerificationEvidence`, so a result can be explained without
- * parsing free-text reasons.
- *
- * Rules, in priority order:
- * 1. Same ISRC on both sides → exact, but only when the title and primary artist agree,
- *    the recording isn't an unofficial upload, no hard version difference applies, the
- *    explicit flags don't conflict, and the duration doesn't contradict it. Conflicting
- *    metadata with the same ISRC rejects the candidate outright: an ISRC alone never
- *    auto-accepts.
- * 2. Exact normalized core title + primary-artist agreement + equal version tags +
- *    duration within the strong tolerance (2 s, and within 10% relatively) → exact.
- *    A disc, track-number or release-year mismatch caps the match at high confidence.
- * 3. The same without a known duration, within the weak tolerance (5 s, and within 20%
- *    relatively), or with only a remaster difference and agreeing duration → high
- *    confidence. A duration that was never verified caps the tier below auto-accept
- *    unless the album (or the ISRC) corroborates the match, and the result records
- *    "Duration could not be verified". A fuzzy (non-identical) title reaches high
- *    confidence only with album and duration corroboration.
- * 4. A duration beyond the reject tolerance (10 s) for an otherwise agreeing title and
- *    artist rejects the candidate as the wrong recording, as does a clean source given
- *    the explicit recording when the policy rejects explicit upgrades. Everything else
- *    plausible is at most a candidate for review. Hard caps: a live / remix / acoustic /
- *    instrumental / cover / karaoke / sped-up / slowed / extended / radio-edit / demo
- *    difference, a clean candidate for an explicit source, no artist overlap, or a
- *    duration beyond the weak tolerance.
- * Unofficial results (`isUnofficial`) and candidates whose ISRC differs from the source's
- * never reach exact; unofficial ones also rank below catalog tracks that otherwise agree.
- */
 enum OpenShareMatchScorer {
 
-    /** Tags whose difference means a different recording; never auto-accepted. */
     static let hardVersionTags: OpenShareRecordingVersion = [
         .live, .remix, .acoustic, .instrumental, .cover, .karaoke, .spedUp, .slowed, .extended, .radioEdit, .demo,
     ]
 
-    /** Composite quality is lowered by this for unofficial results. */
     static let unofficialPenalty = 0.1
 
-    /** A strong duration agreement is also within this fraction of the longer duration. */
     static let strongRelativeDurationTolerance = 0.10
-    /** A weak duration agreement is also within this fraction of the longer duration. */
     static let weakRelativeDurationTolerance = 0.20
 
-    /** Rule tiers, weakest first. */
     enum Tier: Int, Comparable {
         case none, candidate, high, exact
 
         static func < (lhs: Tier, rhs: Tier) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    /** The policy's score thresholds, forced into 0...1 and into order. */
     struct Bands {
         let exact: Double
         let high: Double
@@ -75,7 +35,6 @@ enum OpenShareMatchScorer {
             return .none
         }
 
-        /** [quality] placed inside [tier]'s band, keeping the order of candidates the rules capped. */
         func score(_ quality: Double, in tier: Tier) -> Double {
             let low: Double
             let upper: Double
@@ -90,27 +49,20 @@ enum OpenShareMatchScorer {
         }
     }
 
-    /** A scored candidate with what classification needs to know about it. */
     struct Scored {
         var candidate: OpenShareMatchCandidate
         var tier: Tier
-        /** Agreeing identifier and supporting signals (ISRC, album, explicit flag); orders candidates with equal scores. */
         var support: Int
         var analysis: CandidateAnalysis
-        /** Structured per-signal verification evidence for this candidate. */
         var evidence: OpenShareVerificationEvidence
-        /** True when a hard verification gate proved this is the wrong recording. */
         var isRejected: Bool
     }
-
-    // MARK: - Scoring
 
     static func score(_ source: SourceAnalysis, candidate track: OpenShareCatalogTrack, policy: OpenShareMatchingPolicy, externalVerification: OpenShareRecordingVerification? = nil) -> Scored {
         let target = CandidateAnalysis(track, sourceArtistKeys: source.allArtistKeys)
         let bands = Bands(policy)
         var reasons: [String] = []
 
-        // Recording identifier.
         var sameISRC = false
         var differentISRC = false
         if let sourceISRC = source.isrc, let candidateISRC = target.isrc {
@@ -119,11 +71,9 @@ enum OpenShareMatchScorer {
             if sameISRC { reasons.append("Same ISRC") }
         }
 
-        // Title.
         let titleEqual = source.title.core == target.title.core
         let titleSimilarity = titleEqual ? 1 : OpenShareTrackNormalizer.similarity(source.title.core, target.title.core)
 
-        // Artist.
         var artistSimilarity = 0.0
         var primaryMatch = false
         var anyMatch = false
@@ -179,7 +129,6 @@ enum OpenShareMatchScorer {
         }
         if differentISRC { reasons.append("Different ISRC") }
 
-        // Duration: absolute and relative differences; an unknown duration is recorded, never invented.
         var durationScore = 0.6
         var durationKnown = false
         var durationStrong = false
@@ -204,10 +153,8 @@ enum OpenShareMatchScorer {
         } else {
             reasons.append("Duration could not be verified")
         }
-        /** A known duration far beyond the reject tolerance proves a different recording. */
         let durationRejects = durationKnown && (durationDifferenceMs ?? 0) > policy.rejectDurationToleranceMs
 
-        // Album: a supporting signal only.
         var albumMatch = false
         var albumDiffers = false
         if let sourceAlbum = source.albumCore, let candidateAlbum = track.album {
@@ -219,7 +166,6 @@ enum OpenShareMatchScorer {
             }
         }
 
-        // Disc number, track number and release year: supporting signals, only when both sides carry them.
         var discSignal = OpenShareVerificationSignal.unknown
         if let sourceDisc = source.discNumber, let candidateDisc = track.discNumber {
             discSignal = sourceDisc == candidateDisc ? .match : .mismatch
@@ -236,7 +182,6 @@ enum OpenShareMatchScorer {
             reasons.append(releaseYearSignal == .match ? "Same release year" : "Different release year")
         }
 
-        // Versions.
         let sourceHard = source.version.intersection(hardVersionTags)
         let candidateHard = target.version.intersection(hardVersionTags)
         let hardDifference = sourceHard.symmetricDifference(candidateHard)
@@ -253,12 +198,10 @@ enum OpenShareMatchScorer {
         if explicitAgrees, source.explicit == true { reasons.append("Explicit, like the source") }
         if track.isUnofficial { reasons.append("Unofficial upload") }
 
-        // Tier from the rules.
         var tier = Tier.none
         var rejected = false
         let metadataAgrees = titleEqual && primaryMatch
         if sameISRC {
-            // An ISRC alone never auto-accepts: the metadata has to agree with it.
             if !metadataAgrees {
                 rejected = true
                 reasons.append("Same ISRC but title or artist disagree")
@@ -301,17 +244,14 @@ enum OpenShareMatchScorer {
                           albumMatch, !remasterDifference {
                     tier = .high
                 }
-                // A duration far beyond the reject tolerance proves a different recording.
                 if durationRejects, titleEqual, primaryMatch {
                     rejected = true
                     tier = .none
                     reasons.append("Duration differs too far for the same recording")
                 }
-                // Without a verified duration, high confidence needs album or ISRC corroboration.
                 if !durationKnown, tier == .high, !albumMatch {
                     tier = .candidate
                 }
-                // A clean source given the explicit recording needs review under the default policy.
                 if explicitUpgrade, policy.explicitCompatibility == .review, tier == .high {
                     tier = .candidate
                 }
@@ -320,16 +260,10 @@ enum OpenShareMatchScorer {
         if rejected {
             tier = .none
         }
-        // A disc, track-number or release-year mismatch means it may be a different
-        // pressing of the recording: never exact, however well the rest agrees.
         if tier == .exact, discSignal == .mismatch || trackNumberSignal == .mismatch || releaseYearSignal == .mismatch {
             tier = .high
         }
 
-        // An external verifier's verdict corroborates the rules above. A proven different
-        // recording is rejected outright — it is never offered for review — and a proven
-        // same recording orders above equal unverified candidates. It never raises a tier
-        // on its own: the matcher's own rules still decide acceptance.
         var externalSupport = 0
         if let external = externalVerification {
             reasons.append(contentsOf: external.reasons)
@@ -344,13 +278,11 @@ enum OpenShareMatchScorer {
             }
         }
 
-        // Composite quality: title, artist and duration, nudged by the supporting signals.
         var quality = 0.5 * titleSimilarity + 0.3 * artistSimilarity + 0.2 * durationScore
         quality += (albumMatch ? 0.02 : 0) + (explicitAgrees ? 0.02 : 0)
         if sameISRC, metadataAgrees, !rejected { quality = 1 }
         quality = max(0, min(1, quality) - (track.isUnofficial ? unofficialPenalty : 0))
 
-        // Structured evidence for this candidate.
         let artistSignal: OpenShareVerificationSignal
         if source.artistKeys.isEmpty || target.artistKeys.isEmpty {
             artistSignal = .unknown
@@ -398,7 +330,6 @@ enum OpenShareMatchScorer {
             reasons: reasons
         )
 
-        // The thresholds may lower the tier the rules allow, never raise it.
         let effective = min(tier, bands.tier(for: quality))
         return Scored(
             candidate: OpenShareMatchCandidate(
@@ -412,7 +343,6 @@ enum OpenShareMatchScorer {
         )
     }
 
-    /** Scores [tracks] (the first occurrence of each id) and orders them best first. */
     static func rank(_ tracks: [OpenShareCatalogTrack], for source: SourceAnalysis, policy: OpenShareMatchingPolicy, verify: ((OpenShareCatalogTrack) -> OpenShareRecordingVerification?)? = nil) -> [Scored] {
         var seen = Set<String>()
         var scored: [Scored] = []
@@ -423,7 +353,6 @@ enum OpenShareMatchScorer {
         return rank(scored)
     }
 
-    /** Best first: tier, then score, then agreeing supporting signals; ties keep their input order. */
     static func rank(_ scored: [Scored]) -> [Scored] {
         scored.enumerated().sorted { lhs, rhs in
             let (a, b) = (lhs.element, rhs.element)
@@ -434,18 +363,6 @@ enum OpenShareMatchScorer {
         }.map(\.element)
     }
 
-    // MARK: - Classification
-
-    /**
-     * The match result for [ranked] (best first, unique ids): unmatched when nothing reaches
-     * the candidate tier and nothing was rejected; rejected when candidates were found but
-     * verification rejected them all as the wrong recording; ambiguous when the top two are
-     * within `ambiguityMargin` and are different recordings (different version tags, durations
-     * beyond the strong tolerance, core titles or artists), or when the best isn't reliable
-     * enough. An exact top candidate is never ambiguous. Only candidates at or above the
-     * candidate threshold are kept; rejected candidates are listed separately, never offered
-     * for review. The result carries the accepted or best candidate's evidence.
-     */
     static func result(_ ranked: [Scored], policy: OpenShareMatchingPolicy) -> OpenShareMatchResult {
         let kept = ranked.filter { $0.tier > .none }
         let rejected = Array(ranked.filter(\.isRejected).prefix(max(1, policy.maxCandidates)).map(\.candidate))
@@ -490,21 +407,17 @@ enum OpenShareMatchScorer {
         return false
     }
 
-    // MARK: - Analysis
-
     private static let versionLabels: [(OpenShareRecordingVersion, String)] = [
         (.live, "Live version"), (.remix, "Remix"), (.acoustic, "Acoustic version"), (.instrumental, "Instrumental version"),
         (.cover, "Cover version"), (.karaoke, "Karaoke version"), (.spedUp, "Sped-up version"), (.slowed, "Slowed version"),
         (.extended, "Extended version"), (.radioEdit, "Radio edit"), (.demo, "Demo version"),
     ]
 
-    /** The release year in a "YYYY", "YYYY-MM" or "YYYY-MM-DD" date, or nil when it has none. */
     static func releaseYear(from releaseDate: String?) -> Int? {
         guard let releaseDate, releaseDate.count >= 4, let year = Int(releaseDate.prefix(4)) else { return nil }
         return year
     }
 
-    /** Everything derived from the source track, computed once per match rather than per candidate. */
     struct SourceAnalysis {
         let hasTitle: Bool
         let title: OpenShareTrackNormalizer.ParsedTitle
@@ -515,22 +428,16 @@ enum OpenShareMatchScorer {
         let albumCore: String?
         let discNumber: Int?
         let trackNumber: Int?
-        /** Release year from the track's own date, else its album's. */
         let releaseYear: Int?
-        /** Keys per credited artist, primary first. */
         let artistKeys: [Set<String>]
-        /** Keys of artists featured in the title. */
         let featuredKeys: Set<String>
-        /** Keys of every non-primary artist (credited or featured). */
         let secondaryKeys: [Set<String>]
         let allArtistKeys: Set<String>
-        /** `allArtistKeys` in a stable order. */
         let sortedArtistKeys: [String]
 
         init(_ track: OpenShareTrack) {
             hasTitle = !track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             title = OpenShareTrackNormalizer.parseTitle(track.title)
-            // What the source states, plus what its title says.
             var version = title.version.union(track.recordingVersion ?? [])
             if track.isExplicit == true { version.insert(.explicit) }
             self.version = version
@@ -554,8 +461,31 @@ enum OpenShareMatchScorer {
         }
     }
 
-    /** Everything derived from one catalog track. */
-    struct CandidateAnalysis {
+    struct CandidateAnalysis: Sendable {
+        private struct CacheKey: Hashable, Sendable {
+            let title: String
+            let artists: [String]
+            let isExplicit: Bool?
+            let isrc: String?
+            let discNumber: Int?
+            let trackNumber: Int?
+            let releaseDate: String?
+
+            init(_ track: OpenShareCatalogTrack) {
+                title = track.title
+                artists = track.artists
+                isExplicit = track.isExplicit
+                isrc = track.isrc
+                discNumber = track.discNumber
+                trackNumber = track.trackNumber
+                releaseDate = track.releaseDate
+            }
+        }
+
+        private static let analysisCache = OpenShareMemoCache<CacheKey, CandidateAnalysis>(capacity: 2_048)
+        private static let uploaderCache = OpenShareMemoCache<String, String>(capacity: 2_048)
+        private static let topicSuffixRegex = try! NSRegularExpression(pattern: #"\s*-\s*topic$"#, options: [.caseInsensitive])
+
         let title: OpenShareTrackNormalizer.ParsedTitle
         let version: OpenShareRecordingVersion
         let explicit: Bool?
@@ -566,10 +496,18 @@ enum OpenShareMatchScorer {
         let releaseYear: Int?
 
         init(_ track: OpenShareCatalogTrack, sourceArtistKeys: Set<String>) {
+            let dashRange = track.title.range(of: " - ") ?? track.title.range(of: " – ") ?? track.title.range(of: " — ")
+            let cacheKey: CacheKey? = (dashRange == nil && track.title.utf8.count <= 512 && track.artists.count <= 16)
+                ? CacheKey(track)
+                : nil
+            if let cacheKey, let cached = Self.analysisCache.value(for: cacheKey) {
+                self = cached
+                return
+            }
+
             var credits = track.artists.map(Self.cleanUploaderName).filter { !$0.isEmpty }
             var rawTitle = track.title
-            // "Artist - Title (Official Video)": the prefix names the artist, not the song.
-            if let range = rawTitle.range(of: " - ") ?? rawTitle.range(of: " – ") ?? rawTitle.range(of: " — ") {
+            if let range = dashRange {
                 let prefix = String(rawTitle[..<range.lowerBound])
                 let rest = String(rawTitle[range.upperBound...])
                 let prefixKeys = OpenShareTrackNormalizer.artistKeySet([prefix])
@@ -593,17 +531,26 @@ enum OpenShareMatchScorer {
             discNumber = track.discNumber
             trackNumber = track.trackNumber
             releaseYear = OpenShareMatchScorer.releaseYear(from: track.releaseDate)
+            if let cacheKey {
+                Self.analysisCache.insert(self, for: cacheKey)
+            }
         }
 
-        /** "Artist - Topic" and "ArtistVEVO" channel names → "Artist". */
         static func cleanUploaderName(_ name: String) -> String {
+            let cacheable = name.utf8.count <= 256
+            if cacheable, let cached = uploaderCache.value(for: name) { return cached }
             var value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if value.count > 5, value.lowercased().hasSuffix("topic"),
-               let range = value.range(of: #"\s*-\s*topic$"#, options: [.regularExpression, .caseInsensitive]) {
-                value.removeSubrange(range)
+            if value.count > 5, value.lowercased().hasSuffix("topic") {
+                let nsRange = NSRange(value.startIndex..<value.endIndex, in: value)
+                if let match = topicSuffixRegex.firstMatch(in: value, options: [], range: nsRange),
+                   let range = Range(match.range, in: value) {
+                    value.removeSubrange(range)
+                }
             }
             if value.count > 4, value.hasSuffix("VEVO") { value.removeLast(4) }
-            return value.trimmingCharacters(in: .whitespaces)
+            let cleaned = value.trimmingCharacters(in: .whitespaces)
+            if cacheable { uploaderCache.insert(cleaned, for: name) }
+            return cleaned
         }
     }
 }

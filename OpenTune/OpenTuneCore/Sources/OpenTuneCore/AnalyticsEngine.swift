@@ -60,11 +60,26 @@ public struct ListeningStats: Codable, Hashable, Sendable {
     public var completionRate: Double
     public var repeatRate: Double
     public var milestones: [ListeningMilestone]
+
+    public static let empty = ListeningStats(
+        totalPlays: 0,
+        totalListeningTimeMs: 0,
+        uniqueSongsCount: 0,
+        uniqueArtistsCount: 0,
+        topTracks: [],
+        topArtists: [],
+        topAlbums: [],
+        dailyBuckets: [],
+        weeklyBuckets: [],
+        monthlyBuckets: [],
+        currentStreakDays: 0,
+        longestStreakDays: 0,
+        completionRate: 0,
+        repeatRate: 0,
+        milestones: []
+    )
 }
 
-/**
- * Computes real listening analytics from `LibraryStore` play and skip history.
- */
 public enum AnalyticsEngine {
     public static func computeStats(
         from store: LibraryStore,
@@ -86,7 +101,6 @@ public enum AnalyticsEngine {
         var artistAgg: [String: (id: String?, count: Int, durationMs: Int64)] = [:]
         var albumAgg: [String: (id: String?, count: Int, durationMs: Int64)] = [:]
 
-        // Process oldest -> newest to compute repeat patterns accurately
         for record in history.reversed() {
             let song = record.song
             let listened = record.durationListenedMs ?? song.durationMs

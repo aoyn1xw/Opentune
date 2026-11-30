@@ -1,31 +1,15 @@
 import Foundation
 
-/** What happens at the end of the queue, or of the song. */
 public enum RepeatMode: String, Codable, CaseIterable, Sendable {
     case off, all, one
 
-    /** The mode the repeat button cycles to: off → all → one → off. */
     public var next: RepeatMode { self == .off ? .all : self == .all ? .one : .off }
 }
 
-/**
- * The play queue as a plain value: the songs in play order, which one is
- * playing, whether the order is shuffled (and the order to go back to), and
- * which songs the listener queued by hand rather than autoplay/radio adding
- * them.
- *
- * Every song in the queue is an `Entry` with its own id, so the same song can
- * appear twice and each occurrence keeps its own place in the unshuffled
- * order and its own manual flag.
- *
- * All operations keep `index` valid: it is 0 when the queue is empty and
- * always inside `entries.indices` otherwise.
- */
 public struct QueueState: Codable, Hashable, Sendable {
     public struct Entry: Codable, Hashable, Sendable, Identifiable {
         public let id: Int
         public var song: Song
-        /** Added by the listener (play next / add to queue), not by autoplay or radio. */
         public var isManual: Bool
 
         public init(id: Int, song: Song, isManual: Bool) {
@@ -38,7 +22,6 @@ public struct QueueState: Codable, Hashable, Sendable {
     public private(set) var entries: [Entry]
     public private(set) var index: Int
     public private(set) var isShuffled: Bool
-    /** While shuffled: entry ids in the order to restore. Empty when not shuffled. */
     public private(set) var originalOrder: [Int]
     private var nextId: Int
 
@@ -50,17 +33,11 @@ public struct QueueState: Codable, Hashable, Sendable {
         nextId = 0
     }
 
-    /** A queue of [songs] playing [start], nothing hand-queued, not shuffled. */
     public init(songs: [Song], start: Int = 0) {
         self.init()
         replace(songs, start: start)
     }
 
-    /**
-     * Rebuilds a queue from its saved parts. `manualIds` marks songs by video id;
-     * `originalOrder`, when given with `shuffled`, is the unshuffled song order
-     * (matched to entries by video id, occurrence by occurrence).
-     */
     public init(songs: [Song], index: Int, shuffled: Bool, originalOrder: [Song]? = nil, manualIds: Set<String> = []) {
         self.init()
         entries = songs.map { song in
@@ -77,12 +54,9 @@ public struct QueueState: Codable, Hashable, Sendable {
                 order.append(pool.remove(at: at).id)
             }
         }
-        // Anything the saved original order didn't know about keeps its play position at the end.
         order.append(contentsOf: pool.map(\.id))
         self.originalOrder = order
     }
-
-    // MARK: Reading
 
     public var songs: [Song] { entries.map(\.song) }
     public var count: Int { entries.count }
@@ -92,9 +66,7 @@ public struct QueueState: Codable, Hashable, Sendable {
     public var upNext: ArraySlice<Song> {
         entries.indices.contains(index + 1) ? ArraySlice(entries[(index + 1)...].map(\.song)) : []
     }
-    /** Video ids of every hand-queued song. */
     public var manualIds: Set<String> { Set(entries.filter(\.isManual).map(\.song.videoId)) }
-    /** The unshuffled order as songs, while shuffled; nil otherwise. */
     public var originalSongs: [Song]? {
         guard isShuffled else { return nil }
         let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.song) })
@@ -105,16 +77,12 @@ public struct QueueState: Codable, Hashable, Sendable {
         entries.contains { $0.isManual && $0.song.videoId == song.videoId }
     }
 
-    /** Where playback goes after the current song, honouring repeat-all wrap-around; nil at the end. */
     public func nextIndex(repeatMode: RepeatMode) -> Int? {
         guard !entries.isEmpty else { return nil }
         if index + 1 < entries.count { return index + 1 }
         return repeatMode == .all ? 0 : nil
     }
 
-    // MARK: Changing
-
-    /** A fresh queue: [songs] from [start]; out-of-range starts clamp to the first song. */
     public mutating func replace(_ songs: [Song], start: Int = 0) {
         entries = songs.map { makeEntry($0, manual: false) }
         index = songs.indices.contains(start) ? start : 0
@@ -122,11 +90,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         originalOrder = []
     }
 
-    /**
-     * Swaps in fresh metadata (e.g. an edited imported track) for every queued
-     * copy of a song with the same video id. Order, flags and the playing
-     * position are untouched. Returns true when anything changed.
-     */
     @discardableResult
     public mutating func updateSongs(_ updated: [Song]) -> Bool {
         let byId = Dictionary(updated.map { ($0.videoId, $0) }, uniquingKeysWith: { _, last in last })
@@ -140,11 +103,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         return changed
     }
 
-    /**
-     * [song] plays right after the current one. Any other copy of it in the
-     * queue is removed (never the one playing), and `index` keeps pointing at
-     * the playing song even when the removed copy came before it.
-     */
     public mutating func playNext(_ song: Song) {
         guard let playing = currentEntry else {
             replace([song])
@@ -154,13 +112,11 @@ public struct QueueState: Codable, Hashable, Sendable {
         let entry = makeEntry(song, manual: true)
         entries.insert(entry, at: index + 1)
         if isShuffled {
-            // Un-shuffling keeps it next: right after the playing song in the original order too.
             let at = originalOrder.firstIndex(of: playing.id).map { $0 + 1 } ?? originalOrder.count
             originalOrder.insert(entry.id, at: at)
         }
     }
 
-    /** [song] goes to the end of the queue as hand-queued. */
     public mutating func append(_ song: Song) {
         guard !entries.isEmpty else {
             replace([song])
@@ -171,10 +127,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         if isShuffled { originalOrder.append(entry.id) }
     }
 
-    /**
-     * Autoplay/radio songs go to the end, not marked manual; songs already in
-     * the queue are skipped. Returns how many were added.
-     */
     @discardableResult
     public mutating func appendAutoplay(_ songs: [Song]) -> Int {
         var known = Set(entries.map(\.song.videoId))
@@ -189,7 +141,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         return added
     }
 
-    /** Makes the song at [i] the playing one. */
     @discardableResult
     public mutating func jump(to i: Int) -> Bool {
         guard entries.indices.contains(i) else { return false }
@@ -197,7 +148,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         return true
     }
 
-    /** Removes songs from up next; [offsets] count from the song after the current one. */
     public mutating func removeUpcoming(at offsets: IndexSet) {
         let base = index + 1
         let ids = Set(offsets.compactMap { offset -> Int? in
@@ -208,11 +158,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         removeEntries { ids.contains($0.id) }
     }
 
-    /**
-     * Reorders up next, with SwiftUI's `onMove` semantics: [source] and
-     * [destination] count from the song after the current one, and
-     * [destination] is the gap the moved songs land in before removal.
-     */
     public mutating func moveUpcoming(from source: IndexSet, to destination: Int) {
         let base = index + 1
         guard base < entries.count else { return }
@@ -227,17 +172,12 @@ public struct QueueState: Codable, Hashable, Sendable {
         entries.replaceSubrange(base..., with: tail)
     }
 
-    /** Removes everything after the current song. */
     public mutating func clearUpcoming() {
         guard index + 1 < entries.count else { return }
         let ids = Set(entries[(index + 1)...].map(\.id))
         removeEntries { ids.contains($0.id) }
     }
 
-    /**
-     * Moves to the next song; with `.all` the end wraps to the first song.
-     * Returns false (and leaves the queue alone) at the end otherwise.
-     */
     @discardableResult
     public mutating func advance(repeatMode: RepeatMode) -> Bool {
         guard let next = nextIndex(repeatMode: repeatMode) else { return false }
@@ -245,7 +185,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         return true
     }
 
-    /** Moves to the previous song; false at the start. */
     @discardableResult
     public mutating func retreat() -> Bool {
         guard index > 0, !entries.isEmpty else { return false }
@@ -253,19 +192,11 @@ public struct QueueState: Codable, Hashable, Sendable {
         return true
     }
 
-    /** Shuffles or un-shuffles with the system random generator. */
     public mutating func toggleShuffle() {
         var rng = SystemRandomNumberGenerator()
         toggleShuffle(using: &rng)
     }
 
-    /**
-     * Shuffle on: the playing song comes first, then the hand-queued upcoming
-     * songs in their order, then everything else shuffled. Shuffle off: the
-     * original order comes back with the playing song still playing, songs
-     * added while shuffled kept (play-next ones right after the song they were
-     * queued behind, others at the end) and removed ones gone.
-     */
     public mutating func toggleShuffle<G: RandomNumberGenerator>(using rng: inout G) {
         guard let playing = currentEntry else { return }
         if isShuffled {
@@ -291,8 +222,6 @@ public struct QueueState: Codable, Hashable, Sendable {
         }
     }
 
-    // MARK: Codable
-
     private enum CodingKeys: String, CodingKey {
         case entries, index, isShuffled, originalOrder, nextId
     }
@@ -300,7 +229,6 @@ public struct QueueState: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let decoded = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
-        // Entry ids must be unique for the bookkeeping to work; renumber if a file says otherwise.
         if Set(decoded.map(\.id)).count == decoded.count {
             entries = decoded
         } else {
@@ -334,18 +262,11 @@ public struct QueueState: Codable, Hashable, Sendable {
         try c.encode(nextId, forKey: .nextId)
     }
 
-    // MARK: Private
-
     private mutating func makeEntry(_ song: Song, manual: Bool) -> Entry {
         defer { nextId += 1 }
         return Entry(id: nextId, song: song, isManual: manual)
     }
 
-    /**
-     * Removes matching entries and keeps `index` on the playing song. If the
-     * playing song itself is removed, the song that took its place plays
-     * (clamped to the last one).
-     */
     private mutating func removeEntries(where shouldRemove: (Entry) -> Bool) {
         let playingId = currentEntry?.id
         let removedIds = Set(entries.filter(shouldRemove).map(\.id))

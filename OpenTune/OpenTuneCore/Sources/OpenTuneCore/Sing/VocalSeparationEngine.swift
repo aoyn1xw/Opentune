@@ -6,35 +6,15 @@ import AVFoundation
 @preconcurrency import CoreML
 #endif
 
-/**
- * Separates a local audio file into vocals + instrumental stems, on-device.
- *
- * Pipeline (all offline, chunked — never real-time):
- * decode the source to 44.1 kHz stereo Float PCM → 50%-overlapping
- * segments → STFT → Core ML model → vocals spectrogram (plus the other
- * stems for SCNet, or mix-minus-vocals for UVR) → iSTFT → equal-power
- * crossfade at segment boundaries → 16-bit PCM WAV stems in the cache.
- *
- * The engine never invents audio: without Core ML / AVFoundation it throws
- * `.unsupportedPlatform`; without a downloaded model it throws
- * `.modelNotReady`; a model whose output does not match the catalog's
- * contract throws `.unexpectedModelOutput` with the actual shape, so the
- * Mac gate can diagnose a conversion mismatch instead of hearing garbage.
- *
- * The model invocation is behind `SingModelRunner` so tests can inject a
- * stub (Core ML platforms only — the runner deals in `MLMultiArray`).
- * Production uses the compiled `.mlpackage` from `SingModelManager`,
- * loaded once per model and cached.
- */
 public final class VocalSeparationEngine: @unchecked Sendable {
     public static let shared = VocalSeparationEngine()
 
     private let modelManager: SingModelManager
     private let stemCache: SingStemCache
     private let lock = NSLock()
+    private var memoryPressureObserver: NSObjectProtocol?
 
     #if canImport(CoreML)
-    /// Loaded models, by id. `MLModel` is not `Sendable`; access is lock-guarded.
     private var loadedModels: [SingModelID: MLModel] = [:]
     private var runnerOverride: (any SingModelRunner)?
     #endif
@@ -42,9 +22,29 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     public init(modelManager: SingModelManager = .shared, stemCache: SingStemCache = .shared) {
         self.modelManager = modelManager
         self.stemCache = stemCache
+        self.memoryPressureObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("com.opentune.memoryPressure"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.unloadModels()
+        }
     }
 
-    /// False on platforms without Core ML / AVFoundation (Linux builds) — Sing cannot run there.
+    deinit {
+        if let memoryPressureObserver {
+            NotificationCenter.default.removeObserver(memoryPressureObserver)
+        }
+    }
+
+    public func unloadModels() {
+        #if canImport(CoreML)
+        lock.withLock {
+            loadedModels.removeAll()
+        }
+        #endif
+    }
+
     public var isSupportedOnThisPlatform: Bool {
         #if canImport(CoreML) && canImport(AVFoundation)
         return true
@@ -54,7 +54,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     }
 
     #if canImport(CoreML)
-    /** Test seam: replaces the real Core ML runner. Never used in production. */
     public func setTestRunner(_ runner: (any SingModelRunner)?) {
         lock.lock()
         defer { lock.unlock() }
@@ -62,12 +61,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     }
     #endif
 
-    /**
-     * Separates [sourceURL] (a local file) into cached stems for [videoId].
-     * Returns validated cached stems without re-running the model when they
-     * already match the source file. [progress] is 0...1, reported on the
-     * calling task. Throws `SingError` — see `SingTypes` for each case.
-     */
     public func separate(
         sourceURL: URL,
         videoId: String,
@@ -83,12 +76,11 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         guard model.downloadable else {
             throw SingError.modelNotConfigured(model.conversionStatus ?? "This model has no verified download yet.")
         }
-        // Decode + DSP + model compilation are heavy and must not run on
-        // the caller's executor (the Player calls this from @MainActor).
-        // Detached, with the parent's cancellation propagated: a plain
-        // detached task would outlive a cancelled separation.
-        let separation = Task.detached { [self] in
-            try await self.performSeparation(sourceURL: sourceURL, videoId: videoId, model: model, progress: progress)
+        let separation = Task.detached(priority: .userInitiated) { [self] in
+            try await BackgroundWorkCoordinator.shared.run(lane: .vocalSeparation, priority: .userRequested) {
+                try Task.checkCancellation()
+                return try await self.performSeparation(sourceURL: sourceURL, videoId: videoId, model: model, progress: progress)
+            }
         }
         return try await withTaskCancellationHandler {
             try await separation.value
@@ -101,17 +93,24 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     }
 
     #if canImport(CoreML) && canImport(AVFoundation)
-    // MARK: - Separation (Apple platforms)
 
     private func performSeparation(
         sourceURL: URL, videoId: String, model: SingModelDescriptor,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> SingSeparatedStems {
+        guard model.fftSize > 0, (model.fftSize & (model.fftSize - 1)) == 0,
+              model.hopSize > 0, model.segmentSamples >= 2,
+              model.framesPerSegment > 0, model.sampleRate > 0 else {
+            throw SingError.modelNotConfigured("Invalid model DSP parameters.")
+        }
         let runner = try await loadRunner(for: model)
         let file = try openAudioFile(sourceURL)
         let totalFrames = estimatedFrames44k(file)
         let segmentSamples = model.segmentSamples
         let hop = segmentSamples / 2
+        guard hop > 0 else {
+            throw SingError.modelNotConfigured("Invalid model segment length.")
+        }
         let totalSegments = max(1, Int((totalFrames + Int64(hop) - 1) / Int64(hop)))
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -124,8 +123,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         let vocalsWriter = try SingWAVWriter(url: vocalsTempURL, sampleRate: model.sampleRate, channels: 2)
         let instrumentalWriter = try SingWAVWriter(url: instrumentalTempURL, sampleRate: model.sampleRate, channels: 2)
 
-        // Rolling input window: the current segment plus the 50% overlap
-        // carried from the previous one. Output crossfades the same way.
         var windowLeft = [Float]()
         var windowRight = [Float]()
         var pendingVocals: (left: [Float], right: [Float])?
@@ -141,7 +138,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
 
         while true {
             try Task.checkCancellation()
-            // Fill the window up to one segment.
             while windowLeft.count < segmentSamples {
                 readBuffer.frameLength = 0
                 let buffer = readBuffer
@@ -159,7 +155,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             }
             let isLast = windowLeft.count < segmentSamples
             guard !windowLeft.isEmpty else { break }
-            // Zero-pad the final partial segment to a full segment.
             if windowLeft.count < segmentSamples {
                 windowLeft.append(contentsOf: [Float](repeating: 0, count: segmentSamples - windowLeft.count))
                 windowRight.append(contentsOf: [Float](repeating: 0, count: segmentSamples - windowRight.count))
@@ -167,13 +162,10 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             let segmentLeft = Array(windowLeft.prefix(segmentSamples))
             let segmentRight = Array(windowRight.prefix(segmentSamples))
 
-            let (vocalsLeft, vocalsRight, instrumentalLeft, instrumentalRight) = try await runSegment(
+            let (vocalsLeft, vocalsRight, instrumentalLeft, instrumentalRight) = try runSegment(
                 left: segmentLeft, right: segmentRight, model: model, runner: runner
             )
 
-            // Crossfade the previous segment's second half with this one's first half.
-            // Every write is capped at the song's estimated length, so a song
-            // shorter than one hop never produces stems longer than itself.
             let writeCap = max(0, totalFrames - samplesWritten)
             if let pendingV = pendingVocals, let pendingI = pendingInstrumental {
                 let (vL, vR) = crossfade(previous: pendingV, current: (vocalsLeft, vocalsRight), overlap: hop)
@@ -183,7 +175,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
                 try writeStereo(writer: instrumentalWriter, left: Array(iL.prefix(take)), right: Array(iR.prefix(take)))
                 samplesWritten += Int64(take)
             } else {
-                // First segment: its first half has nothing to crossfade with.
                 let take = Int(min(Int64(hop), writeCap))
                 try writeStereo(writer: vocalsWriter, left: Array(vocalsLeft.prefix(take)), right: Array(vocalsRight.prefix(take)))
                 try writeStereo(writer: instrumentalWriter, left: Array(instrumentalLeft.prefix(take)), right: Array(instrumentalRight.prefix(take)))
@@ -194,13 +185,11 @@ public final class VocalSeparationEngine: @unchecked Sendable {
 
             segmentIndex += 1
             progress(min(1, Double(segmentIndex) / Double(totalSegments)))
-            // Slide the window by one hop.
             windowLeft.removeFirst(min(hop, windowLeft.count))
             windowRight.removeFirst(min(hop, windowRight.count))
             if isLast { break }
         }
 
-        // Flush the final pending half, trimmed to the song's true length.
         if let pendingV = pendingVocals, let pendingI = pendingInstrumental {
             let remaining = max(0, framesReadTotal - samplesWritten)
             let take = Int(min(Int64(hop), remaining))
@@ -228,26 +217,29 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         }
     }
 
-    /** Total frames at 44.1 kHz, from the file's own length and sample rate. Used for progress only. */
     private func estimatedFrames44k(_ file: AVAudioFile) -> Int64 {
         let rate = file.fileFormat.sampleRate
         guard rate > 0 else { return 0 }
         return Int64(Double(file.length) / rate * 44_100)
     }
 
-    /** One segment through the model: STFT → predict → iSTFT, per channel. Returns (vocals L/R, instrumental L/R). */
     private func runSegment(
         left: [Float], right: [Float], model: SingModelDescriptor, runner: any SingModelRunner
-    ) async throws -> (vocalsLeft: [Float], vocalsRight: [Float], instrumentalLeft: [Float], instrumentalRight: [Float]) {
+    ) throws -> (vocalsLeft: [Float], vocalsRight: [Float], instrumentalLeft: [Float], instrumentalRight: [Float]) {
+        try Task.checkCancellation()
         let bins = model.fftSize / 2 + 1
         let frames = model.framesPerSegment
         let leftSpec = padOrTruncate(SingDSP.stft(left, fftSize: model.fftSize, hopSize: model.hopSize), to: frames)
         let rightSpec = padOrTruncate(SingDSP.stft(right, fftSize: model.fftSize, hopSize: model.hopSize), to: frames)
-        let input = try packInput(left: leftSpec, right: rightSpec, bins: bins, frames: frames)
-        let output = try await Task.detached { try runner.predict(input: input) }.value
-        let (vocalsLeft, vocalsRight, instrumentalLeft, instrumentalRight) = try unpackOutput(
-            output, model: model, mixLeft: leftSpec, mixRight: rightSpec, bins: bins, frames: frames
-        )
+        try Task.checkCancellation()
+        let (vocalsLeft, vocalsRight, instrumentalLeft, instrumentalRight): (SingSpectrogram, SingSpectrogram, SingSpectrogram, SingSpectrogram) = try autoreleasepool {
+            let input = try packInput(left: leftSpec, right: rightSpec, bins: bins, frames: frames)
+            let output = try runner.predict(input: input)
+            return try unpackOutput(
+                output, model: model, mixLeft: leftSpec, mixRight: rightSpec, bins: bins, frames: frames
+            )
+        }
+        try Task.checkCancellation()
         let vL = SingDSP.istft(vocalsLeft, fftSize: model.fftSize, hopSize: model.hopSize, length: model.segmentSamples)
         let vR = SingDSP.istft(vocalsRight, fftSize: model.fftSize, hopSize: model.hopSize, length: model.segmentSamples)
         let iL = SingDSP.istft(instrumentalLeft, fftSize: model.fftSize, hopSize: model.hopSize, length: model.segmentSamples)
@@ -255,7 +247,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         return (vL, vR, iL, iR)
     }
 
-    /** Pads a spectrogram with zero frames or truncates it to exactly [frames] frames. */
     private func padOrTruncate(_ spec: SingSpectrogram, to frames: Int) -> SingSpectrogram {
         if spec.frames == frames { return spec }
         var out = SingSpectrogram(bins: spec.bins, frames: frames)
@@ -268,11 +259,9 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         return out
     }
 
-    /** Packs two spectrograms into the model's [1, 4, bins, frames] input: L-real, L-imag, R-real, R-imag. */
     private func packInput(left: SingSpectrogram, right: SingSpectrogram, bins: Int, frames: Int) throws -> MLMultiArray {
         let input = try MLMultiArray(shape: [1, 4, bins, frames] as [NSNumber], dataType: .float32)
         let ptr = input.dataPointer.bindMemory(to: Float.self, capacity: 4 * bins * frames)
-        // MLMultiArray is row-major: index = ((c * bins) + bin) * frames + frame.
         for frame in 0..<frames {
             for bin in 0..<bins {
                 let (lr, li) = left[bin, frame]
@@ -286,17 +275,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         return input
     }
 
-    /**
-     * Interprets the model's output as vocals (+ instrumental) spectrograms.
-     * Accepted layouts, all validated against the actual shape — anything
-     * else throws `.unexpectedModelOutput` with the shape, so a conversion
-     * mismatch is diagnosable instead of silent:
-     * - `[1, 4, bins, frames]`: one complex stem (vocalsOnly models).
-     * - `[1, 16, bins, frames]`: four complex stems, stem-major (SCNet).
-     * - `[4, 4, bins, frames]`: four complex stems, stem on dim 0.
-     * For `allStems`, instrumental is the complex sum of the non-vocal
-     * stems; for `vocalsOnly`, instrumental is mix minus vocals.
-     */
     private func unpackOutput(
         _ output: MLMultiArray, model: SingModelDescriptor,
         mixLeft: SingSpectrogram, mixRight: SingSpectrogram, bins: Int, frames: Int
@@ -305,8 +283,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         let ptr = output.dataPointer.bindMemory(to: Float.self, capacity: output.count)
         func stemSpectrogram(channelOffset: Int) -> SingSpectrogram {
             var spec = SingSpectrogram(bins: bins, frames: frames)
-            // Layout: [stems?, 4, bins, frames] flattened row-major.
-            // channelOffset is the flat channel index of this stem's real part.
             for frame in 0..<frames {
                 for bin in 0..<bins {
                     let base = ((channelOffset * bins) + bin) * frames + frame
@@ -352,7 +328,9 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             return (vL, vR, complexSubtract(mixLeft, vL), complexSubtract(mixRight, vR))
         case .allStems:
             if shape == [1, 16, bins, frames] || shape == [4, 4, bins, frames] {
-                // Stem s occupies channels [s*4, s*4+4) in the flattened layout.
+                guard (0..<4).contains(model.vocalsStemIndex) else {
+                    throw SingError.modelNotConfigured("Invalid vocals stem index \(model.vocalsStemIndex).")
+                }
                 var stemsL: [SingSpectrogram] = []
                 var stemsR: [SingSpectrogram] = []
                 for s in 0..<4 {
@@ -369,21 +347,24 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         }
     }
 
-    /** Equal-power crossfade between the previous segment's tail and the current segment's head. */
     private func crossfade(
         previous: (left: [Float], right: [Float]),
         current: (left: [Float], right: [Float]),
         overlap: Int
     ) -> (left: [Float], right: [Float]) {
+        guard overlap > 0 else { return ([], []) }
         func blend(_ prev: [Float], _ cur: [Float]) -> [Float] {
-            (0..<overlap).map { i in
+            let count = min(overlap, min(prev.count, cur.count))
+            guard count > 0 else { return [Float](repeating: 0, count: overlap) }
+            var out = [Float](repeating: 0, count: overlap)
+            for i in 0..<count {
                 let t = Float(i) / Float(overlap)
-                // Equal-power: cos² + sin² = 1, so loudness stays constant across the seam.
                 let angle = t * Float.pi / 2
                 let a = cos(angle)
                 let b = sin(angle)
-                return prev[i] * a * a + cur[i] * b * b
+                out[i] = prev[i] * a * a + cur[i] * b * b
             }
+            return out
         }
         return (
             blend(previous.left, Array(current.left.prefix(overlap))),
@@ -392,7 +373,9 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     }
 
     private func writeStereo(writer: SingWAVWriter, left: [Float], right: [Float]) throws {
-        precondition(left.count == right.count, "stem channels must match")
+        guard left.count == right.count else {
+            throw SingError.unexpectedModelOutput("Stem channel lengths did not match (\(left.count) vs \(right.count)).")
+        }
         var interleaved = [Float]()
         interleaved.reserveCapacity(left.count * 2)
         for i in 0..<left.count {
@@ -401,8 +384,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         }
         try writer.append(interleaved)
     }
-
-    // MARK: - Model loading
 
     private func loadRunner(for model: SingModelDescriptor) async throws -> any SingModelRunner {
         if let override = lock.withLock({ runnerOverride }) {
@@ -416,8 +397,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             mlModel = cached
         } else {
             let compiledURL = modelManager.compiledModelURL(for: model.id)
-            // Reuse the compiled model only when it is newer than the
-            // package — a re-downloaded package must be re-compiled.
             let packageMtime = packageContentsMtime(packageURL)
             let compiledMtime = (try? FileManager.default.attributesOfItem(atPath: compiledURL.path)[.modificationDate] as? Date) ?? .distantPast
             let compiled: URL
@@ -430,8 +409,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
                 } catch {
                     throw SingError.modelNotConfigured("Could not compile the model package: \(error.localizedDescription)")
                 }
-                // Move the compiled model into the model's folder for reuse;
-                // if the move fails, use the fresh compile where it is.
                 try? FileManager.default.removeItem(at: compiledURL)
                 if (try? FileManager.default.moveItem(at: fresh, to: compiledURL)) != nil {
                     compiled = compiledURL
@@ -440,7 +417,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
                 }
             }
             let config = MLModelConfiguration()
-            // LSTM models are not stable on the Neural Engine (R1 §1); CPU+GPU is the safe default.
             config.computeUnits = .cpuAndGPU
             do {
                 mlModel = try MLModel(contentsOf: compiled, configuration: config)
@@ -454,7 +430,6 @@ public final class VocalSeparationEngine: @unchecked Sendable {
         return CoreMLModelRunner(model: mlModel, inputFeatureName: model.inputFeatureName, outputFeatureName: model.outputFeatureName)
     }
 
-    /** Newest modification date of anything inside the package, for compiled-model staleness checks. */
     private func packageContentsMtime(_ packageURL: URL) -> Date {
         guard let enumerator = FileManager.default.enumerator(
             at: packageURL, includingPropertiesForKeys: [.contentModificationDateKey]
@@ -472,17 +447,11 @@ public final class VocalSeparationEngine: @unchecked Sendable {
 }
 
 #if canImport(CoreML)
-/** The model's input is one `MLMultiArray`; the runner resolves feature names and runs the prediction. */
 public protocol SingModelRunner: Sendable {
     func predict(input: MLMultiArray) throws -> MLMultiArray
 }
 
-/** Production runner: a compiled `MLModel`, with feature-name discovery. */
 public struct CoreMLModelRunner: SingModelRunner, @unchecked Sendable {
-    // @unchecked Sendable: `MLModel` is not `Sendable`, but prediction is
-    // thread-safe per Apple's docs, and the runner is only ever invoked
-    // from a detached task inside the engine. The struct holds no other
-    // mutable state.
     private let model: MLModel
     private let inputFeatureName: String?
     private let outputFeatureName: String?

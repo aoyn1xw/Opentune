@@ -1,6 +1,5 @@
 import Foundation
 
-/** File formats OpenTune playlists can be exported to. Raw values are stable. */
 public enum TransferExportFormat: String, CaseIterable, Sendable, Codable, Hashable {
     case csv, json, text, m3u, xspf
 
@@ -15,11 +14,6 @@ public enum TransferExportFormat: String, CaseIterable, Sendable, Codable, Hasha
     }
 }
 
-/**
- * Writes OpenTune playlists to files other apps (and OpenTune's own importer)
- * can read. Only song metadata is written: no account data, tokens, or local
- * file paths (imported local songs are listed by name without a location).
- */
 public enum TransferExporter {
     public static func fileExtension(for format: TransferExportFormat) -> String {
         switch format {
@@ -31,7 +25,6 @@ public enum TransferExporter {
         }
     }
 
-    /** Uniform Type Identifier for the share sheet / file exporter. */
     public static func utTypeIdentifier(for format: TransferExportFormat) -> String {
         switch format {
         case .csv: return "public.comma-separated-values-text"
@@ -52,7 +45,6 @@ public enum TransferExporter {
         }
     }
 
-    /** CSV, JSON and text hold several playlists in one file; M3U and XSPF hold one each by convention. */
     public static func supportsMultiplePlaylists(_ format: TransferExportFormat) -> Bool {
         switch format {
         case .csv, .json, .text: return true
@@ -60,7 +52,6 @@ public enum TransferExporter {
         }
     }
 
-    /** A file name for the export, without characters file systems reject. */
     public static func suggestedFilename(for playlists: [LocalPlaylist], format: TransferExportFormat) -> String {
         let base = playlists.count == 1 ? playlists[0].name : "OpenTune Playlists"
         let forbidden = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.controlCharacters).union(.newlines)
@@ -71,7 +62,6 @@ public enum TransferExporter {
         return String(cleaned.prefix(120)) + "." + fileExtension(for: format)
     }
 
-    /** The catalog link for a song, or nil for a local imported file. */
     public static func catalogURL(for song: Song) -> String? {
         guard !song.isLocalTrack, !song.videoId.isEmpty else { return nil }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
@@ -93,10 +83,7 @@ public enum TransferExporter {
         export([playlist], format: format)
     }
 
-    // MARK: - CSV
-
     static func csvField(_ s: String) -> String {
-        // Quote fields with delimiters, quotes or line breaks; also neutralize spreadsheet formulas.
         var value = s
         if let first = value.unicodeScalars.first, "=+@".unicodeScalars.contains(first), value.count > 1 {
             value = "'" + value
@@ -120,8 +107,6 @@ public enum TransferExporter {
         }
         return out
     }
-
-    // MARK: - JSON
 
     private struct JSONExport: Encodable {
         var exportedBy = "OpenTune"
@@ -176,11 +161,8 @@ public enum TransferExporter {
         })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        // Encoding plain strings and numbers can't fail.
         return (try? encoder.encode(doc)) ?? Data("{}".utf8)
     }
-
-    // MARK: - Text
 
     static func line(_ song: Song) -> String {
         let title = song.title.replacingOccurrences(of: "\n", with: " ")
@@ -198,8 +180,6 @@ public enum TransferExporter {
         return out
     }
 
-    // MARK: - M3U8
-
     static func m3u(_ playlists: [LocalPlaylist]) -> String {
         var out = "#EXTM3U\n"
         for p in playlists {
@@ -211,15 +191,12 @@ public enum TransferExporter {
                     if let album = song.albumName, !album.isEmpty { out += "#EXTALB:\(album.replacingOccurrences(of: "\n", with: " "))\n" }
                     out += url + "\n"
                 } else {
-                    // Local files live in OpenTune's container; never write their paths.
                     out += "# Local file in OpenTune (not included): \(line(song))\n"
                 }
             }
         }
         return out
     }
-
-    // MARK: - XSPF
 
     static func xmlEscape(_ s: String) -> String {
         var out = ""
@@ -232,7 +209,6 @@ public enum TransferExporter {
             case "\"": out += "&quot;"
             case "'": out += "&apos;"
             default:
-                // XML 1.0 forbids most control characters even as references.
                 let v = scalar.value
                 if v < 0x20, v != 0x09, v != 0x0A, v != 0x0D { continue }
                 if v == 0xFFFE || v == 0xFFFF { continue }

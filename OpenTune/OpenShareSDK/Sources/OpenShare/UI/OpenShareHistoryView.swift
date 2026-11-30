@@ -2,12 +2,6 @@
 import OpenShareCore
 import SwiftUI
 
-/**
- * OpenShare's transfer history: finished transfers and interrupted ones, with the actions that
- * apply to each (resume, view results and retry, export or delete the generated document, remove).
- *
- * Present it inside a `NavigationStack`, or push it from your settings screen.
- */
 public struct OpenShareHistoryView: View {
     private let configuration: OpenShareConfiguration
 
@@ -124,7 +118,6 @@ public struct OpenShareHistoryView: View {
             }
         }
         if #available(iOS 17.0, macOS 14.0, *) {
-            // The host app's mini-player floats over the bottom of this list; keep the last rows clear of it.
             list.contentMargins(.bottom, OSMetrics.bottomScrollClearance, for: .scrollContent)
         } else {
             list.safeAreaInset(edge: .bottom) {
@@ -195,8 +188,6 @@ public struct OpenShareHistoryView: View {
         .accessibilityHint("Shows the results, with retry and review")
         .contextMenu {
             if entry.hasDocument, configuration.capabilities.contains(.documentExport) {
-                // Flat, not nested: the formats sit directly in the menu under a section
-                // header, so exporting is one tap instead of two.
                 Section("Export Open Share File") {
                     ForEach(OSExportFormat.allCases) { format in
                         Button(format.title) { export(entry.id, format) }

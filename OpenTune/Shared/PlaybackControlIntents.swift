@@ -1,9 +1,6 @@
 import AppIntents
 import Foundation
 
-/// Implemented by the app's playback bridge and registered at launch. The widget extension never
-/// registers a controller: interactive widget / Live Activity buttons use intents conforming to
-/// `AudioPlaybackIntent` (iOS 17+), which the system executes in the app process.
 @MainActor
 protocol PlaybackControlling: AnyObject {
     func togglePlayback() -> Bool
@@ -17,15 +14,11 @@ protocol PlaybackControlling: AnyObject {
 enum PlaybackControlRegistry {
     static weak var controller: (any PlaybackControlling)?
 
-    /// Runs [action] against the registered controller; returns false when none is registered
-    /// (e.g. code compiled into the widget extension process).
     static func perform(_ action: (any PlaybackControlling) -> Bool) -> Bool {
         guard let controller else { return false }
         return action(controller)
     }
 }
-
-// MARK: - Playback control intents (one definition each, shared by app + widget targets)
 
 @available(iOS 16.0, *)
 struct PlayPauseIntent: AppIntent {
@@ -87,7 +80,6 @@ struct PreviousTrackIntent: AppIntent {
     }
 }
 
-// On iOS 17+ these run in the app's process even when triggered from a widget or Live Activity.
 @available(iOS 17.0, *)
 extension PlayPauseIntent: AudioPlaybackIntent {}
 @available(iOS 17.0, *)

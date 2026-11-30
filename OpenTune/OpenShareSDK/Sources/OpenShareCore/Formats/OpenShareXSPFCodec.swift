@@ -3,18 +3,7 @@ import Foundation
 import FoundationXML
 #endif
 
-/**
- * XSPF ("spiff") playlists: `<playlist version="1" xmlns="http://xspf.org/ns/0/">` with `<title>`,
- * `<annotation>`, `<image>` and a `<trackList>` of `<track>`s holding `<location>`, `<identifier>`
- * (`isrc:…`), `<title>`, `<creator>`, `<image>`, `<album>`, `<trackNum>` and `<duration>` (milliseconds).
- *
- * `<location>` is optional in XSPF, so every track is written; it is present only for tracks with
- * a `sourceURL`, and no location is ever made up. Reading uses `XMLParser` with external entities
- * off and refuses documents that declare entities; locations are never opened, and only http(s)
- * ones are kept.
- */
 package struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .xspf }
@@ -177,7 +166,6 @@ package struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewing
         private var stack: [String] = []
         private var current: Track?
         private var text = ""
-        /** Inside <extension> or <attribution>: application-specific content to ignore. */
         private var ignoreDepth = 0
 
         func parser(

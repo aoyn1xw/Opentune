@@ -1,10 +1,5 @@
 import Foundation
 
-// OpenShare's provider-independent playlist model. Every source provider and file
-// decoder produces these types; every encoder, the matcher and the transfer engine
-// consume them. Fields a source doesn't supply stay nil: nothing is invented.
-
-/** Names a music service or other playlist source, e.g. `.spotify`. Open-ended so custom providers can add their own. */
 public struct OpenShareProviderID: RawRepresentable, Codable, Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
     public var rawValue: String
 
@@ -25,10 +20,8 @@ public struct OpenShareProviderID: RawRepresentable, Codable, Hashable, Sendable
 
     public static let spotify = OpenShareProviderID("spotify")
     public static let appleMusic = OpenShareProviderID("appleMusic")
-    /** A playlist read from a file whose origin isn't recorded. */
     public static let file = OpenShareProviderID("file")
 
-    /** A human-readable name; custom providers fall back to their raw value. */
     public var displayName: String {
         switch self {
         case .spotify: return "Spotify"
@@ -39,7 +32,6 @@ public struct OpenShareProviderID: RawRepresentable, Codable, Hashable, Sendable
     }
 }
 
-/** An arbitrary JSON value, for custom metadata that must survive a round trip. */
 public enum OpenShareJSONValue: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
@@ -83,10 +75,8 @@ public enum OpenShareJSONValue: Codable, Hashable, Sendable {
     }
 }
 
-/** Optional, application-defined metadata attached to a playlist or track. */
 public typealias OpenShareMetadata = [String: OpenShareJSONValue]
 
-/** An identifier a provider assigned to a track, album, artist or playlist. */
 public struct OpenShareIdentifier: Codable, Hashable, Sendable {
     public var provider: OpenShareProviderID
     public var value: String
@@ -109,9 +99,7 @@ public struct OpenShareArtist: Codable, Hashable, Sendable {
 
 public struct OpenShareAlbum: Codable, Hashable, Sendable {
     public var title: String
-    /** Album artists, when they differ from or aren't implied by the track's artists. */
     public var artists: [OpenShareArtist]?
-    /** "YYYY", "YYYY-MM" or "YYYY-MM-DD", as the source gave it. */
     public var releaseDate: String?
     public var upc: String?
     public var identifiers: [OpenShareIdentifier]?
@@ -128,7 +116,6 @@ public struct OpenShareAlbum: Codable, Hashable, Sendable {
     }
 }
 
-/** A reference to cover art. OpenShare stores the reference, never the image itself. */
 public struct OpenShareArtwork: Codable, Hashable, Sendable {
     public var url: URL
     public var width: Int?
@@ -141,13 +128,10 @@ public struct OpenShareArtwork: Codable, Hashable, Sendable {
     }
 }
 
-/** Where a playlist came from. */
 public struct OpenShareSource: Codable, Hashable, Sendable {
     public var provider: OpenShareProviderID
-    /** The provider's playlist identifier. */
     public var playlistID: String?
     public var url: URL?
-    /** Apple Music storefront ("us", "gb", …) or a comparable region code. */
     public var storefront: String?
     public var ownerName: String?
 
@@ -163,7 +147,6 @@ public struct OpenShareSource: Codable, Hashable, Sendable {
     }
 }
 
-/** Recording variants that must not be swapped for one another when matching. */
 public struct OpenShareRecordingVersion: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
@@ -183,7 +166,6 @@ public struct OpenShareRecordingVersion: OptionSet, Codable, Hashable, Sendable 
     public static let slowed = OpenShareRecordingVersion(rawValue: 1 << 12)
     public static let demo = OpenShareRecordingVersion(rawValue: 1 << 13)
 
-    /** Lowercase names of the set flags, e.g. `["live", "remaster"]`, in a stable order. */
     public var names: [String] {
         let all: [(OpenShareRecordingVersion, String)] = [
             (.live, "live"), (.remix, "remix"), (.acoustic, "acoustic"), (.instrumental, "instrumental"),
@@ -195,31 +177,22 @@ public struct OpenShareRecordingVersion: OptionSet, Codable, Hashable, Sendable 
     }
 }
 
-/** One playlist entry. Repeated entries of the same recording are separate tracks with different `id`s. */
 public struct OpenShareTrack: Codable, Hashable, Sendable, Identifiable {
-    /** Stable within its document; unique per playlist entry. */
     public var id: String
     public var title: String
-    /** Performing artists in the source's order; the first is the primary artist. */
     public var artists: [OpenShareArtist]
     public var album: OpenShareAlbum?
     public var durationMs: Int64?
-    /** International Standard Recording Code, uppercase without separators. */
     public var isrc: String?
-    /** The source provider's identifier for this track. */
     public var sourceID: String?
     public var sourceURL: URL?
-    /** "YYYY", "YYYY-MM" or "YYYY-MM-DD", as the source gave it. */
     public var releaseDate: String?
     public var isExplicit: Bool?
-    /** Version flags the source stated explicitly; nil when unknown (the matcher derives them from the title). */
     public var recordingVersion: OpenShareRecordingVersion?
     public var discNumber: Int?
     public var trackNumber: Int?
     public var artwork: OpenShareArtwork?
-    /** 0-based position in the playlist. */
     public var position: Int
-    /** Other providers' identifiers for the same recording. */
     public var identifiers: [OpenShareIdentifier]?
     public var metadata: OpenShareMetadata?
 
@@ -249,10 +222,6 @@ public struct OpenShareTrack: Codable, Hashable, Sendable, Identifiable {
         self.metadata = metadata
     }
 
-    /**
-     * Decodes leniently so hand-written and older documents load: a missing `id` gets a fresh one,
-     * missing `artists` is empty and a missing `position` is 0 (readers renumber by array order).
-     */
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
@@ -274,13 +243,10 @@ public struct OpenShareTrack: Codable, Hashable, Sendable, Identifiable {
         metadata = try container.decodeIfPresent(OpenShareMetadata.self, forKey: .metadata)
     }
 
-    /** Artist names joined for display, e.g. "A, B". Empty when the source named none. */
     public var artistText: String { artists.map(\.name).joined(separator: ", ") }
 }
 
-/** A playlist with its ordered tracks. */
 public struct OpenSharePlaylist: Codable, Hashable, Sendable, Identifiable {
-    /** Stable OpenShare identifier (not the provider's; see `source.playlistID`). */
     public var id: String
     public var title: String
     public var description: String?
@@ -288,7 +254,6 @@ public struct OpenSharePlaylist: Codable, Hashable, Sendable, Identifiable {
     public var artwork: OpenShareArtwork?
     public var createdAt: Date?
     public var modifiedAt: Date?
-    /** Tracks in playlist order; `tracks[i].position == i`. */
     public var tracks: [OpenShareTrack]
     public var metadata: OpenShareMetadata?
 
@@ -308,7 +273,6 @@ public struct OpenSharePlaylist: Codable, Hashable, Sendable, Identifiable {
         self.metadata = metadata
     }
 
-    /** Decodes leniently: a missing `id` gets a fresh one and missing `tracks` is an empty playlist. */
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
@@ -322,7 +286,6 @@ public struct OpenSharePlaylist: Codable, Hashable, Sendable, Identifiable {
         metadata = try container.decodeIfPresent(OpenShareMetadata.self, forKey: .metadata)
     }
 
-    /** The same playlist with `position` rewritten to match array order. */
     public func renumbered() -> OpenSharePlaylist {
         var copy = self
         for index in copy.tracks.indices { copy.tracks[index].position = index }
@@ -330,13 +293,11 @@ public struct OpenSharePlaylist: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/** Playlist metadata without tracks, for previews before a transfer starts. */
 public struct OpenSharePlaylistSummary: Codable, Hashable, Sendable {
     public var title: String
     public var description: String?
     public var source: OpenShareSource
     public var artwork: OpenShareArtwork?
-    /** The provider's reported number of entries; nil when it doesn't say. */
     public var trackCount: Int?
 
     public init(title: String, description: String? = nil, source: OpenShareSource, artwork: OpenShareArtwork? = nil, trackCount: Int? = nil) {

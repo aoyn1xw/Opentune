@@ -4,19 +4,12 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/**
- * The first screen of the official transfer flow: playlist cover, playlist name, playlist URL,
- * an optional preview of the source playlist, and the Transfer Playlist action.
- *
- * Internal to the SDK: applications present `OpenShareTransferView`, which shows this screen.
- */
 struct OSSLinkURLView: View {
     @ObservedObject var coordinator: OSTransferCoordinator
 
     @State private var photoItem: PhotosPickerItem?
     @State private var showsPhotoPicker = false
     @State private var showsFileImporter = false
-    /** The playlist-file picker: the file-import fallback, offered where a link can't be read. */
     @State private var showsPlaylistFileImporter = false
     @State private var artworkError: String?
     @FocusState private var focus: Field?
@@ -26,7 +19,7 @@ struct OSSLinkURLView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let base = ScrollView {
             VStack(spacing: OSMetrics.spacingXL) {
                 header
                 coverSection
@@ -46,7 +39,6 @@ struct OSSLinkURLView: View {
         .scrollDismissesKeyboard(.interactively)
         #endif
         #if os(iOS)
-        // The screen's one heading, shown large; the shell hides its principal title here.
         .navigationTitle("Transfer Playlist")
         #endif
         .safeAreaInset(edge: .bottom) { actionBar }
@@ -58,24 +50,35 @@ struct OSSLinkURLView: View {
         .fileImporter(isPresented: $showsPlaylistFileImporter, allowedContentTypes: Self.playlistFileContentTypes) { result in
             if case let .success(url) = result { Task { await coordinator.open(.file(url)) } }
         }
-        .onChange(of: photoItem) { item in
-            guard let item else { return }
-            Task { await loadArtwork(from: item) }
-        }
         .alert("Couldn't Use That Image", isPresented: Binding(get: { artworkError != nil }, set: { if !$0 { artworkError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(artworkError ?? "")
         }
-    }
 
-    // MARK: Header
+        #if os(macOS)
+        if #available(macOS 14.0, *) {
+            base.onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task { await loadArtwork(from: item) }
+            }
+        } else {
+            base.onChange(of: photoItem) { item in
+                guard let item else { return }
+                Task { await loadArtwork(from: item) }
+            }
+        }
+        #else
+        base.onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task { await loadArtwork(from: item) }
+        }
+        #endif
+    }
 
     private var header: some View {
         VStack(spacing: OSMetrics.spacingS) {
             OSIdentityMark()
-            // The heading is the navigation title ("Transfer Playlist", large display mode on
-            // iOS) — there is no second in-content title on this screen.
             Text(coordinator.fileDocument == nil
                 ? "Paste a playlist link. Open Share reads the playlist, finds each song in \(coordinator.destinationName) and builds the playlist for you."
                 : "Open Share finds each song from this file in \(coordinator.destinationName) and builds the playlist for you.")
@@ -85,8 +88,6 @@ struct OSSLinkURLView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-
-    // MARK: Cover
 
     private var customArtworkData: Data? {
         if case let .custom(data) = coordinator.artwork { return data }
@@ -159,8 +160,6 @@ struct OSSLinkURLView: View {
                 artworkError = "The photo couldn't be loaded."
                 return
             }
-            // The picker hands over the full asset: refuse anything implausibly large before
-            // it is decoded or written, matching the cap on files picked from Files.
             guard Int64(data.count) <= OpenShareLimits.maxCustomArtworkBytes else {
                 artworkError = "That photo is too large to use as a cover."
                 return
@@ -176,7 +175,6 @@ struct OSSLinkURLView: View {
             let data = await Task.detached(priority: .userInitiated) { () -> Data? in
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                // Covers are small; refuse anything implausibly large before reading it.
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 guard Int64(size) <= OpenShareLimits.maxCustomArtworkBytes else { return nil }
                 return try? Data(contentsOf: url)
@@ -197,8 +195,6 @@ struct OSSLinkURLView: View {
         }
         coordinator.artwork = .custom(cover)
     }
-
-    // MARK: Name
 
     private var nameSection: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
@@ -227,8 +223,6 @@ struct OSSLinkURLView: View {
             }
             .padding(OSMetrics.spacingM)
             .osCardBackground(cornerRadius: OSMetrics.radiusM)
-            // No caption when the field is empty and there is no source name:
-            // the placeholder already says "Use the original name".
             if let nameCaption {
                 Text(nameCaption)
                     .font(.caption)
@@ -244,8 +238,6 @@ struct OSSLinkURLView: View {
         if let name = coordinator.sourcePlaylistName { return "The original name, “\(name)”, will be used." }
         return nil
     }
-
-    // MARK: URL or file
 
     @ViewBuilder
     private var sourceSection: some View {
@@ -324,10 +316,6 @@ struct OSSLinkURLView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // The blocking-error preview card already offers this exact
-            // fallback right where the error is; showing it twice in one
-            // scroll view is the D6-3 duplicate, so it hides here while
-            // that card is up.
             if !previewShowsBlockingImportFallback {
                 importFileButton
             }
@@ -335,13 +323,11 @@ struct OSSLinkURLView: View {
         .osAnimation(value: coordinator.detectedProvider)
     }
 
-    /** True when the preview card is showing a blocking error — it already offers the file-import fallback there. */
     private var previewShowsBlockingImportFallback: Bool {
         if case .unavailable(_, let blocks) = coordinator.preview { return blocks }
         return false
     }
 
-    /** The file-import fallback, always reachable from the link screen. */
     private var importFileButton: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
             Button {
@@ -359,7 +345,6 @@ struct OSSLinkURLView: View {
         }
     }
 
-    /** The playlist file formats the importer accepts (the formats `OpenShareClient.readAll` can read). */
     private static var playlistFileContentTypes: [UTType] {
         let types = ["openshare", "json", "plist", "bplist", "xml", "csv", "tsv", "txt", "m3u", "m3u8", "pls", "xspf"]
             .compactMap { UTType(filenameExtension: $0) }
@@ -395,8 +380,6 @@ struct OSSLinkURLView: View {
         }
     }
 
-    // MARK: Preview
-
     @ViewBuilder
     private var previewSection: some View {
         switch coordinator.preview {
@@ -428,7 +411,6 @@ struct OSSLinkURLView: View {
                     .font(.subheadline)
                     .foregroundStyle(blocks ? OSColor.error : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                // The link couldn't be read: offer the file fallback right here, not on another screen.
                 if blocks { importFileButton }
             }
             .padding(OSMetrics.spacingL)
@@ -485,11 +467,6 @@ struct OSSLinkURLView: View {
         .accessibilityLabel(previewAccessibilityLabel(summary))
     }
 
-    /**
-     * The Spotify embed page lists at most 100 tracks, so a preview that read exactly 100
-     * may be incomplete. Apple Music states its total on the page, so its partial state is
-     * known only at retrieval and is surfaced by the transfer result, not the preview.
-     */
     private func isPossiblyTruncatedPreview(_ summary: OpenSharePlaylistSummary) -> Bool {
         summary.source.provider == .spotify && summary.trackCount == SpotifyEmbedProvider.embedTrackLimit
     }
@@ -500,8 +477,6 @@ struct OSSLinkURLView: View {
         if let description = summary.description, !description.isEmpty { parts.append(description) }
         return parts.joined(separator: ", ")
     }
-
-    // MARK: Interrupted transfers
 
     private var resumableSection: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
@@ -543,8 +518,6 @@ struct OSSLinkURLView: View {
         return "\(coordinator.providerName(session.provider)) · \(counts.done) of \(counts.total) songs transferred"
     }
 
-    // MARK: Action
-
     private var actionBar: some View {
         VStack(spacing: OSMetrics.spacingS) {
             if let error = coordinator.startError {
@@ -554,8 +527,6 @@ struct OSSLinkURLView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Error: \(error)")
-                // No second "Import a Playlist File" button here: the in-flow one in the
-                // URL section (and the one in the blocking-error card) is the single path.
             }
             Button {
                 focus = nil

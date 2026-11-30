@@ -1,8 +1,6 @@
 import Foundation
 
-/** File I/O with limits and path-traversal protection. */
 package enum OpenShareFileIO {
-    /** Reads at most `OpenShareLimits.maxFileBytes`; throws `.fileTooLarge` otherwise. Only file URLs. */
     package static func read(_ url: URL) throws -> Data {
         try read(url, maxBytes: OpenShareLimits.maxFileBytes)
     }
@@ -21,7 +19,6 @@ package enum OpenShareFileIO {
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber, size.int64Value > maxBytes {
             throw OpenShareError.fileTooLarge(limitBytes: maxBytes)
         }
-        // The size can change (or be unknown) between the check and the read, so the read itself is capped too.
         let handle: FileHandle
         do {
             handle = try FileHandle(forReadingFrom: url)
@@ -39,11 +36,6 @@ package enum OpenShareFileIO {
         return data
     }
 
-    /**
-     * Writes atomically into [directory] (created if needed) under a unique safe name; the result is
-     * guaranteed to be inside [directory]. [filename] (default: the file's suggested name) is sanitized:
-     * directories in it are never followed. An existing file is never replaced; " 2", " 3"… is appended.
-     */
     @discardableResult
     package static func write(_ file: OpenShareEncodedFile, toDirectory directory: URL, filename: String? = nil) throws -> URL {
         guard directory.isFileURL else {
@@ -62,8 +54,6 @@ package enum OpenShareFileIO {
         let stem = ns.deletingPathExtension
         let ext = ns.pathExtension
 
-        // Written whole to a temporary name first, then moved into place: readers never see a partial file,
-        // and the move fails rather than replacing a file that appeared in the meantime.
         let temporary = root.appendingPathComponent(".openshare-\(UUID().uuidString).tmp", isDirectory: false)
         do {
             try file.data.write(to: temporary, options: [.atomic])

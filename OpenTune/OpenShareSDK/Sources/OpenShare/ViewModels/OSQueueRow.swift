@@ -3,7 +3,6 @@ import Foundation
 import OpenShareCore
 import SwiftUI
 
-/** One queue entry as its own observable object, so a state change redraws that row and nothing else. */
 @MainActor
 final class OSQueueRow: ObservableObject, Identifiable {
     nonisolated let id: String
@@ -20,7 +19,6 @@ final class OSQueueRow: ObservableObject, Identifiable {
     }
 }
 
-/** Which queue entries the progress screen lists. */
 enum OSQueueFilter: String, CaseIterable, Identifiable {
     case all, queued, active, done, failed
 

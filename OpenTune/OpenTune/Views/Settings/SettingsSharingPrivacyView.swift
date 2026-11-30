@@ -2,7 +2,6 @@ import OpenShare
 import OpenTuneCore
 import SwiftUI
 
-/** Settings › Open Share. The one in-app entry point for transfers. */
 struct OpenShareSettingsView: View {
     @EnvironmentObject private var openShare: OpenShareCenter
 
@@ -33,11 +32,6 @@ struct OpenShareSettingsView: View {
     }
 }
 
-/**
- * Settings › Privacy. Keys unchanged from the old single-page Settings.
- * The reset row's label now matches its dialog ("Reset all OpenTune
- * data") — the old label described a narrower scope than the dialog.
- */
 struct PrivacySettingsView: View {
     @EnvironmentObject private var library: Library
 
@@ -99,20 +93,16 @@ struct PrivacySettingsView: View {
     }
 
     private func resetAllData() {
-        // Cancel in-flight jobs first: removeDownload only drops the store
-        // record, it does not stop a running download.
         library.cancelAllDownloads()
         library.clearHistory()
         library.clearSearches()
-        for download in library.downloads {
-            library.removeDownload(download.song.videoId)
-        }
+        library.removeDownloads(library.downloads.map(\.song.videoId))
         for descriptor in SingModelCatalog.all {
             SingModelManager.shared.delete(descriptor)
         }
         PlaybackDiagnosticsLog.shared.clear()
         Task {
-            await LyricsTranslationManager.shared.clearCache()
+            await GlobalCacheManager.shared.clearAllDisposableCaches()
             await SingStemCache.shared.removeAll()
         }
         if let bundleId = Bundle.main.bundleIdentifier {

@@ -40,10 +40,6 @@ public struct NetworkStatus: Codable, Hashable, Sendable {
     )
 }
 
-/**
- * Monitors network reachability and interface type (Wi-Fi, cellular, offline).
- * Backed by `NWPathMonitor` on Apple platforms.
- */
 public actor NetworkMonitor {
     public static let shared = NetworkMonitor()
 
@@ -106,6 +102,12 @@ public actor NetworkMonitor {
     public func updateStatus(_ newStatus: NetworkStatus) {
         guard newStatus != status else { return }
         status = newStatus
+        Task {
+            await BackgroundWorkCoordinator.shared.setNetworkState(
+                online: newStatus.isConnected,
+                constrained: newStatus.isConstrained || newStatus.isExpensive
+            )
+        }
         for continuation in continuations.values {
             continuation.yield(newStatus)
         }
@@ -140,10 +142,6 @@ public actor NetworkMonitor {
     #endif
 }
 
-/**
- * Deduplicates concurrent in-flight async operations sharing the same key so
- * multiple callers share a single underlying network/compute task.
- */
 public actor AsyncRequestDeduplicator<Key: Hashable & Sendable, Value: Sendable> {
     private var inFlight: [Key: Task<Value, Error>] = [:]
 

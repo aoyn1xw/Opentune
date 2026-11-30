@@ -3,9 +3,7 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
-/** Every destination inside Settings. One enum so each category screen is a plain view. */
 enum SettingsDestination: Hashable {
-    /** The Settings screen itself, so it is pushed by value like its sections. */
     case hub
     case general
     case appearance
@@ -16,6 +14,7 @@ enum SettingsDestination: Hashable {
     case sing
     case haptics
     case openShare
+    case cacheStorage
     case privacy
     case about
     case diagnostics
@@ -24,20 +23,6 @@ enum SettingsDestination: Hashable {
     case providerPrivacy
 }
 
-/**
- * Complete Settings screen for OpenTune. It is pushed by value
- * (`SettingsDestination.hub`, via `\.openSettings`) and its sections resolve
- * through the `navigationDestination` that `RoutedStack` registers at the
- * stack's root — never through one declared in here.
- *
- * The screen is a hub: each category is its own view under
- * `Views/Settings/`, and each category owns the `@AppStorage` keys it
- * edits (same keys as before — nothing was renamed or reset). Scroll
- * clearance comes from the tab-level `.bottomScrollClearance()` on the
- * `RoutedStack` (S1); `.contentMargins` propagate to pushed screens, so
- * the hub and every category list here deliberately carry no clearance
- * modifier of their own.
- */
 struct AppearanceView: View {
     var body: some View {
         List {
@@ -78,6 +63,9 @@ struct AppearanceView: View {
             }
 
             Section("Data") {
+                NavigationLink(value: SettingsDestination.cacheStorage) {
+                    Label("Cache & Storage", systemImage: "internaldrive")
+                }
                 NavigationLink(value: SettingsDestination.privacy) {
                     Label("Privacy", systemImage: "hand.raised")
                 }
@@ -97,7 +85,6 @@ struct AppearanceView: View {
     }
 }
 
-/** The screen for one Settings destination. Registered once, at the root of every `RoutedStack`. */
 struct SettingsDestinationView: View {
     @EnvironmentObject private var openShare: OpenShareCenter
     let destination: SettingsDestination
@@ -114,6 +101,7 @@ struct SettingsDestinationView: View {
         case .sing: SingContentView()
         case .haptics: HapticsSettingsView()
         case .openShare: OpenShareSettingsView()
+        case .cacheStorage: SettingsCacheStorageView()
         case .privacy: PrivacySettingsView()
         case .about: AboutSettingsView()
         case .diagnostics: DiagnosticsSettingsView()
@@ -123,8 +111,6 @@ struct SettingsDestinationView: View {
         }
     }
 }
-
-// MARK: - Shared Readability Helpers
 
 func appFontDesign(_ name: String) -> Font.Design {
     switch name {
@@ -145,7 +131,6 @@ func textWeight(_ name: String) -> Font.Weight {
 
 struct AppReadability: ViewModifier {
     @AppStorage("appearance.font") private var font = "system"
-    // Matches the registered default (S1): regular weight, not medium.
     @AppStorage("appearance.weight") private var weight = "regular"
 
     func body(content: Content) -> some View {

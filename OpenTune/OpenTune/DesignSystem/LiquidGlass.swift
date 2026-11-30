@@ -3,9 +3,6 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
-// MARK: - Design Tokens
-
-/// Spacing scale following Apple Human Interface Guidelines (4pt base grid).
 enum AppSpacing {
     static let xxs: CGFloat = 4
     static let xs: CGFloat = 8
@@ -16,7 +13,6 @@ enum AppSpacing {
     static let xxl: CGFloat = 48
 }
 
-/// Corner radius scale for cards, controls, and artwork.
 enum AppRadius {
     static let xs: CGFloat = 4
     static let sm: CGFloat = 8
@@ -26,11 +22,7 @@ enum AppRadius {
     static let pill: CGFloat = 999
 }
 
-// MARK: - Theme & Accent Presets
-
-/// Centralized adaptive visual theme for OpenTune.
 enum AppTheme {
-    /// Curated accent color presets selectable in Appearance settings.
     enum AccentPreset: String, CaseIterable, Identifiable, Codable, Sendable {
         case crimson
         case indigo
@@ -63,7 +55,6 @@ enum AppTheme {
             }
         }
 
-        /// The preset's sRGB components, so the text variant can be derived without resolving a `Color`.
         private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
             switch self {
             case .crimson: return (1.0, 0.353, 0.396)
@@ -75,20 +66,6 @@ enum AppTheme {
             }
         }
 
-        /// The same preset darkened for use as body text on light backgrounds.
-        ///
-        /// WCAG AA needs ≥ 4.5:1 for normal text. The vivid presets fail that on
-        /// light backgrounds (Crimson 3.04:1, Emerald 2.24:1, Amber 2.15:1, Cyan
-        /// 2.43:1, Violet 3.96:1 vs white; only Indigo is close at 4.47:1). A
-        /// 25–30% darkening is not enough for Emerald/Amber (4.36:1 / 4.19:1 at
-        /// 0.7); multiplying the sRGB components by 0.6 clears AA for all six
-        /// presets on both white (worst 5.42:1, Amber) and
-        /// systemGroupedBackground (worst 4.86:1, Amber). Those numbers are
-        /// computed from the literal RGB values, not measured from rendered
-        /// pixels — re-verify with Xcode's Accessibility Inspector after any
-        /// preset change. In dark mode the vivid color already passes (worst
-        /// 4.70:1, Indigo vs black), so the text color is the vivid preset
-        /// there.
         var textColor: Color {
             Color(uiColor: textUIColor)
         }
@@ -110,7 +87,6 @@ enum AppTheme {
 
     static let accentStorageKey = "appearance.accentPreset"
 
-    /// Current user-selected accent preset (defaults to Crimson).
     static var currentPreset: AccentPreset {
         let raw = UserDefaults.standard.string(forKey: accentStorageKey) ?? AccentPreset.crimson.rawValue
         return AccentPreset(rawValue: raw) ?? .crimson
@@ -120,21 +96,10 @@ enum AppTheme {
         currentPreset.color
     }
 
-    /// Accent for body text (titles, links, badges, section accents) on light
-    /// backgrounds. Use `accent` for fills, controls, tints, and large glyphs;
-    /// use `textAccent` wherever the accent color is rendered as normal-size
-    /// text, or it will fail WCAG AA contrast in light mode (see
-    /// `AccentPreset.textColor`). In dark mode this is the vivid preset.
-    /// View files still using `accent` for body text are a later slice's job;
-    /// this file's own components use it where they render accent text.
     static var textAccent: Color {
         currentPreset.textColor
     }
 
-    // MARK: Semantic Colors
-
-    /// All colors are semantic system colors: they track light/dark appearance and
-    /// system background changes instead of pinning the app to a hardcoded dark palette.
     static let background = Color(.systemGroupedBackground)
     static let secondaryBackground = Color(.secondarySystemGroupedBackground)
     static let card = Color(.secondarySystemGroupedBackground)
@@ -147,15 +112,6 @@ enum AppTheme {
     static let destructive = Color.red
     static let success = Color.green
 
-    /// Returns a readable, vibrant tint derived from artwork, falling back to the current accent.
-    ///
-    /// The raw artwork color is returned as-is when its relative luminance is
-    /// moderate, but a pale dominant color (white / pale-yellow cover) is
-    /// invisible as a glyph on a light backdrop, and a near-black one is
-    /// invisible on a dark backdrop — so those extremes fall back to
-    /// `textAccent`, which is guaranteed readable in both appearances. The
-    /// clamp resolves per trait collection, so it follows the current
-    /// appearance without the call sites needing a color-scheme parameter.
     static func adaptiveTint(from artworkColor: Color?, fallback: Color? = nil) -> Color {
         let base = artworkColor ?? fallback ?? accent
         return Color(uiColor: UIColor { traits in
@@ -169,9 +125,6 @@ enum AppTheme {
             }
             let luminance = 0.2126 * linearized(red) + 0.7152 * linearized(green) + 0.0722 * linearized(blue)
             let isDark = traits.userInterfaceStyle == .dark
-            // Light mode: a tint lighter than ~0.55 luminance reads below 3:1
-            // against a light backdrop. Dark mode: below ~0.10 it reads below
-            // 3:1 against a dark backdrop.
             let unreadable = isDark ? luminance < 0.10 : luminance > 0.55
             guard unreadable else { return resolved }
             return UIColor(textAccent).resolvedColor(with: traits)
@@ -179,30 +132,22 @@ enum AppTheme {
     }
 }
 
-// MARK: - Type Scale
-
-/// Semantic type scale for music content. Use these instead of ad-hoc weights and sizes
-/// so song rows, shelves, and headers share one hierarchy. Navigation titles stay
-/// system-managed and are intentionally not part of this scale.
 enum AppType {
-    /// Large page titles (e.g. a playlist header rendered in content, not the nav bar).
     static let pageTitle = Font.largeTitle.weight(.bold)
-    /// Section headings over shelves and lists.
     static let sectionHeading = Font.headline
-    /// A song title in a row or the mini-player.
     static let songTitle = Font.subheadline.weight(.semibold)
-    /// An artist line under a song title.
     static let artist = Font.caption
-    /// Secondary metadata (counts, durations, dates).
     static let metadata = Font.caption2
 }
 
-// MARK: - Haptics
-
-/// Centralized haptic feedback helper respecting the user's haptics preference.
 @MainActor
 enum Haptics {
     static let enabledKey = "appearance.hapticsEnabled"
+    private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private static let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
+    private static let selectionGen = UISelectionFeedbackGenerator()
+    private static let notificationGen = UINotificationFeedbackGenerator()
 
     static var isEnabled: Bool {
         if UserDefaults.standard.object(forKey: enabledKey) == nil { return true }
@@ -211,37 +156,35 @@ enum Haptics {
 
     static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
         guard isEnabled else { return }
-        let generator = UIImpactFeedbackGenerator(style: style)
-        generator.prepare()
-        generator.impactOccurred()
+        switch style {
+        case .light, .soft, .rigid:
+            lightImpact.impactOccurred()
+        case .medium:
+            mediumImpact.impactOccurred()
+        case .heavy:
+            heavyImpact.impactOccurred()
+        @unknown default:
+            lightImpact.impactOccurred()
+        }
     }
 
     static func selection() {
         guard isEnabled else { return }
-        let generator = UISelectionFeedbackGenerator()
-        generator.prepare()
-        generator.selectionChanged()
+        selectionGen.selectionChanged()
     }
 
     static func notification(_ type: UINotificationFeedbackGenerator.FeedbackType) {
         guard isEnabled else { return }
-        let generator = UINotificationFeedbackGenerator()
-        generator.prepare()
-        generator.notificationOccurred(type)
+        notificationGen.notificationOccurred(type)
     }
 }
 
-// MARK: - Accessibility Helpers
-
-/// Accessibility environment values and motion-safe animation helpers.
 extension View {
-    /// Applies an animation only when Reduce Motion is disabled.
     @ViewBuilder
     func adaptiveAnimation<V: Equatable>(_ animation: Animation?, value: V, reduceMotion: Bool) -> some View {
         self.animation(reduceMotion ? nil : animation, value: value)
     }
 
-    /// Reads accessibility preferences and passes them to a builder.
     func withAccessibilityTraits<Content: View>(
         @ViewBuilder content: @escaping (_ reduceMotion: Bool, _ reduceTransparency: Bool, _ highContrast: Bool) -> Content
     ) -> some View {
@@ -260,11 +203,6 @@ private struct AccessibilityContextReader<Content: View>: View {
     }
 }
 
-// MARK: - Native Liquid Glass (iOS 26+)
-
-/// Applies genuine native Liquid Glass, falling back to an opaque surface only when
-/// Reduce Transparency is enabled. Glass belongs on navigation and interactive controls,
-/// never on content surfaces (cards, rows, result tiles) — those stay clean.
 struct LiquidGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -275,12 +213,8 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
-                // A tinted control keeps its tint over the opaque surface, so
-                // a prominent (white-glyph) button stays legible without glass.
                 .background(tint ?? .clear, in: shape)
                 .background(AppTheme.elevatedSurface, in: shape)
-                // Same low-opacity primary stroke as the SDK's glass fallback,
-                // so reduced-transparency controls keep an edge in both modes.
                 .overlay(shape.stroke(Color.primary.opacity(contrast == .increased ? 0.5 : 0.15), lineWidth: 1))
         } else {
             content
@@ -300,7 +234,6 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// Groups multiple Liquid Glass elements so they share sampling and morphing transitions.
 struct LiquidGlassContainer<Content: View>: View {
     var spacing: CGFloat = AppSpacing.sm
     @ViewBuilder var content: () -> Content
@@ -313,7 +246,6 @@ struct LiquidGlassContainer<Content: View>: View {
 }
 
 extension View {
-    /// Applies native Liquid Glass (`glassEffect`).
     func liquidGlass<S: Shape>(
         in shape: S = Capsule(),
         tint: Color? = nil,
@@ -322,8 +254,6 @@ extension View {
         modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive))
     }
 
-    /// Applies the native `.glass` / `.glassProminent` button styles.
-    /// The tint defaults to the app's accent via the environment (see `OpenTuneApp`).
     @ViewBuilder
     func liquidGlassButton(prominent: Bool = false, tint: Color? = nil) -> some View {
         if prominent {
@@ -335,18 +265,11 @@ extension View {
         }
     }
 
-    /// Adds clean bottom breathing room for scrollable `Form`/`List` content above floating
-    /// chrome (the mini-player in the tab bar accessory). Applied once per tab in `RootView`;
-    /// views that also call it themselves keep their own (identical) value.
     func bottomScrollClearance(_ amount: CGFloat = AppSpacing.lg) -> some View {
         self.contentMargins(.bottom, amount, for: .scrollContent)
     }
 }
 
-// MARK: - Artwork Color Extractor
-
-/// Extracts and caches a vibrant dominant color from artwork once per URL.
-/// Uses a bounded `NSCache` and deduplicates in-flight work so playback ticks never re-analyze images.
 actor ArtworkColorExtractor {
     static let shared = ArtworkColorExtractor()
 
@@ -358,15 +281,24 @@ actor ArtworkColorExtractor {
 
     private var inFlight: [String: Task<Color?, Never>] = [:]
 
-    /// Returns a cached dominant color synchronously if already extracted.
     nonisolated func cachedColor(for key: String) -> Color? {
-        cache.object(forKey: key as NSString).map { Color(uiColor: $0) }
+        if let hit = cache.object(forKey: key as NSString) {
+            return Color(uiColor: hit)
+        }
+        if let persisted = ArtworkCache.shared.cachedPaletteUIColor(for: key) {
+            cache.setObject(persisted, forKey: key as NSString)
+            return Color(uiColor: persisted)
+        }
+        return nil
     }
 
-    /// Extracts and caches the dominant/vibrant color for an image keyed by its artwork URL.
+    nonisolated func purgeMemory() {
+        cache.removeAllObjects()
+    }
+
     func dominantColor(for image: UIImage, cacheKey: String) async -> Color? {
-        if let hit = cache.object(forKey: cacheKey as NSString) {
-            return Color(uiColor: hit)
+        if let hit = cachedColor(for: cacheKey) {
+            return hit
         }
         if let existing = inFlight[cacheKey] {
             return await existing.value
@@ -379,6 +311,7 @@ actor ArtworkColorExtractor {
 
             if let extracted {
                 cache.setObject(extracted, forKey: cacheKey as NSString)
+                await ArtworkCache.shared.storePaletteUIColor(extracted, for: cacheKey)
                 return Color(uiColor: extracted)
             }
             return nil
@@ -437,7 +370,6 @@ actor ArtworkColorExtractor {
             let saturation = maxC > 0 ? (maxC - minC) / maxC : 0
             let brightness = maxC
 
-            // Prefer vibrant, non-muddy colors suitable for UI tinting.
             guard brightness > 0.22 && brightness < 0.95 else { continue }
             let score = saturation * 2.0 + (1.0 - abs(brightness - 0.6)) * 0.5
             if score > bestScore {
@@ -454,16 +386,6 @@ actor ArtworkColorExtractor {
     }
 }
 
-// MARK: - Blurred Artwork
-
-/**
- * Artwork blurred once into a small bitmap, for full-screen backdrops.
- *
- * A live `.blur` on a full-screen view is recomputed whenever anything under
- * it changes — every frame, when that view is also animating. Blurring a
- * 96 px copy once and letting the GPU stretch it costs nothing per frame and
- * looks the same at backdrop sizes.
- */
 actor BlurredArtworkCache {
     static let shared = BlurredArtworkCache()
 
@@ -475,7 +397,10 @@ actor BlurredArtworkCache {
 
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
-    /** The blurred backdrop for an artwork URL string, or nil when there is no artwork or it can't be loaded. */
+    nonisolated func purgeMemory() {
+        cache.removeAllObjects()
+    }
+
     func image(for urlString: String?) async -> UIImage? {
         guard let url = urlString.artworkAt(Art.row) else { return nil }
         let key = url.absoluteString
@@ -483,7 +408,7 @@ actor BlurredArtworkCache {
         if let existing = inFlight[key] { return await existing.value }
 
         let task = Task<UIImage?, Never> {
-            guard let source = await ArtworkImageCache.shared.image(for: url, maxPixelSize: Art.row) else { return nil }
+            guard let source = await ArtworkCache.shared.image(for: url, maxPixelSize: Art.row) else { return nil }
             return await Task.detached(priority: .userInitiated) { Self.blurred(source) }.value
         }
         inFlight[key] = task
@@ -509,27 +434,16 @@ actor BlurredArtworkCache {
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
         context.draw(cgImage, in: rect)
         guard let small = context.makeImage() else { return nil }
-        // Clamp before blurring so the edges don't fade to transparent.
         let blurred = CIImage(cgImage: small)
             .clampedToExtent()
             .applyingGaussianBlur(sigma: 12)
             .cropped(to: rect)
-        guard let output = CIContext().createCGImage(blurred, from: rect) else { return nil }
+        guard let output = ArtworkCache.sharedCIContext.createCGImage(blurred, from: rect) else { return nil }
         return UIImage(cgImage: output)
     }
 }
 
-// MARK: - Artwork Backdrop
-
-/**
- * A full-screen backdrop tinted by an artwork's dominant colour: strongest at
- * the top, settling into the app background further down, so the whole page
- * takes its colour from the cover while rows stay readable in light and dark
- * mode. Honours Settings › Appearance › artwork colours and Reduce
- * Transparency (both fall back to the plain background).
- */
 struct ArtworkBackdrop: View {
-    /** The artwork's dominant colour, or nil until it is known. */
     let tint: Color?
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -539,8 +453,6 @@ struct ArtworkBackdrop: View {
         ZStack {
             AppTheme.background
             if let tint, !reduceTransparency {
-                // Lighter in light mode: a dark cover at full strength would
-                // grey out the secondary text sitting on it.
                 let strength = colorScheme == .dark ? 1.0 : 0.68
                 LinearGradient(
                     stops: [
@@ -573,25 +485,20 @@ private struct ArtworkBackdropModifier: ViewModifier {
 }
 
 extension View {
-    /** Paints the page with a backdrop tinted by the artwork at [artworkURL]; see `ArtworkBackdrop`. */
     func artworkBackdrop(_ artworkURL: String?) -> some View {
         modifier(ArtworkBackdropModifier(artworkURL: artworkURL))
     }
 }
 
 extension ArtworkColorExtractor {
-    /** The dominant colour of the artwork at a URL string (cached), fetching a row-size copy of the image when needed. */
     func dominantColor(forArtwork urlString: String?) async -> Color? {
         guard let url = urlString.artworkAt(Art.row) else { return nil }
         if let cached = cachedColor(for: url.absoluteString) { return cached }
-        guard let image = await ArtworkImageCache.shared.image(for: url, maxPixelSize: Art.row) else { return nil }
+        guard let image = await ArtworkCache.shared.image(for: url, maxPixelSize: Art.row, priority: .visibleContent) else { return nil }
         return await dominantColor(for: image, cacheKey: url.absoluteString)
     }
 }
 
-// MARK: - Reusable State Placeholders
-
-/// Accessible, Dynamic-Type-ready state placeholder for empty, loading, offline, and error states.
 struct StatePlaceholder: View {
     let systemImage: String
     let title: String
@@ -630,7 +537,6 @@ struct StatePlaceholder: View {
     }
 }
 
-/// Standardized loading indicator with optional caption.
 struct LoadingState: View {
     var message: String?
 
@@ -653,7 +559,6 @@ struct LoadingState: View {
     }
 }
 
-/// Standardized empty state view.
 struct EmptyState: View {
     var systemImage: String = "music.note.list"
     let title: String
@@ -672,7 +577,6 @@ struct EmptyState: View {
     }
 }
 
-/// Standardized offline state view.
 struct OfflineState: View {
     var title: String = "You're offline"
     var message: String = "Check your internet connection and try again."
@@ -689,7 +593,6 @@ struct OfflineState: View {
     }
 }
 
-/// Standardized error state view (preserves `ErrorState(message:retry:)` call sites).
 struct ErrorState: View {
     var title: String = "Couldn't load"
     let message: String

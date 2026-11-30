@@ -1,24 +1,6 @@
 import Foundation
 
-/**
- * CSV / TSV playlists (RFC 4180): quoted fields, doubled quotes, line breaks inside quoted cells,
- * CRLF or LF records, an optional UTF-8 byte-order mark.
- *
- * Reading detects the delimiter (`,` `;` tab `|`) unless one is given, recognizes a header row by
- * many common column names (including Exportify's and TuneMyMusic's), and splits rows into several
- * playlists when there is a `Playlist` column. Rows without a title are skipped with a warning.
- *
- * Writing produces `Position,Title,Artists,Album,Duration (ms),ISRC,Explicit,Release Date,Disc,Track,Source ID,Source URL`
- * with several artists joined by "; ". Cells that a spreadsheet would run as a formula (starting
- * with `=`, `+`, `-`, `@`, tab or CR, optionally after apostrophes) are prefixed with one apostrophe;
- * reading removes exactly that apostrophe again, so OpenShare's own files round-trip. (A foreign
- * file whose cell really starts with `'=` loses that apostrophe.)
- *
- * Line breaks inside a cell are read back as "\n" whatever they were written as, and surrounding
- * whitespace of a cell isn't kept.
- */
 package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .csv }
@@ -35,13 +17,11 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         ]
     }
 
-    /** The header row this codec writes. */
     package static let header = [
         "Position", "Title", "Artists", "Album", "Duration (ms)", "ISRC", "Explicit", "Release Date", "Disc", "Track",
         "Source ID", "Source URL",
     ]
 
-    /** The separator between artists inside the Artists cell. */
     package static let artistSeparator = "; "
 
     static let candidateDelimiters: [UInt8] = [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\t"), UInt8(ascii: "|")]
@@ -62,8 +42,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         guard delimiter.columns >= 2, delimiter.consistency >= 0.9, delimiter.recordCount >= 2 else { return 0 }
         return hasHeader ? 65 : 40
     }
-
-    // MARK: - Writing
 
     package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         guard let delimiter = Self.delimiterByte(options.csvDelimiter) else {
@@ -145,21 +123,17 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         c == "=" || c == "+" || c == "-" || c == "@" || c == "\t" || c == "\r" || c == "\r\n"
     }
 
-    /** Prefixes an apostrophe when a spreadsheet would treat the cell as a formula. */
     static func guardFormula(_ text: String) -> String {
         guard let first = text.first, first == "'" || isFormulaTrigger(first) else { return text }
         guard let trigger = text.drop(while: { $0 == "'" }).first, isFormulaTrigger(trigger) else { return text }
         return "'" + text
     }
 
-    /** Removes the apostrophe `guardFormula` added. */
     static func unguardFormula(_ text: String) -> String {
         guard text.first == "'" else { return text }
         guard let trigger = text.drop(while: { $0 == "'" }).first, isFormulaTrigger(trigger) else { return text }
         return String(text.dropFirst())
     }
-
-    // MARK: - Reading
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
@@ -205,7 +179,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             return Self.normalizeHeader(headerNames[index])
         }
         let artistHeader = normalizedHeader(mapping.artist)
-        // Exportify's "Artist Name(s)" lists names as "A, B" with "\," inside a name; "Artists" (this codec's column) uses ";".
         let splitsEscapedCommas = artistHeader.hasSuffix("artistnames")
         let splitsSemicolons = splitsEscapedCommas || artistHeader == "artists"
         let durationHeader = mapping.duration.flatMap { $0 < headerNames.count ? headerNames[$0].lowercased() : nil } ?? ""
@@ -250,7 +223,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
                 if let spotify = OpenShareCodecSupport.spotifyTrackID(id) {
                     if sourceURL == nil { sourceURL = OpenShareCodecSupport.spotifyTrackURL(id: spotify) }
                 } else if let url = OpenShareCodecSupport.httpURL(id) {
-                    // A link in an id column is a link.
                     if sourceURL == nil { sourceURL = url }
                     sourceID = nil
                 }
@@ -283,7 +255,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             warnings.append(warning)
         }
         if playlists.isEmpty {
-            // A header and nothing else: an empty playlist, not an error.
             playlists.append((fallbackTitle, []))
         }
         let documents = playlists.map { entry in
@@ -291,8 +262,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         }
         return OpenShareDecodedFile(format: .csv, documents: documents, warnings: warnings)
     }
-
-    // MARK: - Header and mapping
 
     struct Mapping: Equatable {
         var title: Int?
@@ -335,12 +304,10 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         static let trackNumber = ["track number", "track no", "tracknumber", "track num", "track"]
     }
 
-    /** Header names compared by letters and digits only: "Artist Name(s)" == "artist_names". */
     static func normalizeHeader(_ raw: String) -> String {
         String(raw.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
     }
 
-    /** Column mapping from header names; unknown columns are ignored. */
     static func mapping(header: [String]) -> Mapping {
         let normalized = header.map(normalizeHeader)
         var used = Set<Int>()
@@ -353,8 +320,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             }
             return nil
         }
-        // Order matters: the most specific fields claim their columns first. "Track" is a title
-        // unless another column already is, in which case it is the track number.
         var m = Mapping()
         m.isrc = pick(Synonyms.isrc)
         m.playlist = pick(Synonyms.playlist)
@@ -374,14 +339,12 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
     static func looksLikeHeader(_ fields: [String]) -> Bool {
         let m = mapping(header: fields)
         if m.title != nil || m.artist != nil || m.isrc != nil || m.playlist != nil { return true }
-        // No title-like column, but several other known names: still a header (the file then lacks titles).
         let others = [m.album, m.duration, m.releaseDate, m.sourceID, m.sourceURL, m.explicit, m.disc, m.trackNumber]
         return others.compactMap { $0 }.count >= 2
     }
 
     static func headerlessMapping(records: [Record], width: Int) -> Mapping {
         var mapping = Mapping(title: 0, artist: width > 1 ? 1 : nil, album: width > 2 ? 2 : nil)
-        // A column of clock times is a duration, wherever it sits.
         if width > 1 {
             let sample = records.prefix(20)
             for column in 1..<width {
@@ -401,15 +364,11 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         fields.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
-    // MARK: - Tokenizer
-
     struct Record {
         var fields: [String]
-        /** 1-based physical line where the record starts. */
         var line: Int
     }
 
-    /** The first 64 KB, cut after the last complete line. */
     static func sample(_ text: String) -> String {
         let utf8 = text.utf8
         guard utf8.count > 64 * 1024 else { return text }
@@ -426,7 +385,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         var recordCount: Int
     }
 
-    /** The delimiter that splits the first records into the same (largest) number of fields. */
     static func detectDelimiter(_ sample: String) -> DelimiterGuess {
         var best = DelimiterGuess(byte: UInt8(ascii: ","), columns: 1, consistency: 0, recordCount: 0)
         for candidate in candidateDelimiters {
@@ -445,11 +403,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return best
     }
 
-    /**
-     * RFC 4180 tokenizer over UTF-8 bytes (line endings already normalized to LF): quoted fields may
-     * contain the delimiter, doubled quotes and line breaks. A quote left open at the end of the file
-     * marks its record malformed; parsing resumes on the next line with quotes taken literally.
-     */
     static func tokenize(_ text: String, delimiter: UInt8, maxRecords: Int? = nil) -> (records: [Record], malformedLines: [Int]) {
         let bytes = Array(text.utf8)
         let n = bytes.count
@@ -513,7 +466,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         }
 
         if inQuotes {
-            // Unterminated quote: drop this record and re-read from its next line with literal quotes.
             malformed.append(recordLine)
             var j = recordStart
             while j < n, bytes[j] != lf { j += 1 }
@@ -531,7 +483,6 @@ package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return (records, malformed)
     }
 
-    /** Splits without quote handling (recovery after an unterminated quote). */
     private static func tokenizeLiteral(_ text: String, delimiter: UInt8, firstLine: Int) -> [Record] {
         var out: [Record] = []
         var line = firstLine

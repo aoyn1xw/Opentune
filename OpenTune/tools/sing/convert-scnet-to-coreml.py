@@ -52,8 +52,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODELS_JSON = HERE / "models.json"
 
-# Parity thresholds. int8 weights + fp32 compute drift a little; anything
-# above these means the conversion changed the model's maths.
 MAX_ABS_ERROR = 0.05
 MAX_REL_ERROR = 0.05
 
@@ -119,7 +117,7 @@ def convert(onnx_path: Path, output_dir: Path) -> Path:
     print("Converting ONNX -> torch (onnx2torch) ...")
     try:
         torch_model = onnx2torch.convert(str(onnx_path))
-    except Exception as exc:  # noqa: BLE001 - the diagnostic matters more than the type
+    except Exception as exc:
         raise SystemExit(
             "onnx2torch failed to convert the SCNet graph. This is the known "
             f"conversion risk (R1 §1: LSTM / GroupNorm / band-split ops): {exc}\n"
@@ -140,13 +138,12 @@ def convert(onnx_path: Path, output_dir: Path) -> Path:
     with torch.no_grad():
         try:
             traced = torch.jit.trace(torch_model, dummy)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise SystemExit(f"torch.jit.trace failed: {exc}") from exc
 
     print("Converting traced model -> Core ML mlprogram ...")
     import coremltools as ct
 
-    # The traced graph's input name comes from the graph itself, not the doc.
     graph_inputs = [n.debugName() for n in traced.graph.inputs()]
     input_name = graph_inputs[0] if graph_inputs else "input"
     print(f"Traced input name: {input_name}")
@@ -156,11 +153,9 @@ def convert(onnx_path: Path, output_dir: Path) -> Path:
             inputs=[ct.TensorType(name=input_name, shape=shape)],
             convert_to="mlprogram",
             compute_units=ct.ComputeUnit.CPU_AND_GPU,
-            # LSTM is not stable on the Neural Engine (R1 §1); CPU+GPU is
-            # the safe default. The engine uses the same setting at load.
             minimum_deployment_target=ct.target.iOS17,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise SystemExit(f"coremltools conversion failed: {exc}") from exc
 
     package_path = output_dir / "scnet.mlpackage"
@@ -194,7 +189,6 @@ def parity_check(onnx_path: Path, package_path: Path) -> None:
     ):
         expected = session.run(None, {input_meta.name: golden})[0]
         got = mlmodel.predict({coreml_input: golden})
-        # The Core ML output is a dict of feature name -> array.
         got_array = next(iter(got.values()))
         got_array = np.asarray(got_array, dtype=np.float32)
         expected = np.asarray(expected, dtype=np.float32)
@@ -271,7 +265,6 @@ def main() -> int:
         print(f"Using existing verified {onnx_path}")
 
     inputs, outputs = inspect_onnx(onnx_path)
-    # The contract, from R1 §1. The script aborts if the graph disagrees.
     if len(inputs) != 1 or len(outputs) < 1:
         return fail(f"Unexpected graph: {len(inputs)} inputs, {len(outputs)} outputs — expected 1 input and >= 1 output.")
     input_shape = list(inputs.values())[0][0]

@@ -1,23 +1,19 @@
 import Foundation
 
-/** One line of a session's journal: what happened to queue items since the last full checkpoint. */
 package enum TransferJournalEntry: Codable, Sendable {
-    /** About to insert these destination tracks (for these items) at this playlist index. */
     case intent(itemIDs: [String], tracks: [OpenShareCatalogTrack], classifications: [OpenShareMatchClassification?], index: Int)
-    /** The insertion announced by the preceding intent for these items succeeded. */
     case committed(itemIDs: [String])
     case failed(itemID: String, failure: OpenShareTrackFailure)
 }
 
-/**
- * Sessions on disk. A full checkpoint is `<id>.json`; between checkpoints, item outcomes are appended
- * to `<id>.journal` (cheap, one line each), so a large queue isn't rewritten for every song.
- * Loading replays the journal over the checkpoint.
- */
 package actor TransferSessionStore {
+    private static let maxOpenJournals = 8
+
     private let storage: OpenShareStorage
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private var journalHandles: [String: FileHandle] = [:]
+    private var storagePrepared = false
 
     package init(storage: OpenShareStorage) {
         self.storage = storage
@@ -33,14 +29,31 @@ package actor TransferSessionStore {
     private func journalURL(_ id: String) -> URL? { storage.file(named: "\(id).journal", in: storage.sessionsDirectory) }
     private func historyURL(_ id: String) -> URL? { storage.file(named: "\(id).json", in: storage.historyDirectory) }
 
-    // MARK: Checkpoints
+    private func ensurePrepared() throws {
+        guard !storagePrepared else { return }
+        try storage.prepare()
+        storagePrepared = true
+    }
 
-    /** Writes the full session and clears its journal. */
+    private func closeJournal(for id: String) {
+        guard let handle = journalHandles.removeValue(forKey: id) else { return }
+        try? handle.close()
+    }
+
     package func save(_ session: OpenShareTransferSession) throws {
         guard let url = checkpointURL(session.id) else { throw OpenShareError.storage("Invalid transfer identifier.") }
+        closeJournal(for: session.id)
         do {
-            try storage.prepare()
-            try encoder.encode(session).write(to: url, options: .atomic)
+            try ensurePrepared()
+            let encoded = try encoder.encode(session)
+            do {
+                try encoded.write(to: url, options: .atomic)
+            } catch {
+                storagePrepared = false
+                try storage.prepare()
+                storagePrepared = true
+                try encoded.write(to: url, options: .atomic)
+            }
             if let journal = journalURL(session.id) { try? FileManager.default.removeItem(at: journal) }
         } catch let error as OpenShareError {
             throw error
@@ -49,7 +62,6 @@ package actor TransferSessionStore {
         }
     }
 
-    /** Appends journal entries for [id]. */
     package func append(_ entries: [TransferJournalEntry], to id: String) throws {
         guard !entries.isEmpty, let url = journalURL(id) else { return }
         var blob = Data()
@@ -58,22 +70,57 @@ package actor TransferSessionStore {
             blob.append(line)
             blob.append(0x0A)
         }
+        guard !blob.isEmpty else { return }
         do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: blob)
-            } else {
-                try storage.prepare()
-                try blob.write(to: url, options: .atomic)
-            }
+            try writeJournal(blob, id: id, url: url)
         } catch {
             throw OpenShareError.storage("The transfer journal couldn't be written.")
         }
     }
 
-    /** The session with its journal replayed, and the last insertion intent that was never confirmed (if any). */
+    private func writeJournal(_ blob: Data, id: String, url: URL) throws {
+        if let handle = journalHandles[id] {
+            do {
+                try handle.write(contentsOf: blob)
+                return
+            } catch {
+                closeJournal(for: id)
+            }
+        }
+        if journalHandles.count >= Self.maxOpenJournals, let evicted = journalHandles.keys.first {
+            closeJournal(for: evicted)
+        }
+        try ensurePrepared()
+        if !FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try blob.write(to: url, options: .atomic)
+            } catch {
+                storagePrepared = false
+                try storage.prepare()
+                storagePrepared = true
+                try blob.write(to: url, options: .atomic)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                do {
+                    try handle.seekToEnd()
+                    journalHandles[id] = handle
+                } catch {
+                    try? handle.close()
+                }
+            }
+            return
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: blob)
+            journalHandles[id] = handle
+        } catch {
+            try? handle.close()
+            throw error
+        }
+    }
+
     package func load(_ id: String) -> (session: OpenShareTransferSession, unconfirmed: TransferJournalEntry?)? {
         guard let url = checkpointURL(id), let data = try? Data(contentsOf: url),
               var session = try? decoder.decode(OpenShareTransferSession.self, from: data) else { return nil }
@@ -120,8 +167,8 @@ package actor TransferSessionStore {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    /** Removes the checkpoint, journal, history record, picked artwork and generated document of [id]. */
     package func delete(_ id: String) {
+        closeJournal(for: id)
         let manager = FileManager.default
         if let loaded = load(id)?.session {
             if let name = loaded.documentFileName, let url = storage.documentURL(fileName: name) { try? manager.removeItem(at: url) }
@@ -132,21 +179,18 @@ package actor TransferSessionStore {
         }
     }
 
-    // MARK: History
-
     package func saveHistory(_ entry: OpenShareHistoryEntry) {
         guard let url = historyURL(entry.id), let data = try? encoder.encode(entry) else { return }
-        try? storage.prepare()
-        try? data.write(to: url, options: .atomic)
+        try? ensurePrepared()
+        if (try? data.write(to: url, options: .atomic)) == nil {
+            storagePrepared = false
+            try? storage.prepare()
+            storagePrepared = true
+            try? data.write(to: url, options: .atomic)
+        }
         pruneStorage()
     }
 
-    /**
-     * Keeps storage bounded: history to `OpenShareLimits.maxHistoryEntries`, finished sessions
-     * to `OpenShareLimits.maxStoredTerminalSessions`, and deletes generated documents and picked
-     * artwork with no session or history entry left. Sessions that can still resume are never
-     * pruned. Runs after every finished transfer and when a client starts.
-     */
     package func pruneStorage() {
         pruneHistory()
         pruneTerminalSessions()
@@ -158,7 +202,6 @@ package actor TransferSessionStore {
         guard let files = try? manager.contentsOfDirectory(at: storage.historyDirectory, includingPropertiesForKeys: nil) else { return }
         let json = files.filter { $0.pathExtension == "json" }
         guard json.count > OpenShareLimits.maxHistoryEntries else { return }
-        // Undecodable entries sort as oldest, so corruption doesn't protect a file from pruning.
         let dated: [(url: URL, date: Date)] = json.map { url in
             let date = (try? decoder.decode(OpenShareHistoryEntry.self, from: Data(contentsOf: url)))?.completedAt ?? .distantPast
             return (url, date)
@@ -191,9 +234,6 @@ package actor TransferSessionStore {
                 try? manager.removeItem(at: document)
             }
         }
-        // Picked covers are "<id>-artwork"; one with no session left is abandoned. Only files
-        // older than an hour are removed: a cover is stored just before its session is created,
-        // so a fresh file may legitimately have no checkpoint yet.
         let hourAgo = Date().addingTimeInterval(-3600)
         for file in checkpoints where file.lastPathComponent.hasSuffix("-artwork") {
             let name = file.lastPathComponent

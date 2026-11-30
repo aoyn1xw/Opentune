@@ -1,8 +1,5 @@
 import Foundation
 
-// Helpers shared by the format codecs. Nothing here touches the network or opens a path
-// found inside a playlist: locations are only ever kept as metadata.
-
 enum OpenShareCodecSupport {
     static func trimmed(_ s: String?) -> String? {
         guard let s else { return nil }
@@ -15,7 +12,6 @@ enum OpenShareCodecSupport {
         return ((filename as NSString).pathExtension).lowercased()
     }
 
-    /** The file name without directories and extension; empty when there is no file name (a title is never invented). */
     static func playlistTitle(fromFilename filename: String?) -> String {
         guard let filename, !filename.isEmpty else { return "" }
         let base = (filename as NSString).lastPathComponent
@@ -23,7 +19,6 @@ enum OpenShareCodecSupport {
         return stem.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /** "C:\\Music\\Artist - Song.mp3" or "/a/b/Artist - Song.mp3" → "Artist - Song". */
     static func fileStem(_ path: String) -> String {
         let last = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
         return (last as NSString).deletingPathExtension
@@ -33,10 +28,6 @@ enum OpenShareCodecSupport {
         case automatic, milliseconds, seconds
     }
 
-    /**
-     * Parses a duration to milliseconds. "3:25", "1:02:03", "3:25.5" are clock times; bare numbers
-     * use [unit] when known, otherwise numbers of 10 000 or more are milliseconds and smaller ones seconds.
-     */
     static func durationMs(_ raw: String?, unit: DurationUnit = .automatic) -> Int64? {
         guard let raw = trimmed(raw) else { return nil }
         if raw.contains(":") {
@@ -68,7 +59,6 @@ enum OpenShareCodecSupport {
         return (parts.count == 2 || parts.count == 3) && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
-    /** Splits a credit on separators the caller knows the source uses; "Earth, Wind & Fire" stays whole unless commas are named. */
     static func splitArtists(_ raw: String?, separators: [String]) -> [String] {
         guard let raw = trimmed(raw) else { return [] }
         var parts = [raw]
@@ -78,7 +68,6 @@ enum OpenShareCodecSupport {
         return parts.compactMap { trimmed($0) }
     }
 
-    /** Exportify writes artist lists as "A, B" with commas inside a name escaped as "\,". */
     static func splitEscapedCommaList(_ raw: String?) -> [String] {
         guard let raw = trimmed(raw) else { return [] }
         var out: [String] = []
@@ -106,7 +95,6 @@ enum OpenShareCodecSupport {
         s.unicodeScalars.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") }
     }
 
-    /** "spotify:track:ID" or "https://open.spotify.com/(intl-xx/)track/ID?…" → ID. */
     static func spotifyTrackID(_ value: String) -> String? {
         if value.hasPrefix("spotify:track:") {
             let id = String(value.dropFirst("spotify:track:".count))
@@ -123,7 +111,6 @@ enum OpenShareCodecSupport {
         URL(string: "https://open.spotify.com/track/\(id)")
     }
 
-    /** A URL only when it is http(s) with a host; anything else (file:, javascript:, paths) is nil. */
     static func httpURL(_ raw: String?) -> URL? {
         guard let value = trimmed(raw), value.utf8.count <= 8 * 1024 else { return nil }
         let lower = value.lowercased()
@@ -137,7 +124,6 @@ enum OpenShareCodecSupport {
         return scheme == "http" || scheme == "https"
     }
 
-    /** Uppercase without separators. A value that isn't 12 alphanumerics afterwards is kept as written. */
     static func normalizedISRC(_ raw: String?) -> String? {
         guard let value = trimmed(raw) else { return nil }
         let compact = String(value.unicodeScalars.filter { $0 != "-" && $0 != " " && $0 != "." }).uppercased()
@@ -148,7 +134,6 @@ enum OpenShareCodecSupport {
         s.utf8.count == 12 && isBase62(s)
     }
 
-    /** Decodes data as text or throws a user-facing error. */
     static func decodeText(_ data: Data) throws -> String {
         guard let decoded = OpenShareTextDecoding.decode(data) else {
             throw OpenShareError.malformedFile("its text encoding isn't recognized.")
@@ -159,12 +144,10 @@ enum OpenShareCodecSupport {
         return decoded.text
     }
 
-    /** A decoded prefix of the data for sniffing (BOM and UTF-16 aware). */
     static func sniffText(_ data: Data, maxBytes: Int = 64 * 1024) -> String {
         OpenShareTextDecoding.decode(Data(data.prefix(maxBytes)))?.text ?? ""
     }
 
-    /** Line breaks and other control characters become spaces, so a value can't start a new line or directive. */
     static func singleLine(_ s: String) -> String {
         guard s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || $0.value == 0x85 || $0.value == 0x2028 || $0.value == 0x2029 })
         else { return s }
@@ -179,7 +162,6 @@ enum OpenShareCodecSupport {
         return String(scalars).trimmingCharacters(in: .whitespaces)
     }
 
-    /** Wraps a decoded playlist in a document, with positions matching array order. */
     static func document(_ playlist: OpenSharePlaylist) -> OpenShareDocument {
         OpenShareDocument(playlist: playlist.renumbered())
     }
@@ -190,7 +172,6 @@ enum OpenShareCodecSupport {
         return f.string(from: date)
     }
 
-    /** ISO-8601 date-times with or without fractional seconds, and plain "YYYY-MM-DD" dates (UTC). */
     static func parseISO8601(_ raw: String) -> Date? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let f = ISO8601DateFormatter()
@@ -203,7 +184,6 @@ enum OpenShareCodecSupport {
         return nil
     }
 
-    /** "Skipped 3 rows without a title (lines 14, 20, 31).", listing at most [cap] line numbers. */
     static func skippedLinesWarning(_ lines: [Int], singular: String, plural: String, cap: Int = 10) -> String? {
         guard !lines.isEmpty else { return nil }
         let listed = lines.prefix(cap).map(String.init).joined(separator: ", ")
@@ -211,7 +191,6 @@ enum OpenShareCodecSupport {
         return "Skipped \(lines.count) \(lines.count == 1 ? singular : plural) (line\(lines.count == 1 ? "" : "s") \(listed)\(more))."
     }
 
-    /** A short, user-presentable reason for a `Codable` failure; never includes the document's values. */
     static func describe(_ error: any Error) -> String {
         func path(_ context: DecodingError.Context) -> String {
             let p = context.codingPath.map { $0.intValue.map { "[\($0)]" } ?? ".\($0.stringValue)" }.joined()
@@ -233,7 +212,6 @@ enum OpenShareCodecSupport {
         }
     }
 
-    /** JSON `true` / `false` bridge to NSNumber like numbers do; this tells them apart. */
     static func isJSONBoolean(_ value: Any) -> Bool {
         guard let number = value as? NSNumber else { return false }
         #if canImport(Darwin)
@@ -272,9 +250,7 @@ enum OpenShareCodecSupport {
     }
 }
 
-/** XML writing and safety checks shared by the XML-based codecs. */
 enum OpenShareXMLSupport {
-    /** True when the data declares entities (`<!ENTITY`), in UTF-8 or UTF-16. Such documents are refused. */
     static func declaresEntities(_ data: Data) -> Bool {
         let needle = Array("<!ENTITY".utf8)
         let utf16LE: [UInt8] = needle.flatMap { b -> [UInt8] in [b, 0] }
@@ -304,10 +280,6 @@ enum OpenShareXMLSupport {
         }
     }
 
-    /**
-     * Escapes `& < > " '`, writes tab / LF / CR as character references when [attribute] (and CR always),
-     * and drops characters XML 1.0 can't carry at all (other C0 controls, U+FFFE, U+FFFF).
-     */
     static func escape(_ s: String, attribute: Bool = false) -> String {
         var out = String.UnicodeScalarView()
         for u in s.unicodeScalars {
@@ -327,12 +299,10 @@ enum OpenShareXMLSupport {
         return String(out)
     }
 
-    /** `<name>escaped text</name>`. */
     static func element(_ name: String, _ text: String) -> String {
         "<\(name)>\(escape(text))</\(name)>"
     }
 
-    /** The local part of a possibly prefixed element name. */
     static func localName(_ name: String) -> String {
         if let colon = name.lastIndex(of: ":") { return String(name[name.index(after: colon)...]) }
         return name

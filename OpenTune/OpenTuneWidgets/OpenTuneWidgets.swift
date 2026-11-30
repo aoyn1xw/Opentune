@@ -2,19 +2,13 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-// Snapshot model, deep links, playback intents and Live Activity attributes live in ../Shared.
-
-// MARK: - Timeline
-
 struct OpenTuneWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot
-    /// Placeholder entries render neutral, redacted content — never invented tracks.
     let isPlaceholder: Bool
 }
 
 extension WidgetSnapshot {
-    /// Neutral shapes for `.redacted(reason: .placeholder)`; the text is never shown unredacted.
     static let redactedPlaceholder: WidgetSnapshot = {
         let row = { (i: Int) in WidgetSongSummary(videoId: "placeholder-\(i)", title: "Song title", artist: "Artist name") }
         return WidgetSnapshot(
@@ -46,21 +40,15 @@ struct OpenTuneTimelineProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<OpenTuneWidgetEntry>) -> Void) {
-        // The app reloads timelines when the snapshot changes; the periodic refresh only
-        // picks up day-boundary changes (e.g. the listening streak).
         let entry = OpenTuneWidgetEntry(date: Date(), snapshot: WidgetSnapshot.load(), isPlaceholder: false)
         let next = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date().addingTimeInterval(3600)
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
 }
 
-// MARK: - Shared styling
-
 enum WidgetStyle {
-    /// The default accent (Crimson) used when the snapshot carries no accent.
     static let accent = Color(red: 1.0, green: 0.353, blue: 0.396)
 
-    /// The accent for a widget entry: the user's preset baked into the snapshot, or the default.
     static func accent(for entry: OpenTuneWidgetEntry) -> Color {
         accent(for: entry.snapshot)
     }
@@ -70,12 +58,6 @@ enum WidgetStyle {
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
-    /// Accent for widget *text* (headers, status labels, counts, small
-    /// informational glyphs): the preset darkened 40% in light mode,
-    /// mirroring `AppTheme.textAccent` — the vivid preset fails WCAG AA
-    /// 4.5:1 as text in light mode for 4 of 6 presets. In dark mode this
-    /// is the vivid preset. Fills, progress, and the artwork placeholder
-    /// keep the vivid `accent(for:)`.
     static func textAccent(for entry: OpenTuneWidgetEntry) -> Color {
         textAccent(for: entry.snapshot)
     }
@@ -84,7 +66,6 @@ enum WidgetStyle {
         textAccent(for: snapshot.accentRGB)
     }
 
-    /// The default text accent (Crimson, darkened in light mode).
     static var textAccent: Color {
         textAccent(for: WidgetAccentRGB(red: 1.0, green: 0.353, blue: 0.396))
     }
@@ -144,12 +125,10 @@ extension View {
     }
 }
 
-/// The now-playing cover cached by the app in the App Group container, or a neutral tile.
 struct WidgetArtwork: View {
     let fileName: String?
     var size: CGFloat
     var cornerRadius: CGFloat = 12
-    /// The entry's accent; defaults to the fallback crimson for previews.
     var accent: Color = WidgetStyle.accent
 
     var body: some View {
@@ -176,8 +155,6 @@ struct WidgetArtwork: View {
 struct WidgetHeader: View {
     let title: String
     let systemImage: String
-    /// The entry's text accent; defaults to the fallback crimson text accent
-    /// for previews. Headers are caption-bold text, so they use textAccent.
     var accent: Color = WidgetStyle.textAccent
 
     var body: some View {
@@ -203,7 +180,6 @@ struct WidgetEmptyState: View {
     }
 }
 
-/// A song row; tappable (via `Link`) in medium widgets.
 struct WidgetSongRow: View {
     let song: WidgetSongSummary
     var linkable: Bool
@@ -229,15 +205,12 @@ struct WidgetSongRow: View {
     }
 }
 
-/// A short list of songs under a header, used by several widgets.
 struct WidgetSongList: View {
     @Environment(\.widgetFamily) private var family
     let title: String
     let systemImage: String
     let songs: [WidgetSongSummary]
     let emptyMessage: String
-    /// The entry's text accent, passed through to the header; defaults to
-    /// the fallback crimson text accent for previews.
     var accent: Color = WidgetStyle.textAccent
 
     var body: some View {
@@ -260,7 +233,6 @@ struct WidgetSongList: View {
     }
 }
 
-/// iOS 17+ interactive transport controls (intents run in the app's process).
 @available(iOS 17.0, *)
 struct WidgetTransportControls: View {
     let isPlaying: Bool
@@ -285,8 +257,6 @@ struct WidgetTransportControls: View {
         .foregroundStyle(.primary)
     }
 }
-
-// MARK: - Now Playing
 
 struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
@@ -374,8 +344,6 @@ struct NowPlayingWidgetView: View {
     }
 }
 
-// MARK: - Quick Playback (interactive, iOS 17+)
-
 @available(iOS 17.0, *)
 struct QuickPlaybackWidget: Widget {
     var body: some WidgetConfiguration {
@@ -449,8 +417,6 @@ struct QuickPlaybackWidgetView: View {
     }
 }
 
-// MARK: - Recently Played
-
 struct RecentlyPlayedWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: OpenTuneWidgetKind.recentlyPlayed, provider: OpenTuneTimelineProvider()) { entry in
@@ -499,8 +465,6 @@ struct RecentlyPlayedWidgetView: View {
     }
 }
 
-// MARK: - Recently Added
-
 struct RecentlyAddedWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: OpenTuneWidgetKind.recentlyAdded, provider: OpenTuneTimelineProvider()) { entry in
@@ -524,8 +488,6 @@ struct RecentlyAddedWidget: Widget {
         return OpenTuneDeepLink.play(videoId: first.videoId, title: first.title, artist: first.artist).url
     }
 }
-
-// MARK: - Daily Mix
 
 struct DailyMixWidget: Widget {
     var body: some WidgetConfiguration {
@@ -600,8 +562,6 @@ struct DailyMixWidgetView: View {
         }
     }
 }
-
-// MARK: - Favorite Playlists
 
 struct FavoritePlaylistsWidget: Widget {
     var body: some WidgetConfiguration {
@@ -684,8 +644,6 @@ struct FavoritePlaylistsWidgetView: View {
         "\(count) \(count == 1 ? "song" : "songs")"
     }
 }
-
-// MARK: - Listening Stats
 
 struct ListeningStatsWidget: Widget {
     var body: some WidgetConfiguration {
@@ -783,8 +741,6 @@ struct ListeningStatsWidgetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
-
-// MARK: - Widget Bundle
 
 @main
 struct OpenTuneWidgetsBundle: WidgetBundle {

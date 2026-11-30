@@ -3,21 +3,11 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// MARK: - Provider output
-
-/**
- * What reading an Apple Music playlist's public page produced. The page states its own
- * total ("N Songs" in the description), so `expectedTotal` is usually known and
- * `isPartial` is exact: fewer tracks read than the page states means the transfer is
- * honestly partial, never a silent success. The transfer engine compares this against
- * what it retrieved.
- */
 package struct AppleMusicPageRetrieval: Sendable, Hashable {
     package var tracks: [OpenShareTrack]
     package var title: String
     package var description: String?
     package var artwork: OpenShareArtwork?
-    /** The "N Songs" total the page states; nil when the page states none. */
     package var expectedTotal: Int?
 
     package init(
@@ -31,26 +21,9 @@ package struct AppleMusicPageRetrieval: Sendable, Hashable {
         self.expectedTotal = expectedTotal
     }
 
-    /** True when the page states more tracks than were read. */
     package var isPartial: Bool { expectedTotal.map { tracks.count < $0 } ?? false }
 }
 
-// MARK: - Provider
-
-/**
- * Apple Music playlists from their public page — no developer token, no MusicKit App
- * Service, no user permission, no sign-in.
- *
- * A pasted link is read from `https://music.apple.com/…`, the page Apple serves to any
- * browser: the tracklist from the page payload (the `application/ld+json` MusicPlaylist
- * block first, else the page's serialized server-data JSON blob — parsed only, never
- * executed), the total from the page's "N Songs" description, and the cover from
- * `og:image`. Tracks are then enriched from the public iTunes Search API (no key):
- * album, exact duration, explicitness, disc/track numbers and release date — best-effort,
- * never failing the transfer. No token in any page payload is ever read or used, and no
- * internal API (amp-api or anything else) is called. A library playlist (`p.…`) can't be
- * read from a public page and is rejected with a pointer at file export instead.
- */
 public final class AppleMusicPageProvider: OpenShareProvider {
     public let id: OpenShareProviderID = .appleMusic
     public let capabilities: OpenShareProviderCapabilities = [
@@ -59,9 +32,7 @@ public final class AppleMusicPageProvider: OpenShareProvider {
     public let authorizationRequirement: OpenShareAuthorizationRequirement = .none
     public var urlPatterns: [OpenShareURLPattern] { AppleMusicLinkParser.urlPatterns }
 
-    /** `OpenSharePlaylist.metadata` key: the "N Songs" total the page stated. */
     package static let expectedTotalMetadataKey = "expectedTotal"
-    /** Longest Apple Music page read (the payload is large; anything larger is not a playlist page). */
     static let maxPageBytes = 2 * 1024 * 1024
 
     private let fetcher: OpenSharePublicPageFetcher
@@ -81,7 +52,6 @@ public final class AppleMusicPageProvider: OpenShareProvider {
     public func recognize(_ input: String) -> OpenShareLinkRecognition {
         switch AppleMusicLinkParser.recognize(input) {
         case let .playlist(reference) where reference.kind == .libraryPlaylist:
-            // A personal library has no public page; only an export can carry it out.
             return .rejected(.privateOrInaccessible(
                 "This playlist in your Apple Music library"
             ))
@@ -90,7 +60,6 @@ public final class AppleMusicPageProvider: OpenShareProvider {
         }
     }
 
-    /** Title, description, cover and track count from the page (no enrichment for a preview). */
     public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary {
         let retrieved = try await retrieve(reference, enrich: false)
         return OpenSharePlaylistSummary(
@@ -104,12 +73,6 @@ public final class AppleMusicPageProvider: OpenShareProvider {
         )
     }
 
-    /**
-     * The playlist's tracks from the page, enriched from iTunes Search, in order. Zero
-     * tracks on a page that is recognisably a playlist is an empty playlist; zero tracks
-     * on a page that isn't — or tracks with no durations at all — is a layout change,
-     * reported as an error rather than a silent partial.
-     */
     public func playlist(
         for reference: OpenSharePlaylistReference,
         progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?
@@ -131,7 +94,6 @@ public final class AppleMusicPageProvider: OpenShareProvider {
         )
     }
 
-    /** Fetches the canonical page once and parses it; enrichment is best-effort and separate. */
     func retrieve(_ reference: OpenSharePlaylistReference, enrich: Bool) async throws -> AppleMusicPageRetrieval {
         try check(reference)
         guard let url = reference.canonicalURL else {
@@ -170,28 +132,12 @@ public final class AppleMusicPageProvider: OpenShareProvider {
         }
     }
 
-    /** The page stopped looking like a playlist page: fail loudly, never silently partial. */
     static let layoutChanged = OpenShareError.unsupportedFormat(
         "Apple Music changed the way its playlist pages are written, so this link can't be read. Import a playlist file instead."
     )
 }
 
-// MARK: - Page parser
-
-/**
- * Reads an Apple Music playlist page's own payload. First the `application/ld+json`
- * MusicPlaylist/MusicAlbum block, when it carries the full track array; otherwise the
- * page's serialized server-data JSON blob, searched generically for the longest array of
- * track-like objects. Only track fields are ever read — any token in a payload is never
- * looked at, let alone used to call anything. The total comes from the page's "N Songs"
- * description.
- *
- * Fixture note: the tests' JSON-LD and server-data blobs mirror the shapes the live
- * pages expose as observed 2026-11-30 (schema.org MusicPlaylist with MusicRecording
- * tracks; server data as nested JSON with title/subtitle/duration items).
- */
 enum AppleMusicPageParser {
-    /** One track as the page states it; enrichment fills the gaps later. */
     struct PageTrack {
         var title: String
         var artistText: String
@@ -247,9 +193,6 @@ enum AppleMusicPageParser {
         )
     }
 
-    // MARK: Meta
-
-    /** The page's `<meta>` description/title/image, read without a parser. */
     struct Meta {
         var description: String?
         var title: String?
@@ -260,7 +203,6 @@ enum AppleMusicPageParser {
             while let tag = Meta.nextMetaTag(in: &search) {
                 let name = tag.attribute("name") ?? tag.attribute("property")
                 guard let rawContent = tag.attribute("content"), !rawContent.isEmpty else { continue }
-                // Attribute values are entity-encoded ("R&amp;B" is really "R&B").
                 let content = SpotifyEmbedParser.decodeHTMLEntities(rawContent)
                 switch name?.lowercased() {
                 case "description", "og:description", "twitter:description":
@@ -279,7 +221,6 @@ enum AppleMusicPageParser {
             }
         }
 
-        /** "Today's Hits - Playlist - Apple Music" → "Today's Hits". */
         static func stripSuffix(_ text: String) -> String {
             var title = text.trimmingCharacters(in: .whitespacesAndNewlines)
             for suffix in [" - Playlist - Apple Music", " - Album - Apple Music", " - Single - Apple Music", " - Apple Music"] {
@@ -288,7 +229,6 @@ enum AppleMusicPageParser {
             return title
         }
 
-        /** The next `<meta …>` tag's attribute text, or nil. */
         static func nextMetaTag(in search: inout Substring) -> String? {
             guard let open = search.range(of: "<meta", options: .caseInsensitive),
                   let close = search[open.upperBound...].firstIndex(of: ">")
@@ -308,7 +248,6 @@ enum AppleMusicPageParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /** "70 Songs" / "1 Song" in a description → the total. */
     static func songTotal(in text: String) -> Int? {
         var search = text[...]
         while let range = search.range(of: "Song", options: .caseInsensitive) {
@@ -322,7 +261,6 @@ enum AppleMusicPageParser {
         return nil
     }
 
-    /** The description without its trailing "N Songs…" sentence. */
     static func stripSongTotal(_ text: String) -> String {
         guard let range = text.range(of: "Song", options: .caseInsensitive) else { return text }
         let digits = text[..<range.lowerBound].reversed().prefix(while: { $0.isNumber })
@@ -332,9 +270,6 @@ enum AppleMusicPageParser {
         return String(cut)
     }
 
-    // MARK: JSON-LD
-
-    /** The MusicPlaylist/MusicAlbum block's name and tracks; nil when there is no usable block. */
     static func jsonLDTitleAndTracks(_ html: String, into tracks: inout [PageTrack]) -> String? {
         var search = html[...]
         while let block = nextScriptBlock(in: &search, type: "application/ld+json") {
@@ -344,7 +279,6 @@ enum AppleMusicPageParser {
         return nil
     }
 
-    /** Recursively finds a MusicPlaylist/MusicAlbum object and reads its tracks. */
     static func findPlaylist(in value: Any, into tracks: inout [PageTrack]) -> String? {
         if let dict = value as? [String: Any] {
             let type = (dict["@type"] as? String)?.lowercased() ?? ""
@@ -366,7 +300,6 @@ enum AppleMusicPageParser {
         return nil
     }
 
-    /** A MusicRecording array (or an ItemList of them) → page tracks. */
     static func readTrackArray(_ value: Any) -> [PageTrack] {
         var items: [Any] = []
         if let array = value as? [Any] { items = array }
@@ -380,7 +313,6 @@ enum AppleMusicPageParser {
         }
     }
 
-    /** One MusicRecording: name, artist, ISO 8601 duration, album. */
     static func recordingTrack(_ dict: [String: Any]) -> PageTrack? {
         guard let title = (dict["name"] as? String).flatMap({ OpenShareProviderText.clean($0) }) else { return nil }
         var artistText = ""
@@ -399,7 +331,6 @@ enum AppleMusicPageParser {
         )
     }
 
-    /** byArtist as a name, an object with one, or a list of them. */
     static func artistNames(_ value: Any) -> [String] {
         if let name = value as? String { return [name] }
         if let dict = value as? [String: Any], let name = dict["name"] as? String { return [name] }
@@ -407,9 +338,6 @@ enum AppleMusicPageParser {
         return []
     }
 
-    // MARK: Server-data blob
-
-    /** The serialized server-data blob's title and tracks; nil when no blob yields tracks. */
     static func blobTitleAndTracks(_ html: String, into tracks: inout [PageTrack]) -> String? {
         var search = html[...]
         var best: (title: String?, tracks: [PageTrack])?
@@ -425,7 +353,6 @@ enum AppleMusicPageParser {
         return best.title
     }
 
-    /** The JSON object inside a script block (an assignment's `{…}` or a bare object). */
     static func jsonInScript(_ script: String) -> Any? {
         guard let open = script.firstIndex(of: "{"), let close = script.lastIndex(of: "}"), open <= close else { return nil }
         let text = String(script[open...close])
@@ -435,16 +362,10 @@ enum AppleMusicPageParser {
         return json
     }
 
-    /**
-     * Recursively finds the longest array of track-like objects (a string `name`/`title`
-     * plus an artist field). Only track fields are read; keys that could carry a token
-     * (`token`, `accessToken`, …) are never looked at.
-     */
     static func findTrackArray(in value: Any, into tracks: inout [PageTrack]) -> String? {
         if let array = value as? [Any] {
             let read = array.compactMap { blobTrack($0) }
             if !read.isEmpty, read.count >= max(1, array.count / 2) {
-                // A real tracklist: most entries are tracks, not a mixed bag.
                 if read.count > tracks.count { tracks = read }
             }
             for child in array {
@@ -463,7 +384,6 @@ enum AppleMusicPageParser {
         return nil
     }
 
-    /** One server-data track item: title, artist, duration (clock, ISO or number), album, explicit flag. */
     static func blobTrack(_ value: Any) -> PageTrack? {
         guard let dict = value as? [String: Any],
               let title = ((dict["title"] as? String) ?? (dict["name"] as? String)).flatMap({ OpenShareProviderText.clean($0) })
@@ -486,7 +406,6 @@ enum AppleMusicPageParser {
         } else if let seconds = dict["durationSeconds"] as? NSNumber {
             durationMs = seconds.doubleValue > 0 ? Int64((seconds.doubleValue * 1000).rounded()) : nil
         } else if let seconds = dict["duration"] as? NSNumber {
-            // A bare number: the CSV codec's rule — at least 10 000 is milliseconds, else seconds.
             durationMs = seconds.doubleValue >= 10_000 ? Int64(seconds.doubleValue) : Int64((seconds.doubleValue * 1000).rounded())
         }
         var isExplicit: Bool?
@@ -508,9 +427,6 @@ enum AppleMusicPageParser {
         )
     }
 
-    // MARK: Script blocks
-
-    /** The next `<script …>…</script>` block's contents; [type] filters by its type attribute, nil takes any. */
     static func nextScriptBlock(in search: inout Substring, type: String?) -> String? {
         while let open = search.range(of: "<script", options: .caseInsensitive) {
             guard let closeAngle = search[open.upperBound...].firstIndex(of: ">"),
@@ -527,9 +443,6 @@ enum AppleMusicPageParser {
         return nil
     }
 
-    // MARK: Durations
-
-    /** "PT3M28S" → milliseconds. */
     static func iso8601DurationMs(_ text: String) -> Int64? {
         guard text.hasPrefix("PT") else { return nil }
         let body = String(text.dropFirst(2))
@@ -550,16 +463,12 @@ enum AppleMusicPageParser {
         return Int64((total * 1000).rounded())
     }
 
-    /** "3:28" or "1:02:33" → milliseconds. */
     static func clockDurationMs(_ text: String) -> Int64? {
         SpotifyEmbedParser.duration(milliseconds: text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 
-// MARK: - Meta attribute helper
-
 extension String {
-    /** The value of attribute [name] in a tag's attribute text (`name="…"` or `name='…'`). */
     func attribute(_ name: String) -> String? {
         guard let range = self.range(of: "\(name)=", options: .caseInsensitive) else { return nil }
         var rest = self[range.upperBound...]

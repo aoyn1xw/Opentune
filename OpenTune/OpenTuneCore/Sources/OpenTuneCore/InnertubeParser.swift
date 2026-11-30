@@ -1,14 +1,6 @@
 import Foundation
 
-/**
- * Reads YouTube Music's InnerTube responses into the app's models. A port of
- * the Android app's `InnertubeParser`, rule for rule, so a page reads the same
- * on both: browse rows are told from tracks first, video uploads are kept off
- * music shelves, and a release's rows borrow the artist from its header.
- */
 public enum InnertubeParser {
-
-    // MARK: Search
 
     public static func parseSearch(_ response: JSON) -> [SearchResult] {
         var seen = Set<String>()
@@ -21,7 +13,6 @@ public enum InnertubeParser {
                 if seen.insert("b:\(item.browseId)").inserted { out.append(.browse(item)) }
             }
         }
-        // Rows inside an artist's promoted card are billed by the card.
         var cardCredit: [String: Credits] = [:]
         for card in cards {
             guard let credit = cardShelfCredit(card) else { continue }
@@ -30,7 +21,6 @@ public enum InnertubeParser {
             }
         }
         for row in response.collect("musicResponsiveListItemRenderer") {
-            // Browse rows first: an album row also carries a "play album" videoId.
             if let item = browseItem(row) {
                 if seen.insert("b:\(item.browseId)").inserted { out.append(.browse(item)) }
             } else if let song = responsiveListItem(row, fallback: rowVideoId(row).flatMap { cardCredit[$0] } ?? Credits()) {
@@ -40,7 +30,6 @@ public enum InnertubeParser {
         return out
     }
 
-    /** The token for a search page's next page: a filtered page's shelf, or a continuation's. */
     public static func searchContinuation(_ response: JSON) -> String? {
         let shelf = response.o("continuationContents").o("musicShelfContinuation")
             ?? response.collect("musicShelfRenderer").first
@@ -55,8 +44,6 @@ public enum InnertubeParser {
         }
     }
 
-    // MARK: Home
-
     public static func parseHome(_ response: JSON) -> [HomeShelf] {
         let sections = response.o("contents").o("singleColumnBrowseResultsRenderer").a("tabs")?.first
             .o("tabRenderer").o("content").o("sectionListRenderer").a("contents") ?? []
@@ -67,7 +54,6 @@ public enum InnertubeParser {
         }
     }
 
-    /** The token for more Home shelves, on the first page or on a continuation. */
     public static func sectionListContinuation(_ response: JSON) -> String? {
         let list = response.o("contents").o("singleColumnBrowseResultsRenderer").a("tabs")?.first
             .o("tabRenderer").o("content").o("sectionListRenderer")
@@ -116,8 +102,6 @@ public enum InnertubeParser {
             .map { ShelfItem(title: $0.title, subtitle: $0.artist, thumbnailUrl: $0.thumbnailUrl, videoId: $0.videoId, browseId: nil, explicit: $0.isExplicit == true) }
         return items.isEmpty ? nil : HomeShelf(title: title.isEmpty ? "For you" : title, items: items)
     }
-
-    // MARK: Artist
 
     public static func parseArtist(_ response: JSON) -> ArtistPage {
         let sections = response.o("contents").o("singleColumnBrowseResultsRenderer").a("tabs")?.first
@@ -180,8 +164,6 @@ public enum InnertubeParser {
         return renderer.o("thumbnail").a("thumbnails")?.bestThumbnail
     }
 
-    // MARK: Albums and playlists
-
     public static func parseCollection(_ root: JSON) -> CollectionPage {
         let header = headerRenderers.lazy.compactMap { root.collect($0).first }.first
         let title = header.o("title").runs()
@@ -196,14 +178,6 @@ public enum InnertubeParser {
         )
     }
 
-    /**
-     * Disc numbers for an album's track list, from the track numbers alone.
-     * YouTube Music carries no disc field: a multi-disc album lists its tracks
-     * in order with the numbers restarting at 1 for each disc, so a restart
-     * (a number no larger than the previous numbered track) starts a new disc.
-     * Rows without a number keep the current disc. When no row carries a
-     * number at all, nothing is inferred and the songs come back unchanged.
-     */
     static func assignDiscNumbers(_ songs: [Song]) -> [Song] {
         guard songs.contains(where: { $0.trackNumber != nil }) else { return songs }
         var disc = 1
@@ -221,7 +195,6 @@ public enum InnertubeParser {
         }
     }
 
-    /** A playlist page's own tracks, without the "Suggestions" YouTube adds under them. */
     static func playlistShelfSongs(_ root: JSON) -> [Song]? {
         guard let scope = root.o("continuationContents") ?? root.o("contents").o("twoColumnBrowseResultsRenderer").o("secondaryContents") else { return nil }
         guard let playlist = scope.o("musicPlaylistShelfContinuation") ?? scope.collect("musicPlaylistShelfRenderer").first else { return nil }
@@ -232,11 +205,6 @@ public enum InnertubeParser {
         return songs.isEmpty ? nil : songs
     }
 
-    /**
-     * One page of a playlist's own rows, repeats kept and in order, plus the token for the
-     * next page. Works for the first browse response and for continuation responses (both the
-     * older `musicPlaylistShelfContinuation` and the newer `appendContinuationItemsAction` shape).
-     */
     static func playlistTrackPage(_ root: JSON, credit: Credits? = nil) -> (songs: [Song], continuation: String?) {
         let credit = credit ?? pageCredit(root)
         let shelf: JSON? = root.o("continuationContents").o("musicPlaylistShelfContinuation")
@@ -250,7 +218,6 @@ public enum InnertubeParser {
         return (songs, token)
     }
 
-    /** Every track row anywhere in the response; survives layout differences between page types. */
     public static func collectSongsDeep(_ root: JSON) -> [Song] {
         let credit = pageCredit(root)
         var seen = Set<String>()
@@ -268,9 +235,6 @@ public enum InnertubeParser {
         return nil
     }
 
-    // MARK: Watch queue
-
-    /** The tracks of a `next` response: the radio mix after a song. */
     public static func parseWatchQueue(_ root: JSON) -> [Song] {
         var seen = Set<String>()
         return root.collect("playlistPanelVideoRenderer").compactMap { r -> Song? in
@@ -292,8 +256,6 @@ public enum InnertubeParser {
             )
         }
     }
-
-    // MARK: Renderers
 
     struct Credits: Sendable {
         var artistId: String?
@@ -335,8 +297,6 @@ public enum InnertubeParser {
             albumName: credits.albumName ?? fallback.albumName,
             isVideo: rowType == "video" || thumbs.isNotSquare,
             isExplicit: renderer.hasExplicitBadge ? true : nil,
-            // The catalogue's own row number ("index" runs). Absent in search and
-            // radio rows, where track order is meaningless.
             trackNumber: Int(renderer.o("index").runs())
         )
     }
@@ -420,7 +380,6 @@ public enum InnertubeParser {
         guard !title.isEmpty else { return nil }
         let endpoint = renderer.o("navigationEndpoint")
         let browseId = endpoint.o("browseEndpoint").s("browseId")
-        // Tracks YouTube never catalogued open an "MPED<videoId>" page; that's the video id.
         let videoId = endpoint.o("watchEndpoint").s("videoId") ?? browseId.flatMap { $0.hasPrefix("MPED") ? String($0.dropFirst(4)) : nil }
         let resolved = browseId.flatMap { $0.hasPrefix("MPED") ? nil : $0 }
         let thumbs = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails") ?? []
@@ -444,11 +403,8 @@ public enum InnertubeParser {
         return c
     }
 
-    /** Who a release page is billed to, off its own header; playlists say who made them, so they aren't. */
     static func pageCredit(_ root: JSON) -> Credits {
         guard let header = headerRenderers.lazy.compactMap({ root.collect($0).first }).first else { return Credits() }
-        // The current header hangs the artist off a strapline; the older one
-        // packs it into the subtitle, "Album • Artist • 2024". Split per line.
         let lines = headerCreditLines.map { header.o($0).a("runs") ?? [] }
         let parts = lines.flatMap { line in
             line.map { Optional($0).s("text") ?? "" }.joined().components(separatedBy: " • ").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -462,7 +418,6 @@ public enum InnertubeParser {
         return credits
     }
 
-    /** The credit out of "Song • Artist": drops the type word, counts and runtimes. */
     public static func artistFromSubtitle(_ subtitle: String) -> String {
         let parts = subtitle.components(separatedBy: " • ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         return parts.first { !typeWords.contains($0.lowercased()) && !full(tally, $0) && !full(duration, $0) } ?? subtitle
@@ -475,11 +430,8 @@ public enum InnertubeParser {
         return .other
     }
 
-    // MARK: Patterns
-
     static let duration = try! NSRegularExpression(pattern: #"\d+:\d{2}"#)
     static let year = try! NSRegularExpression(pattern: #"\d{4}"#)
-    /** A counted quantity ("12.4M plays", "13 songs"), narrow enough to leave "21 Savage" alone. */
     static let tally = try! NSRegularExpression(pattern: #"[\d.,]+\s*[KMB]?\s+(plays|views|likes|songs|tracks|subscribers|hours?|minutes?|seconds?)\b.*"#, options: [.caseInsensitive])
     static let videoWord = try! NSRegularExpression(pattern: #"\bvideos?\b"#, options: [.caseInsensitive])
     static let releaseWords: Set<String> = ["album", "single", "ep"]

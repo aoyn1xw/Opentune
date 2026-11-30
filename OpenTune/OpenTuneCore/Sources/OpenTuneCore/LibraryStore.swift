@@ -1,14 +1,5 @@
 import Foundation
 
-/**
- * Liked songs, playlists, saved albums, downloads, recent searches,
- * listening history, smart playlists, EQ presets, and session state,
- * kept on the phone in one JSON file. Nothing leaves the device.
- */
-/**
- * An artist the user follows, saved from an artist page. Stored apart from
- * `SavedCollection` (albums/playlists) so the two never mix in the UI.
- */
 public struct SavedArtist: Codable, Hashable, Identifiable, Sendable {
     public var id: String { browseId }
     public var browseId: String
@@ -73,7 +64,6 @@ public final class LibraryStore: @unchecked Sendable {
 
         private mutating func migrate(from oldVersion: Int) {
             if oldVersion < 2 {
-                // Backfill songAddedDates from downloads and playlists where available.
                 for d in downloads where songAddedDates[d.song.videoId] == nil {
                     songAddedDates[d.song.videoId] = d.savedAt
                 }
@@ -90,23 +80,34 @@ public final class LibraryStore: @unchecked Sendable {
     private let file: URL
     private let queue = DispatchQueue(label: "opentune.library")
     private var doc: Document
-    /** True when the library file on disk couldn't be decoded at launch. */
+    private var pendingSaveWorkItem: DispatchWorkItem?
+    private var isDirty = false
     public private(set) var libraryLoadFailed = false
-    /** Where the undecodable library file was kept, when it could be preserved. */
     public private(set) var corruptLibraryBackupURL: URL?
 
-    /** How many plays history keeps. */
+    public struct Snapshot: Sendable {
+        public var liked: [Song]
+        public var recent: [Song]
+        public var history: [PlayRecord]
+        public var playlists: [LocalPlaylist]
+        public var saved: [SavedCollection]
+        public var savedArtists: [SavedArtist]
+        public var downloads: [DownloadedSong]
+        public var searches: [String]
+        public var smartPlaylists: [SmartPlaylist]
+        public var folders: [PlaylistFolder]
+        public var equalizerPresets: [EqualizerPreset]
+        public var importedTracks: [Song]
+        public var allLibrarySongs: [Song]
+        public var songAddedDates: [String: Date]
+    }
+
     public static let historyLimit = 500
-    /** How many skips history keeps. */
     public static let skipLimit = 500
-    /** The window, in days, that the listening-frequency rule averages plays over. */
     public static let frequencyWindowDays = 28
-    /** How many recent searches are kept. */
     public static let searchLimit = 20
 
-    /** Where downloaded songs' files are kept. */
     public let downloadsFolder: URL
-    /** The directory the library file and its folders live in. */
     public let directory: URL
 
     public init(directory: URL) {
@@ -119,9 +120,6 @@ public final class LibraryStore: @unchecked Sendable {
             if let data = try? Data(contentsOf: file), let d = try? JSONDecoder().decode(Document.self, from: data) {
                 doc = d
             } else {
-                // The file is there but unreadable: never silently throw the library
-                // away. Keep the bytes aside and start empty, so the next save can't
-                // overwrite every playlist with an empty document.
                 doc = Document()
                 libraryLoadFailed = true
                 corruptLibraryBackupURL = Self.quarantineCorruptFile(at: file, in: directory)
@@ -131,7 +129,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Moves an undecodable library file aside so it survives; nil when even that failed. */
     private static func quarantineCorruptFile(at file: URL, in directory: URL) -> URL? {
         let backup = directory.appendingPathComponent("library.json.corrupt-\(Int(Date().timeIntervalSince1970))")
         if (try? FileManager.default.moveItem(at: file, to: backup)) != nil { return backup }
@@ -141,6 +138,48 @@ public final class LibraryStore: @unchecked Sendable {
             return backup
         } catch {
             return nil
+        }
+    }
+
+    deinit {
+        queue.sync {
+            pendingSaveWorkItem?.cancel()
+            pendingSaveWorkItem = nil
+            if isDirty {
+                _ = saveLocked()
+            }
+        }
+    }
+
+    public func snapshot(recentLimit: Int = 20) -> Snapshot {
+        queue.sync {
+            var seenRecent = Set<String>()
+            let recent = doc.history.map(\.song).filter { seenRecent.insert($0.videoId).inserted }.prefix(recentLimit).map { $0 }
+            return Snapshot(
+                liked: doc.liked,
+                recent: recent,
+                history: doc.history,
+                playlists: doc.playlists,
+                saved: doc.saved,
+                savedArtists: doc.savedArtists,
+                downloads: doc.downloads,
+                searches: doc.searches,
+                smartPlaylists: doc.smartPlaylists,
+                folders: doc.folders,
+                equalizerPresets: EqualizerPreset.builtInPresets + doc.equalizerPresets,
+                importedTracks: doc.importedTracks,
+                allLibrarySongs: collectAllLibrarySongsLocked(),
+                songAddedDates: doc.songAddedDates
+            )
+        }
+    }
+
+    public var historyCount: Int { queue.sync { doc.history.count } }
+
+    public var libraryFingerprint: String {
+        queue.sync {
+            let summary = "\(doc.liked.count)|\(doc.liked.first?.videoId ?? "")|\(doc.playlists.count)|\(doc.playlists.reduce(0) { $0 + $1.songs.count })|\(doc.downloads.count)|\(doc.importedTracks.count)|\(doc.history.first?.song.videoId ?? "")"
+            return CacheStorage.fnv1a(summary)
         }
     }
 
@@ -161,23 +200,31 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync { EqualizerPreset.builtInPresets + doc.equalizerPresets }
     }
 
-    // MARK: Likes & History
-
     public func isLiked(_ videoId: String) -> Bool { queue.sync { doc.liked.contains { $0.videoId == videoId } } }
 
-    /** Likes or unlikes [song]; returns whether it is now liked. */
     @discardableResult
     public func toggleLike(_ song: Song) -> Bool {
         queue.sync {
             if let i = doc.liked.firstIndex(where: { $0.videoId == song.videoId }) {
                 doc.liked.remove(at: i)
-                save()
+                scheduleSaveLocked()
                 return false
             }
             doc.liked.insert(song, at: 0)
             recordAddedIfNeeded(song.videoId)
-            save()
+            scheduleSaveLocked()
             return true
+        }
+    }
+
+    public func unlike(videoIds: Set<String>) {
+        guard !videoIds.isEmpty else { return }
+        queue.sync {
+            let before = doc.liked.count
+            doc.liked.removeAll { videoIds.contains($0.videoId) }
+            if doc.liked.count != before {
+                scheduleSaveLocked()
+            }
         }
     }
 
@@ -188,7 +235,6 @@ public final class LibraryStore: @unchecked Sendable {
         completed: Bool? = nil
     ) {
         queue.sync {
-            // Played again soon after: one listen, moved to the top.
             doc.history.removeAll { $0.song.videoId == song.videoId && date.timeIntervalSince($0.playedAt) < 600 }
             doc.history.insert(
                 PlayRecord(song: song, playedAt: date, durationListenedMs: durationListenedMs, completed: completed),
@@ -196,7 +242,7 @@ public final class LibraryStore: @unchecked Sendable {
             )
             if doc.history.count > Self.historyLimit { doc.history.removeLast(doc.history.count - Self.historyLimit) }
             recordAddedIfNeeded(song.videoId, at: date)
-            save()
+            scheduleSaveLocked()
         }
     }
 
@@ -204,7 +250,7 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync {
             doc.skips.insert(SkipRecord(videoId: song.videoId, skippedAt: date, positionMs: positionMs), at: 0)
             if doc.skips.count > Self.skipLimit { doc.skips.removeLast(doc.skips.count - Self.skipLimit) }
-            save()
+            scheduleSaveLocked()
         }
     }
 
@@ -216,14 +262,12 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync { doc.skips.filter { $0.videoId == videoId }.count }
     }
 
-    /** When each song first entered the library, by video id. */
     public var songAddedDates: [String: Date] { queue.sync { doc.songAddedDates } }
 
     public func dateAdded(for videoId: String) -> Date? {
         queue.sync { doc.songAddedDates[videoId] }
     }
 
-    /** Recent distinct songs, newest first. */
     public func recentSongs(limit: Int = 20) -> [Song] {
         var seen = Set<String>()
         return history.map(\.song).filter { seen.insert($0.videoId).inserted }.prefix(limit).map { $0 }
@@ -236,7 +280,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** All unique songs across liked, playlists, downloads, imported tracks, and history. */
     public func allLibrarySongs() -> [Song] {
         queue.sync { collectAllLibrarySongsLocked() }
     }
@@ -257,9 +300,6 @@ public final class LibraryStore: @unchecked Sendable {
         return result
     }
 
-    // MARK: Playlists & Folders
-
-    /** A new, empty playlist at the top of the list; its id is returned. */
     @discardableResult
     public func createPlaylist(_ name: String, at date: Date = Date()) -> String {
         let id = "pl-" + UUID().uuidString.prefix(8).lowercased()
@@ -286,7 +326,6 @@ public final class LibraryStore: @unchecked Sendable {
         editPlaylist(id) { $0.customArtworkPath = path }
     }
 
-    /** Records which transfer created [id]; crash recovery recognises its own playlist by this. */
     public func setPlaylistTransferID(_ transferID: String?, forPlaylist id: String) {
         editPlaylist(id) { $0.transferID = transferID }
     }
@@ -324,7 +363,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Adds [song] at the end; false when it was already there. */
     @discardableResult
     public func addToPlaylist(_ id: String, _ song: Song) -> Bool {
         queue.sync {
@@ -337,7 +375,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Adds every song in [songs] the playlist doesn't hold yet, with one save; returns how many were added. */
     @discardableResult
     public func addToPlaylist(_ id: String, songs: [Song]) -> Int {
         queue.sync {
@@ -354,7 +391,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Removes every song whose id is in [videoIds] from the playlist, with one save. */
     public func removeFromPlaylist(_ id: String, videoIds: Set<String>) {
         guard !videoIds.isEmpty else { return }
         editPlaylist(id) { $0.songs.removeAll { videoIds.contains($0.videoId) } }
@@ -378,19 +414,13 @@ public final class LibraryStore: @unchecked Sendable {
         editPlaylist(id) { $0.songs.removeAll { $0.videoId == videoId } }
     }
 
-    /** The playlist's songs in a new order, as the list's drag left them. */
     public func reorderPlaylist(_ id: String, _ songs: [Song]) {
         editPlaylist(id) { p in
-            // Only a reorder: nothing added or lost on the way.
             guard Set(songs.map(\.videoId)) == Set(p.songs.map(\.videoId)), songs.count == p.songs.count else { return }
             p.songs = songs
         }
     }
 
-    /**
-     * Replaces a playlist's whole song list with [songs], exactly as given (repeated songs
-     * kept). Used by imports, which add, merge and restore whole lists in one write.
-     */
     public func setPlaylistSongs(_ id: String, _ songs: [Song], at date: Date = Date()) {
         queue.sync {
             guard let i = doc.playlists.firstIndex(where: { $0.id == id }) else { return }
@@ -400,7 +430,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** A new playlist holding exactly [songs] (duplicates kept), written once; its id is returned. */
     @discardableResult
     public func createPlaylist(
         _ name: String, description: String?, songs: [Song], folderId: String?, transferID: String? = nil, at date: Date = Date()
@@ -424,7 +453,6 @@ public final class LibraryStore: @unchecked Sendable {
         return id
     }
 
-    /** Likes or unlikes [song] to match [liked]; returns whether anything changed. */
     @discardableResult
     public func setLiked(_ liked: Bool, song: Song) -> Bool {
         queue.sync {
@@ -480,8 +508,6 @@ public final class LibraryStore: @unchecked Sendable {
             save()
         }
     }
-
-    // MARK: Smart Playlists
 
     @discardableResult
     public func createSmartPlaylist(
@@ -629,7 +655,6 @@ public final class LibraryStore: @unchecked Sendable {
         case .listeningFrequency:
             return matchNumber(playsPerWeek, comparison: rule.comparison, target: Double(rule.value) ?? 0)
         case .recentlyDiscovered:
-            // Never-played songs haven't been discovered yet, so neither comparison matches them.
             guard firstPlayed != nil else { return false }
             return matchDate(firstPlayed, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
         }
@@ -679,11 +704,8 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Saved albums and playlists
-
     public func isSaved(_ browseId: String) -> Bool { queue.sync { doc.saved.contains { $0.browseId == browseId } } }
 
-    /** Saves or forgets [item]; returns whether it is now saved. */
     @discardableResult
     public func toggleSaved(_ item: SavedCollection) -> Bool {
         queue.sync {
@@ -698,11 +720,8 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Saved (followed) artists
-
     public func isSavedArtist(_ browseId: String) -> Bool { queue.sync { doc.savedArtists.contains { $0.browseId == browseId } } }
 
-    /** Follows or unfollows [artist]; returns whether it is now followed. */
     @discardableResult
     public func toggleSavedArtist(_ artist: SavedArtist) -> Bool {
         queue.sync {
@@ -717,22 +736,14 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Downloads & Imported Tracks
-
     public func download(_ videoId: String) -> DownloadedSong? { queue.sync { doc.downloads.first { $0.song.videoId == videoId } } }
 
-    /** The downloaded file for [videoId], when it's there and on disk. */
     public func downloadedFile(_ videoId: String) -> URL? {
         guard let d = download(videoId) else { return nil }
         let url = downloadsFolder.appendingPathComponent(d.fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /**
-     * Records a finished download. Returns false when the library file
-     * couldn't be saved — the audio file is on disk but the record isn't,
-     * so the caller must not report the download as done.
-     */
     @discardableResult
     public func addDownload(_ d: DownloadedSong) -> Bool {
         queue.sync {
@@ -743,7 +754,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Forgets the download and deletes its file. */
     public func removeDownload(_ videoId: String) {
         queue.sync {
             for d in doc.downloads where d.song.videoId == videoId {
@@ -751,6 +761,20 @@ public final class LibraryStore: @unchecked Sendable {
             }
             doc.downloads.removeAll { $0.song.videoId == videoId }
             save()
+        }
+    }
+
+    public func removeDownloads(videoIds: Set<String>) {
+        guard !videoIds.isEmpty else { return }
+        queue.sync {
+            for d in doc.downloads where videoIds.contains(d.song.videoId) {
+                try? FileManager.default.removeItem(at: downloadsFolder.appendingPathComponent(d.fileName))
+            }
+            let before = doc.downloads.count
+            doc.downloads.removeAll { videoIds.contains($0.song.videoId) }
+            if doc.downloads.count != before {
+                save()
+            }
         }
     }
 
@@ -763,18 +787,11 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /**
-     * Replaces an imported track's metadata (title, artist, album, artwork, genre, year)
-     * and every copy of it kept in liked songs, playlists, history and the saved session,
-     * so the edit shows up everywhere. The file and the track's id never change.
-     * Returns false when [song] isn't an imported track.
-     */
     @discardableResult
     public func updateImportedTrack(_ song: Song) -> Bool {
         queue.sync {
             guard let i = doc.importedTracks.firstIndex(where: { $0.videoId == song.videoId }) else { return false }
             var updated = song
-            // The audio file is owned by the import; an edit can't point it elsewhere.
             updated.localFileName = doc.importedTracks[i].localFileName
             doc.importedTracks[i] = updated
             for j in doc.liked.indices where doc.liked[j].videoId == song.videoId {
@@ -799,7 +816,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** Groups of different library entries that are the same recording (same normalized title and artist). */
     public func duplicateSongGroups() -> [[Song]] {
         LibraryDuplicates.groups(in: allLibrarySongs())
     }
@@ -810,8 +826,6 @@ public final class LibraryStore: @unchecked Sendable {
             save()
         }
     }
-
-    // MARK: Equalizer Presets
 
     public func saveEqualizerPreset(_ preset: EqualizerPreset) {
         guard !preset.isBuiltIn else { return }
@@ -845,18 +859,20 @@ public final class LibraryStore: @unchecked Sendable {
         return preset
     }
 
-    // MARK: Playback Session & Lyric Offsets
-
-    /**
-     * Stores the playback session. Asynchronous on the store's serial queue: the player
-     * calls this from the main thread on every track change, and encoding the whole
-     * library there stalled scrolling. Reads and writes that follow still see it —
-     * they queue behind this block.
-     */
     public func saveSession(_ state: PlaybackSessionState) {
         queue.async { [self] in
             doc.playbackSession = state
-            save()
+            scheduleSaveLocked()
+        }
+    }
+
+    public func flushSync() {
+        queue.sync {
+            pendingSaveWorkItem?.cancel()
+            pendingSaveWorkItem = nil
+            if isDirty {
+                _ = saveLocked()
+            }
         }
     }
 
@@ -885,8 +901,6 @@ public final class LibraryStore: @unchecked Sendable {
             save()
         }
     }
-
-    // MARK: Backup & Storage Cleanup
 
     public func exportBackup() -> Data {
         queue.sync {
@@ -927,19 +941,25 @@ public final class LibraryStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func cleanupOrphanedDownloads() -> Int {
+    public func cleanupOrphanedDownloads(preservingFileNames: Set<String> = []) -> Int {
         queue.sync {
             var removedCount = 0
-            let validFileNames = Set(doc.downloads.map(\.fileName))
+            let validFileNames = Set(doc.downloads.map(\.fileName)).union(preservingFileNames)
 
             if let files = try? FileManager.default.contentsOfDirectory(
                 at: downloadsFolder,
                 includingPropertiesForKeys: nil,
                 options: .skipsHiddenFiles
             ) {
-                for url in files where !validFileNames.contains(url.lastPathComponent) {
-                    if (try? FileManager.default.removeItem(at: url)) != nil {
-                        removedCount += 1
+                for url in files {
+                    let name = url.lastPathComponent
+                    if url.pathExtension == "part" {
+                        continue
+                    }
+                    if !validFileNames.contains(name) {
+                        if (try? FileManager.default.removeItem(at: url)) != nil {
+                            removedCount += 1
+                        }
                     }
                 }
             }
@@ -957,9 +977,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Recent searches
-
-    /** Keeps [query] at the top of recent searches, once. */
     public func recordSearch(_ query: String) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
@@ -967,21 +984,21 @@ public final class LibraryStore: @unchecked Sendable {
             doc.searches.removeAll { $0.caseInsensitiveCompare(q) == .orderedSame }
             doc.searches.insert(q, at: 0)
             if doc.searches.count > Self.searchLimit { doc.searches.removeLast(doc.searches.count - Self.searchLimit) }
-            save()
+            scheduleSaveLocked()
         }
     }
 
     public func removeSearch(_ query: String) {
         queue.sync {
             doc.searches.removeAll { $0 == query }
-            save()
+            scheduleSaveLocked()
         }
     }
 
     public func clearSearches() {
         queue.sync {
             doc.searches = []
-            save()
+            scheduleSaveLocked()
         }
     }
 
@@ -991,49 +1008,60 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    /** The error from the last save that failed, if any; nil after a successful save. */
     public var lastSaveError: (any Error)? { queue.sync { _lastSaveError } }
     private var _lastSaveError: (any Error)?
 
-    /**
-     * Persists the library now, throwing when it can't be written. Mutations save
-     * themselves; use this when the caller must know the write landed.
-     */
     public func saveNow() throws {
-        let saved = queue.sync { save() }
+        let saved = queue.sync {
+            pendingSaveWorkItem?.cancel()
+            pendingSaveWorkItem = nil
+            return saveLocked()
+        }
         guard saved else {
             let error = queue.sync { _lastSaveError }
             throw error ?? NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library couldn't be saved."])
         }
     }
 
-    /**
-     * The song ids a playlist holds in the file on disk, read fresh; nil when the file
-     * can't be read or the playlist isn't in it. A caller that must know a write really
-     * landed checks this instead of trusting the in-memory library.
-     */
     public func persistedSongIDs(forPlaylist id: String) -> [String]? {
-        Self.persistedSongIDs(forPlaylist: id, in: file.deletingLastPathComponent())
+        flushSync()
+        return Self.persistedSongIDs(forPlaylist: id, in: file.deletingLastPathComponent())
     }
 
-    /** As `persistedSongIDs(forPlaylist:)`, for a library kept in [directory]. */
     public static func persistedSongIDs(forPlaylist id: String, in directory: URL) -> [String]? {
         let file = directory.appendingPathComponent("library.json")
         guard let data = try? Data(contentsOf: file), let doc = try? JSONDecoder().decode(Document.self, from: data) else { return nil }
         return doc.playlists.first { $0.id == id }?.songs.map(\.videoId)
     }
 
+    private func scheduleSaveLocked() {
+        isDirty = true
+        pendingSaveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.isDirty else { return }
+            _ = self.saveLocked()
+        }
+        pendingSaveWorkItem = item
+        queue.asyncAfter(deadline: .now() + .milliseconds(80), execute: item)
+    }
+
     @discardableResult
     private func save() -> Bool {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        return saveLocked()
+    }
+
+    @discardableResult
+    private func saveLocked() -> Bool {
         if libraryLoadFailed, corruptLibraryBackupURL == nil {
-            // The undecodable file is still at library.json and nothing preserved it:
-            // don't let a save destroy it.
             _lastSaveError = NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library file couldn't be read, and its backup couldn't be written, so nothing was saved."])
             return false
         }
         do {
             let data = try JSONEncoder().encode(doc)
             try data.write(to: file, options: .atomic)
+            isDirty = false
             _lastSaveError = nil
             return true
         } catch {

@@ -2,19 +2,10 @@
 import OpenShareCore
 import SwiftUI
 
-/**
- * The last screen of the official transfer flow: what really happened. The outcome, the counts,
- * the songs that were added and the songs that weren't, each computed from the transfer's final
- * persisted result.
- *
- * Internal to the SDK: applications present `OpenShareTransferView`, which shows this screen.
- */
 struct OSTransferFinishedView: View {
     @ObservedObject var coordinator: OSTransferCoordinator
     let result: OpenShareTransferResult
-    /** Dismisses the whole OpenShare interface. */
     let onDone: () -> Void
-    /** Dismisses the interface, then asks the application to show the playlist. */
     let onOpenPlaylist: (String) -> Void
 
     @State private var reviewing: OpenShareFailedTrack?
@@ -22,11 +13,9 @@ struct OSTransferFinishedView: View {
     @State private var showsExporter = false
     @State private var exportError: String?
     @State private var showsAllTransferred = false
-    /** Failed tracks whose verification details are expanded. */
     @State private var expandedFailedIDs: Set<String> = []
     @State private var expandedTransferredIDs: Set<String> = []
 
-    /** Rows shown before "Show All" on long playlists. */
     private static let collapsedTransferredCount = 25
 
     var body: some View {
@@ -81,8 +70,6 @@ struct OSTransferFinishedView: View {
         case failed
     }
 
-    // MARK: Header
-
     private var header: some View {
         VStack(spacing: OSMetrics.spacingM) {
             OSArtworkView(
@@ -117,7 +104,6 @@ struct OSTransferFinishedView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /** One sentence that says exactly what happened; success is only claimed when a playlist with songs exists. */
     private var outcomeDescription: String {
         let destination = coordinator.destinationName
         let added = result.transferredTracks.count
@@ -138,9 +124,6 @@ struct OSTransferFinishedView: View {
         }
     }
 
-    // MARK: Summary
-
-    /** The counts as plain text, not a dashboard of stat cards: the outcome sentence above already says what happened. */
     private var summary: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             OSSectionHeader(title: "Transfer Summary")
@@ -179,8 +162,6 @@ struct OSTransferFinishedView: View {
         return formatter.string(from: max(0, seconds.rounded())) ?? "\(Int(seconds)) s"
     }
 
-    // MARK: Actions
-
     private var canRetry: Bool {
         !result.failedTracks.isEmpty || result.skippedTrackCount > 0 || (result.outcome == .failed && result.totalTracks == 0)
     }
@@ -190,7 +171,6 @@ struct OSTransferFinishedView: View {
         return result.failedTracks.filter { !$0.candidates.isEmpty }.count
     }
 
-    /** Only the actions that apply to this result are shown: Open Playlist and Retry/Review as buttons; export and the report live in a menu. */
     private func actions(_ proxy: ScrollViewProxy) -> some View {
         VStack(spacing: OSMetrics.spacingM) {
             if let playlistID = result.destinationPlaylistID, coordinator.configuration.onOpenPlaylist != nil {
@@ -222,8 +202,6 @@ struct OSTransferFinishedView: View {
             if coordinator.canExportDocument || coordinator.configuration.capabilities.contains(.transferReport) {
                 Menu {
                     if coordinator.canExportDocument {
-                        // Flat, not nested: the formats sit directly in the More menu under a
-                        // section header, so exporting is one tap instead of two.
                         Section("Export Open Share File") {
                             ForEach(OSExportFormat.allCases) { format in
                                 Button(format.title) { export(format) }
@@ -262,8 +240,6 @@ struct OSTransferFinishedView: View {
             }
         }
     }
-
-    // MARK: Failed
 
     private var failedSection: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
@@ -369,7 +345,6 @@ struct OSTransferFinishedView: View {
         failed.classification == .rejected
     }
 
-    /** The per-candidate verification evidence behind each failed track, plus its Rejected badge when it was rejected. */
     private func expandedFailedDetails(_ failed: OpenShareFailedTrack) -> some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             if Self.isRejected(failed) {
@@ -400,8 +375,6 @@ struct OSTransferFinishedView: View {
         if Self.isRejected(failed) { parts.append("Rejected") }
         return parts.joined(separator: ", ")
     }
-
-    // MARK: Transferred
 
     private var transferredSection: some View {
         let tracks = result.transferredTracks
@@ -484,7 +457,6 @@ struct OSTransferFinishedView: View {
         }
     }
 
-    /** VoiceOver reads the same "Added as:" destination title sighted users see. */
     private func transferredAccessibilityLabel(_ transferred: OpenShareTransferredTrack) -> String {
         var parts = ["Done", transferred.source.title]
         if !transferred.source.artistText.isEmpty { parts.append(transferred.source.artistText) }
@@ -495,12 +467,9 @@ struct OSTransferFinishedView: View {
         return parts.joined(separator: ", ")
     }
 
-    /** Whether the destination track's name differs enough from the source's to be worth showing. */
     private static func differs(_ transferred: OpenShareTransferredTrack) -> Bool {
         transferred.source.title.compare(transferred.destination.title, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame
     }
-
-    // MARK: Done
 
     private var doneBar: some View {
         Button(action: onDone) {
@@ -519,7 +488,6 @@ struct OSTransferFinishedView: View {
     }
 }
 
-/** Lets the user pick one of the catalog tracks the matcher found for a song it didn't accept automatically. */
 struct OSMatchReviewSheet: View {
     let failed: OpenShareFailedTrack
     let destinationName: String

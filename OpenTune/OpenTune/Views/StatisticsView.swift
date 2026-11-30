@@ -2,7 +2,6 @@ import Charts
 import OpenTuneCore
 import SwiftUI
 
-/** Displays genuine listening analytics computed by `AnalyticsEngine`. */
 struct StatisticsView: View {
     @EnvironmentObject private var library: Library
     @State private var activityPeriod: ActivityPeriod = .daily
@@ -50,8 +49,6 @@ struct StatisticsView: View {
         .navigationTitle("Listening Statistics")
         .navigationBarTitleDisplayMode(.inline)
     }
-
-    // MARK: - Overview Grid
 
     private var summaryGrid: some View {
         LazyVGrid(
@@ -101,8 +98,6 @@ struct StatisticsView: View {
         .padding(AppSpacing.md)
         .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
     }
-
-    // MARK: - Streaks & Rates
 
     private var streaksAndRatesCard: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
@@ -159,8 +154,6 @@ struct StatisticsView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Activity Chart
-
     private var activeBuckets: [TimeBucketStats] {
         switch activityPeriod {
         case .daily: return stats.dailyBuckets
@@ -171,8 +164,6 @@ struct StatisticsView: View {
 
     private var activityChartSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            // The title sits above the picker: side by side with a fixed
-            // 210pt picker the row overflows at 320pt.
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 SectionTitle(title: "Listening Activity")
                 Picker("Period", selection: $activityPeriod) {
@@ -215,8 +206,6 @@ struct StatisticsView: View {
         }
     }
 
-    // MARK: - Top Items
-
     private var activeTopItems: [RankedItem] {
         switch topCategory {
         case .tracks: return stats.topTracks
@@ -227,7 +216,6 @@ struct StatisticsView: View {
 
     private var topItemsSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            // Same as the activity picker above: stacked, no fixed width.
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 SectionTitle(title: "Most Played")
                 Picker("Category", selection: $topCategory) {
@@ -280,8 +268,6 @@ struct StatisticsView: View {
         }
     }
 
-    // MARK: - Milestones
-
     private var milestonesSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
             SectionTitle(title: "Milestones")
@@ -318,14 +304,12 @@ struct StatisticsView: View {
         }
     }
 
-    // MARK: - Formatting Helpers
-
     private func shortLabel(for bucket: TimeBucketStats) -> String {
         switch activityPeriod {
         case .daily:
-            return String(bucket.label.suffix(5)) // MM-dd
+            return String(bucket.label.suffix(5))
         case .weekly:
-            return String(bucket.label.suffix(3)) // Www
+            return String(bucket.label.suffix(3))
         case .monthly:
             return bucket.label
         }

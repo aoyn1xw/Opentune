@@ -1,15 +1,12 @@
 import Foundation
 
-/** Text clean-up shared by the built-in providers. Nothing here invents content. */
 enum OpenShareProviderText {
-    /** Trims and collapses whitespace; nil when nothing is left. */
     static func clean(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let collapsed = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         return collapsed.isEmpty ? nil : collapsed
     }
 
-    /** "us-rc1-76-07839" → "USRC17607839"; nil unless it is 12 alphanumerics in ISRC shape. */
     static func normalizedISRC(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let cleaned = Array(raw.uppercased().unicodeScalars.filter { OpenShareLinkSyntax.isASCIILetter($0) || OpenShareLinkSyntax.isASCIIDigit($0) })
@@ -18,11 +15,6 @@ enum OpenShareProviderText {
         return String(String.UnicodeScalarView(cleaned))
     }
 
-    /**
-     * Plain text from a description that can contain HTML tags (`<a href=…>`) and entities
-     * (`&amp;`, `&#x27;`). Tags are removed first, then entities decoded, so encoded markup
-     * stays literal text.
-     */
     static func cleanHTML(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         var stripped = ""
@@ -31,7 +23,6 @@ enum OpenShareProviderText {
         var i = 0
         while i < chars.count {
             let ch = chars[i]
-            // A tag starts with "<" followed by a letter, "/" or "!"; a lone "<" is text.
             if ch == "<", i + 1 < chars.count, chars[i + 1].isLetter || chars[i + 1] == "/" || chars[i + 1] == "!",
                let close = chars[(i + 1)...].firstIndex(of: ">") {
                 stripped.append(" ")

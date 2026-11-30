@@ -2,12 +2,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/**
- * "Transfer to OpenTune" in the system Share Sheet. It accepts one playlist
- * link, a block of text, or a playlist file, and hands it to the app through
- * the shared App Group. Extensions can't launch their app, so it asks the
- * user to open OpenTune, which picks the item up when it becomes active.
- */
 final class ShareViewController: UIViewController {
     private let model = ShareModel()
 
@@ -43,7 +37,6 @@ final class ShareModel: ObservableObject {
     @Published var state: State = .working
     var finish: () -> Void = {}
 
-    /** Largest shared file accepted; matches the app's archive limit. */
     private static let maxFileBytes: Int64 = 512 * 1024 * 1024
 
     func receive(_ providers: [NSItemProvider]) async {
@@ -76,7 +69,6 @@ final class ShareModel: ObservableObject {
 
     private func loadURL(_ provider: NSItemProvider, type: UTType) async throws -> URL {
         if type == .fileURL {
-            // Copy while the provider's temporary file still exists.
             return try await withCheckedThrowingContinuation { continuation in
                 _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.data.identifier) { url, error in
                     guard let url else { return continuation.resume(throwing: error ?? ShareError.unsupported) }
@@ -122,7 +114,6 @@ enum ShareError: Error {
     }
 }
 
-/** The App Group folder the app reads when it becomes active (see PendingTransferPickup: the app opens shared items with OpenShare). */
 enum PendingTransferInbox {
     static let appGroupID = "group.com.opentune.ios"
 
@@ -145,7 +136,6 @@ enum PendingTransferInbox {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         guard size <= maxBytes else { throw ShareError.tooLarge }
         let id = UUID().uuidString
-        // Only the last path component is kept, so a crafted name can't escape the folder.
         let safeName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
         let stored = "\(id)-\(safeName)"
         try FileManager.default.copyItem(at: url, to: try directory().appendingPathComponent(stored))

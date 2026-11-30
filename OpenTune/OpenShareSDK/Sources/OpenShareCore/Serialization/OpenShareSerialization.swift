@@ -1,23 +1,14 @@
 import Foundation
 
-/**
- * A codec that can say what it would leave out for a document without encoding it.
- * `OpenShareSerialization.lossReport(for:format:)` uses it for conversion previews; codecs
- * that don't adopt it are previewed by encoding.
- */
 package protocol OpenShareLossPreviewingCodec: OpenShareFormatCodec {
-    /** Tracks the format can't hold at all, and plain-language notes about partial loss. */
     func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String])
 }
 
 package extension OpenShareFileFormat {
-    /** Spotify's "Download your data" account export (`Playlist1.json`, `YourLibrary.json`). Read-only. */
     static let spotifyExport = OpenShareFileFormat(rawValue: "spotifyexport")
 }
 
-/** Routes to codecs, detects formats, reports loss. Thread-safe. */
 package enum OpenShareSerialization {
-    /** The codecs that ship with the SDK, in detection tie-break order. */
     package static let builtInCodecs: [any OpenShareFormatCodec] = [
         OpenShareJSONDocumentCodec(),
         OpenShareStandardJSONCodec(),
@@ -60,7 +51,6 @@ package enum OpenShareSerialization {
 
     private static let registry = Registry()
 
-    /** Built-in codecs + registered custom ones (custom registrations with the same format replace built-ins). */
     package static var codecs: [any OpenShareFormatCodec] {
         let custom = registry.snapshot()
         guard !custom.isEmpty else { return builtInCodecs }
@@ -75,33 +65,21 @@ package enum OpenShareSerialization {
         return out
     }
 
-    /** Adds a codec, replacing any codec (built-in or custom) for the same format. */
     package static func register(_ codec: any OpenShareFormatCodec) {
         registry.register(codec)
     }
 
-    /** Removes a custom codec; a built-in codec for the format becomes active again. */
     package static func unregister(_ format: OpenShareFileFormat) {
         registry.remove(format)
     }
 
-    /** The codec handling [format], if any. */
     package static func codec(for format: OpenShareFileFormat) -> (any OpenShareFormatCodec)? {
         codecs.first { $0.format == format }
     }
 
-    /** Formats that can be written. */
     package static var encodableFormats: [OpenShareFileFormat] { codecs.filter(\.canEncode).map(\.format) }
-    /** Formats that can be read. */
     package static var decodableFormats: [OpenShareFileFormat] { codecs.filter(\.canDecode).map(\.format) }
 
-    /**
-     * Extension first (when unambiguous and content agrees), then content scoring. nil when nothing recognises it.
-     *
-     * Every decodable codec scores the content and the file name; an extension that only one format
-     * uses wins unless the content carries another format's signature (an OpenShare document saved as
-     * `.json`, an Apple Music library saved as `.xml`, …).
-     */
     package static func detectFormat(data: Data, filename: String?) -> OpenShareFileFormat? {
         guard !data.isEmpty else { return nil }
         let ext = OpenShareCodecSupport.fileExtension(filename)
@@ -121,7 +99,6 @@ package enum OpenShareSerialization {
         return best?.format
     }
 
-    /** The first format registered for a file extension ("m3u8", ".csv", "JSON"); nil when none uses it. */
     package static func format(forFileExtension ext: String) -> OpenShareFileFormat? {
         var normalized = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while normalized.hasPrefix(".") { normalized.removeFirst() }
@@ -129,16 +106,6 @@ package enum OpenShareSerialization {
         return codecs.first { $0.fileExtensions.contains(normalized) }?.format
     }
 
-    /**
-     * Decodes; format nil => detect. Enforces `OpenShareLimits` (maxFileBytes, maxTracksPerPlaylist, maxPlaylistsPerFile).
-     * Throws `OpenShareError` (.unsupportedFormat / .malformedFile / .fileTooLarge / .validationFailed).
-     * Nothing a file refers to (URLs, paths) is ever opened.
-     *
-     * Decode is validated, not trusted: nesting depth is checked before parsing, and every decoded
-     * document is run through `OpenShareDocumentValidator` (structure, URLs, credentials — including
-     * credential-looking values in free-text fields). Only `.openshare` documents carry an integrity
-     * digest, and that stays opt-in through `options.requiresValidIntegrity`.
-     */
     package static func decode(
         _ data: Data, filename: String? = nil, format: OpenShareFileFormat? = nil, options: OpenShareDecodingOptions = .default
     ) throws -> OpenShareDecodedFile {
@@ -183,12 +150,6 @@ package enum OpenShareSerialization {
         return decoded
     }
 
-    /**
-     * Refuses input nested deeper than `OpenShareLimits.maxNestingDepth` before any parser sees it:
-     * deeply nested JSON or XML can exhaust the stack in a recursive decoder. JSON is scanned
-     * string-aware; XML is scanned tag-aware (comments, CDATA and processing instructions don't
-     * nest). Binary property lists are not text-scanned — their depth is bounded by the file-size cap.
-     */
     static func validateNestingDepth(_ data: Data) throws {
         var index = data.startIndex
         while index < data.endIndex, data[index] == 0x20 || data[index] == 0x09 || data[index] == 0x0A || data[index] == 0x0D {
@@ -234,7 +195,6 @@ package enum OpenShareSerialization {
         var index = data.startIndex
         while index < data.endIndex {
             guard data[index] == 0x3C else { index = data.index(after: index); continue }
-            // Find the end of this tag, honouring quotes (attribute values may contain ">").
             var cursor = data.index(after: index)
             var quote: UInt8?
             var tagEnd = data.endIndex
@@ -254,12 +214,11 @@ package enum OpenShareSerialization {
             let afterOpen = data.index(after: index)
             guard afterOpen < data.endIndex else { break }
             switch data[afterOpen] {
-            case 0x2F: // </close>
+            case 0x2F:
                 depth = max(0, depth - 1)
-            case 0x21, 0x3F: // <! …> (comment, CDATA, doctype) or <? …> (processing instruction): no nesting
+            case 0x21, 0x3F:
                 break
             default:
-                // <open> nests; <open/> doesn't.
                 if data[data.index(before: tagEnd)] != 0x2F {
                     depth += 1
                     if depth > OpenShareLimits.maxNestingDepth {
@@ -271,7 +230,6 @@ package enum OpenShareSerialization {
         }
     }
 
-    /** Encodes one document. Throws `.unsupportedFormat` for unknown or read-only formats and `.validationFailed` when the document holds credentials. */
     package static func encode(
         _ document: OpenShareDocument, format: OpenShareFileFormat, options: OpenShareEncodingOptions = .default
     ) throws -> OpenShareEncodedFile {
@@ -303,7 +261,6 @@ package enum OpenShareSerialization {
         )
     }
 
-    /** What [format] would drop for this specific document, without encoding (conversion preview). */
     package static func lossReport(for document: OpenShareDocument, format: OpenShareFileFormat) -> OpenShareMetadataLossReport {
         guard let codec = codec(for: format), codec.canEncode else {
             return OpenShareMetadataLossReport(
@@ -316,14 +273,12 @@ package enum OpenShareSerialization {
             let preview = previewing.lossPreview(for: document)
             return OpenShareMetadataLossReport(format: format, lostFields: lost, omittedTrackCount: preview.omittedTrackCount, notes: preview.notes)
         }
-        // A custom codec without a preview: encoding is the only way to know.
         if let encoded = try? codec.encode(document, options: .default) {
             return OpenShareMetadataLossReport(format: format, lostFields: lost, omittedTrackCount: encoded.omittedTrackCount, notes: encoded.notes)
         }
         return OpenShareMetadataLossReport(format: format, lostFields: lost)
     }
 
-    /** The fields a document actually carries a value for. A format loses a field only if the document uses it. */
     package static func fieldsUsed(by document: OpenShareDocument) -> Set<OpenShareField> {
         var used = Set<OpenShareField>()
         let playlist = document.playlist
@@ -360,16 +315,11 @@ package enum OpenShareSerialization {
         return used.union(trackFields)
     }
 
-    /**
-     * A file name safe on every platform: no path separators, control chars, leading dots, reserved names;
-     * length-capped; falls back to "Playlist". Includes the format's extension.
-     */
     package static func safeFilename(for title: String, format: OpenShareFileFormat) -> String {
         let ext = codec(for: format)?.fileExtensions.first ?? format.rawValue
         return safeFilename(stem: title, fileExtension: ext)
     }
 
-    /** The file name fallback when a title has no usable characters. */
     static let fallbackFileStem = "Playlist"
 
     static func safeFilename(stem: String, fileExtension: String) -> String {
@@ -380,7 +330,6 @@ package enum OpenShareSerialization {
         return ext.isEmpty ? cleanStem : "\(cleanStem).\(ext)"
     }
 
-    /** Sanitizes a whole file name ("My: List.csv" → "My List.csv"), keeping a plain extension when it has one. */
     static func sanitizedFilename(_ name: String, defaultExtension: String) -> String {
         let ns = name as NSString
         let ext = ns.pathExtension
@@ -410,9 +359,7 @@ package enum OpenShareSerialization {
             switch u.value {
             case 0x00...0x1F, 0x7F...0x9F: replacement = " "
             case 0x2F, 0x5C, 0x3A, 0x2A, 0x3F, 0x22, 0x3C, 0x3E, 0x7C: replacement = " "
-            // Separators that look like "/" or ":" in file browsers, and line/paragraph separators.
             case 0x2044, 0x2215, 0x29F8, 0xFF0F, 0xFF3C, 0xFF1A, 0x2028, 0x2029: replacement = " "
-            // Bidirectional overrides / isolates, BOM and non-characters: invisible, and usable to disguise an extension.
             case 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0xFEFF, 0xFFFE, 0xFFFF: replacement = nil
             default: break
             }
@@ -426,11 +373,9 @@ package enum OpenShareSerialization {
             }
         }
         var stem = String(scalars)
-        // No hidden files, no "..", no names a shell would read as an option.
         while let first = stem.first, first == "." || first == " " || first == "-" || first == "~" { stem.removeFirst() }
         while let last = stem.last, last == "." || last == " " { stem.removeLast() }
 
-        // Cap by characters and by UTF-8 bytes (most file systems allow 255 bytes per name).
         if stem.count > 100 { stem = String(stem.prefix(100)) }
         while stem.utf8.count > 180 { stem.removeLast() }
         while let last = stem.last, last == "." || last == " " { stem.removeLast() }

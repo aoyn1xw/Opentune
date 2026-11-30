@@ -1,12 +1,6 @@
 import Foundation
 
-/**
- * The native `.openshare` document: UTF-8 JSON of `OpenShareDocument` with sorted keys and ISO-8601
- * dates. Lossless. Reading goes through `OpenShareDocumentMigrator`, so older schema versions load
- * and newer ones are read best-effort.
- */
 package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .openShare }
@@ -52,7 +46,6 @@ package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPr
         (0, [])
     }
 
-    /** `"format": "OpenShare"` near the start of a JSON text. */
     static func declaresOpenShareFormat(_ sample: String) -> Bool {
         guard let key = sample.range(of: "\"format\"") else { return false }
         let rest = sample[key.upperBound...].drop { $0.isWhitespace }
@@ -61,9 +54,7 @@ package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPr
     }
 }
 
-/** Steps shared by the codecs that store a whole `OpenShareDocument` (`.openshare`, property lists). */
 enum OpenShareNativeDocument {
-    /** Before writing: no credentials, positions in order, a fresh integrity digest when asked for. */
     static func prepare(_ document: OpenShareDocument, includesIntegrity: Bool) throws -> OpenShareDocument {
         let credentials = OpenShareDocumentValidator.credentialIssues(in: document)
         if !credentials.isEmpty {
@@ -76,10 +67,6 @@ enum OpenShareNativeDocument {
         return prepared
     }
 
-    /**
-     * After reading: checks the integrity digest (a warning, or an error when required), puts positions
-     * in order and validates. Validation errors throw `OpenShareError.validationFailed`.
-     */
     static func finish(_ document: OpenShareDocument, options: OpenShareDecodingOptions) throws -> (document: OpenShareDocument, warnings: [String]) {
         var document = document
         var warnings: [String] = []

@@ -1,7 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/** Settings › About. */
 struct AboutSettingsView: View {
     var body: some View {
         Form {

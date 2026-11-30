@@ -1,34 +1,71 @@
 import Foundation
 
-/**
- * Text normalization for matching: folds titles and artist names from different
- * services into comparable forms, and reads the recording-version tags ("Live",
- * "Remix", "Remastered 2011"…) and featured artists out of titles. Public because
- * destination adapters and tests find the helpers useful. Pure functions; safe to
- * call from any thread.
- */
+final class OpenShareMemoCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let generationLimit: Int
+    private var current: [Key: Value]
+    private var previous: [Key: Value] = [:]
+
+    init(capacity: Int) {
+        let half = max(16, capacity / 2)
+        self.generationLimit = half
+        self.current = Dictionary(minimumCapacity: half)
+    }
+
+    func value(for key: Key) -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = current[key] { return hit }
+        guard let hit = previous[key] else { return nil }
+        if current.count >= generationLimit {
+            previous = current
+            current = Dictionary(minimumCapacity: generationLimit)
+        }
+        current[key] = hit
+        return hit
+    }
+
+    func insert(_ value: Value, for key: Key) {
+        lock.lock()
+        defer { lock.unlock() }
+        if current.count >= generationLimit {
+            previous = current
+            current = Dictionary(minimumCapacity: generationLimit)
+        }
+        current[key] = value
+    }
+}
+
 public enum OpenShareTrackNormalizer {
+    private static let normalizeCache = OpenShareMemoCache<String, String>(capacity: 4_096)
+    private static let parseTitleCache = OpenShareMemoCache<String, ParsedTitle>(capacity: 2_048)
+    private static let splitArtistsCache = OpenShareMemoCache<String, [String]>(capacity: 2_048)
+    private static let singleArtistKeyCache = OpenShareMemoCache<String, Set<String>>(capacity: 2_048)
+    private static let artistKeySetCache = OpenShareMemoCache<[String], Set<String>>(capacity: 1_024)
 
-    // MARK: - Public helpers
+    private static let inlineFeaturedRegex = try! NSRegularExpression(
+        pattern: #"\s(feat\.?|ft\.?|featuring)\s+"#, options: [.caseInsensitive]
+    )
+    private static let leadingFeaturedRegex = try! NSRegularExpression(
+        pattern: #"^\s*(feat\.?|ft\.?|featuring|with)\s+"#, options: [.caseInsensitive]
+    )
+    private static let separatorRegexes: [NSRegularExpression] = [
+        #"\s+(feat\.?|ft\.?|featuring|with|vs\.?)\s+"#,
+        #"\s+(feat\.|ft\.)"#,
+        #"\s*[,;&\u00D7\uFF0C\u3001]\s*"#,
+        #"\s+/\s+"#,
+        #"\s+(x|and)\s+"#,
+    ].map { try! NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+    private static let artistTrimCharacters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "()[]"))
 
-    /**
-     * The comparable "core" of [title]: folded (case, diacritics, punctuation) with featured
-     * artists, recording-version tags and upload noise such as "(Official Video)" removed.
-     * Unknown parentheticals stay: "(Taylor's Version)" names a different recording.
-     */
     package static func normalizedTitle(_ title: String) -> String {
         parseTitle(title).core
     }
 
-    /** A comparable form of an artist name: case, diacritics and punctuation folded ("Beyoncé" → "beyonce"). */
     package static func normalizedArtist(_ name: String) -> String {
         normalize(name)
     }
 
-    /**
-     * The recording-version flags named in [title] ("(Live)", " - Remastered 2011", "Kygo Remix"…),
-     * plus `.explicit` / `.clean` when [isExplicit] says so.
-     */
     public static func version(of title: String, isExplicit: Bool? = nil) -> OpenShareRecordingVersion {
         var version = parseTitle(title).version
         if isExplicit == true { version.insert(.explicit) }
@@ -36,12 +73,10 @@ public enum OpenShareTrackNormalizer {
         return version
     }
 
-    /** Artists a title credits as featured: "(feat. X)", "[ft. X & Y]", "featuring X", "(with X)". */
     package static func featuredArtists(in title: String) -> [String] {
         parseTitle(title).featured
     }
 
-    /** An ISRC as 12 uppercase alphanumerics (hyphens and spaces dropped), or nil when it isn't one. */
     public static func normalizedISRC(_ isrc: String?) -> String? {
         guard let isrc else { return nil }
         var out = ""
@@ -57,18 +92,9 @@ public enum OpenShareTrackNormalizer {
         return out.count == 12 ? out : nil
     }
 
-    // MARK: - Strings
-
-    /**
-     * A comparable form of [text]: compatibility-decomposed (full-width → ASCII),
-     * diacritics stripped ("é" → "e"), case-folded, curly quotes / dashes unified,
-     * "&" and a free-standing "+" read as "and", apostrophes and periods dropped
-     * ("Don't" → "dont", "R.E.M." → "rem"), "$" and "!" inside words read as
-     * letters ("Ke$ha" → "kesha", "P!nk" → "pink"), any other punctuation turned
-     * into a space, and whitespace collapsed. Only accents are stripped: marks that
-     * spell a different word (kana voicing marks, Indic and Thai vowel signs) stay.
-     */
     static func normalize(_ text: String) -> String {
+        let cacheable = text.utf8.count <= 512
+        if cacheable, let cached = normalizeCache.value(for: text) { return cached }
         var folded = String.UnicodeScalarView()
         for scalar in text.decomposedStringWithCompatibilityMapping.unicodeScalars {
             if isStrippedMark(scalar) { continue }
@@ -86,7 +112,6 @@ public enum OpenShareTrackNormalizer {
                 folded.append(scalar)
             }
         }
-        // Recompose what is left (Hangul syllables, voiced kana) so graphemes stay whole.
         let lowered = Array(String(folded).precomposedStringWithCanonicalMapping.lowercased())
 
         var out = ""
@@ -112,10 +137,11 @@ public enum OpenShareTrackNormalizer {
                 out.append(" ")
             }
         }
-        return collapseWhitespace(out)
+        let result = collapseWhitespace(out)
+        if cacheable { normalizeCache.insert(result, for: text) }
+        return result
     }
 
-    /** Title parse result, with the cleaned title in its original casing for building search queries. */
     struct ParsedTitle: Sendable, Hashable {
         var core: String
         var displayCore: String
@@ -123,20 +149,13 @@ public enum OpenShareTrackNormalizer {
         var featured: [String]
     }
 
-    /**
-     * Splits [title] into its core (normalized, without featured artists, version
-     * tags or upload noise like "(Official Music Video)" / " - Lyric Video" /
-     * "| Topic"), the recording-version tags it carried, and the featured artists
-     * it named ("(feat. X)", "[ft. X]", "featuring X", "(with X)").
-     * Unknown parentheticals stay part of the core: "(Taylor's Version)" or
-     * "(I Can't Get No) Satisfaction" name a different recording or the title itself.
-     */
     static func parseTitle(_ title: String) -> ParsedTitle {
+        let cacheable = title.utf8.count <= 512
+        if cacheable, let cached = parseTitleCache.value(for: title) { return cached }
         var version: OpenShareRecordingVersion = []
         var featured: [String] = []
         let text = unifyStructure(title)
 
-        // "Song | Topic", "Song | Official Video", "Song | Artist": pipes carry metadata.
         let pipeParts = text.split(separator: "|", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespaces)
         }
@@ -150,7 +169,6 @@ public enum OpenShareTrackNormalizer {
         }
         if base.isEmpty, let firstNonEmpty = pipeParts.first(where: { !$0.isEmpty }) { base = firstNonEmpty }
 
-        // Bracketed segments.
         var kept = ""
         for piece in bracketPieces(base) {
             switch piece {
@@ -172,7 +190,6 @@ public enum OpenShareTrackNormalizer {
             }
         }
 
-        // " - Remastered 2011", " - Live at Wembley", " - From \"Movie\"".
         let dashParts = kept.components(separatedBy: " - ")
         var remaining = dashParts.first ?? ""
         for part in dashParts.dropFirst() {
@@ -190,15 +207,13 @@ public enum OpenShareTrackNormalizer {
             }
         }
 
-        // Inline "Song feat. X" / "Song ft. X" / "Song featuring X".
         if mayNameFeature(remaining),
-           let range = remaining.range(of: #"\s(feat\.?|ft\.?|featuring)\s+"#, options: [.regularExpression, .caseInsensitive]) {
+           let range = firstMatchRange(inlineFeaturedRegex, in: remaining) {
             let names = String(remaining[range.upperBound...])
             featured += splitArtists(names)
             remaining = String(remaining[..<range.lowerBound])
         }
 
-        // Bare trailing tags: "Song Remix", "Song Sped Up", "Song Slowed + Reverb".
         var tokens = remaining.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var stripped = true
         while stripped {
@@ -223,67 +238,64 @@ public enum OpenShareTrackNormalizer {
         }
         var core = normalize(displayCore)
         if core.isEmpty {
-            // A title that is only a tag ("Live") or only symbols ("?", "🔥") is still a title.
             displayCore = collapseWhitespace(title)
             core = normalize(title)
             if core.isEmpty { core = displayCore.lowercased() }
         }
-        return ParsedTitle(core: core, displayCore: displayCore, version: version, featured: dedupeNames(featured))
+        let parsed = ParsedTitle(core: core, displayCore: displayCore, version: version, featured: dedupeNames(featured))
+        if cacheable { parseTitleCache.insert(parsed, for: title) }
+        return parsed
     }
 
-    // MARK: - Artists
-
-    /**
-     * The individual names in an artist credit, in order: split on ",", ";", "&",
-     * "×", " / ", and the words "x", "and", "feat.", "ft.", "featuring", "with",
-     * "vs."; "A, B & C feat. D" → ["A", "B", "C", "D"]. Splitting is deliberately
-     * eager, so a band such as "Simon & Garfunkel" is split too; the matcher keeps
-     * such names intact by also comparing every credit unsplit.
-     */
     public static func splitArtists(_ credit: String) -> [String] {
+        let cacheable = credit.utf8.count <= 512
+        if cacheable, let cached = splitArtistsCache.value(for: credit) { return cached }
         var text = unifyStructure(credit)
         if !maySplit(text) {
-            let name = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "()[]")))
-            return normalize(name).isEmpty ? [] : [name]
+            let name = text.trimmingCharacters(in: artistTrimCharacters)
+            let single = normalize(name).isEmpty ? [] : [name]
+            if cacheable { splitArtistsCache.insert(single, for: credit) }
+            return single
         }
-        let leading = #"^\s*(feat\.?|ft\.?|featuring|with)\s+"#
-        if let range = text.range(of: leading, options: [.regularExpression, .caseInsensitive]) {
+        if let range = firstMatchRange(leadingFeaturedRegex, in: text) {
             text.removeSubrange(range)
         }
-        // Credit words first, so "Lil Nas X feat. …" doesn't read "X" as a separator.
-        let separators = [
-            #"\s+(feat\.?|ft\.?|featuring|with|vs\.?)\s+"#,
-            #"\s+(feat\.|ft\.)"#,
-            #"\s*[,;&\u00D7\uFF0C\u3001]\s*"#,
-            #"\s+/\s+"#,
-            #"\s+(x|and)\s+"#,
-        ]
         let sentinel = "\u{1F}"
-        for pattern in separators {
-            text = text.replacingOccurrences(of: pattern, with: sentinel, options: [.regularExpression, .caseInsensitive])
+        for regex in separatorRegexes {
+            text = replaceMatches(regex, in: text, with: sentinel)
         }
         let names = text.components(separatedBy: sentinel).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "()[]")))
+            $0.trimmingCharacters(in: artistTrimCharacters)
         }.filter { !$0.isEmpty }
-        return dedupeNames(names)
+        let deduped = dedupeNames(names)
+        if cacheable { splitArtistsCache.insert(deduped, for: credit) }
+        return deduped
     }
 
-    /**
-     * Every comparable key for [artists]: each full credit and each split name,
-     * normalized, plus the same without a leading "the " ("The Weeknd" ↔ "Weeknd").
-     */
     static func artistKeySet(_ artists: [String]) -> Set<String> {
+        if artists.isEmpty { return [] }
+        if artists.count == 1 { return singleArtistKeySet(artists[0]) }
+        let cacheable = artists.count <= 16 && artists.allSatisfy { $0.utf8.count <= 256 }
+        if cacheable, let cached = artistKeySetCache.value(for: artists) { return cached }
         var keys = Set<String>()
         for credit in artists {
-            keys.formUnion(artistKeys(credit))
-            for name in splitArtists(credit) {
-                keys.formUnion(artistKeys(name))
-            }
+            keys.formUnion(singleArtistKeySet(credit))
         }
+        if cacheable { artistKeySetCache.insert(keys, for: artists) }
         return keys
     }
 
-    /** Normalized keys for one name: itself and without a leading "the ". */
+    private static func singleArtistKeySet(_ credit: String) -> Set<String> {
+        let cacheable = credit.utf8.count <= 512
+        if cacheable, let cached = singleArtistKeyCache.value(for: credit) { return cached }
+        var keys = artistKeys(credit)
+        for name in splitArtists(credit) {
+            keys.formUnion(artistKeys(name))
+        }
+        if cacheable { singleArtistKeyCache.insert(keys, for: credit) }
+        return keys
+    }
+
     static func artistKeys(_ name: String) -> Set<String> {
         let normalized = normalize(name)
         guard !normalized.isEmpty else { return [] }
@@ -295,14 +307,6 @@ public enum OpenShareTrackNormalizer {
         return keys
     }
 
-    // MARK: - Similarity
-
-    /**
-     * Fuzzy similarity of two already-normalized strings in 0...1 (a heuristic for
-     * ordering and thresholds, not a probability): the best of a
-     * Levenshtein ratio on the text, the same on its sorted tokens, token overlap
-     * (Dice), and token containment (one side's words all present in the other).
-     */
     public static func similarity(_ lhs: String, _ rhs: String) -> Double {
         if lhs == rhs { return lhs.isEmpty ? 0 : 1 }
         guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
@@ -324,7 +328,6 @@ public enum OpenShareTrackNormalizer {
         return min(1, best)
     }
 
-    /** 1 − edit distance / longer length. */
     static func levenshteinRatio(_ lhs: String, _ rhs: String) -> Double {
         let a = Array(lhs)
         let b = Array(rhs)
@@ -349,9 +352,6 @@ public enum OpenShareTrackNormalizer {
         return previous[b.count]
     }
 
-    // MARK: - Version tags
-
-    /** Version tags named in a bracketed or dash-separated title segment. */
     static func detectVersion(in segment: String) -> OpenShareRecordingVersion {
         let normalized = normalize(segment)
         let tokens = normalized.split(separator: " ").map(String.init)
@@ -395,7 +395,6 @@ public enum OpenShareTrackNormalizer {
         return version
     }
 
-    /** True for segments that only describe the upload or release, e.g. "(Official Music Video)", "(From \"Frozen\")". */
     static func isNoise(_ segment: String) -> Bool {
         let normalized = normalize(segment)
         guard !normalized.isEmpty else { return true }
@@ -411,14 +410,11 @@ public enum OpenShareTrackNormalizer {
         }
     }
 
-    // MARK: - Private helpers
-
     private enum Piece {
         case text(String)
         case bracketed(String)
     }
 
-    /** Splits text into plain runs and top-level (…) / […] / {…} contents; an unclosed bracket runs to the end. */
     private static func bracketPieces(_ text: String) -> [Piece] {
         var pieces: [Piece] = []
         var plain = ""
@@ -452,15 +448,23 @@ public enum OpenShareTrackNormalizer {
         return pieces
     }
 
-    /** Featured names when [segment] starts with feat./ft./featuring/with; otherwise nil. */
     private static func featuredNames(in segment: String) -> [String]? {
-        let pattern = #"^\s*(feat\.?|ft\.?|featuring|with)\s+"#
-        guard let range = segment.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        guard let range = firstMatchRange(leadingFeaturedRegex, in: segment) else { return nil }
         let names = splitArtists(String(segment[range.upperBound...]))
         return names.isEmpty ? nil : names
     }
 
-    /** NFKC (full-width brackets → ASCII) with dashes and quotes unified, case kept. */
+    private static func firstMatchRange(_ regex: NSRegularExpression, in text: String) -> Range<String.Index>? {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range) else { return nil }
+        return Range(match.range, in: text)
+    }
+
+    private static func replaceMatches(_ regex: NSRegularExpression, in text: String, with replacement: String) -> String {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
+    }
+
     private static func unifyStructure(_ text: String) -> String {
         var out = ""
         for scalar in text.precomposedStringWithCompatibilityMapping.unicodeScalars {
@@ -479,23 +483,21 @@ public enum OpenShareTrackNormalizer {
         return out.replacingOccurrences(of: "\t", with: " ")
     }
 
-    /** True for marks that are accents on a base letter (and for invisible format characters). */
     private static func isStrippedMark(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x0300...0x036F, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20FF, 0xFE20...0xFE2F:
-            return true // combining diacritical marks
+            return true
         case 0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C5, 0x05C7:
-            return true // Hebrew points
+            return true
         case 0x0640, 0x064B...0x065F, 0x0670:
-            return true // Arabic tatweel and vowel marks
+            return true
         case 0x00AD, 0x200B...0x200F, 0x2060, 0xFE00...0xFE0F, 0xFEFF:
-            return true // soft hyphen, zero-width and variation selectors
+            return true
         default:
             return false
         }
     }
 
-    /** Cheap test for whether a credit could contain a separator, so plain names skip the regular expressions. */
     private static func maySplit(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {
             switch scalar {
@@ -509,7 +511,6 @@ public enum OpenShareTrackNormalizer {
         return false
     }
 
-    /** Cheap test for an inline "feat." / "ft." / "featuring". */
     private static func mayNameFeature(_ text: String) -> Bool {
         text.range(of: "feat", options: .caseInsensitive) != nil || text.range(of: "ft", options: .caseInsensitive) != nil
     }
@@ -541,7 +542,6 @@ public enum OpenShareTrackNormalizer {
         "ı": "i", "ħ": "h", "Ħ": "H", "ŧ": "t", "Ŧ": "T",
     ]
 
-    /** Trailing unbracketed tags, longest first. */
     private static let trailingTags: [([String], OpenShareRecordingVersion)] = [
         (["slowed", "and", "reverb"], .slowed),
         (["slowed", "reverb"], .slowed),

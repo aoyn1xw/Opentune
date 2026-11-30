@@ -1,16 +1,10 @@
 import Foundation
 
-/**
- * Detects a text file's encoding and decodes it with normalized ("\n") line endings.
- * Order: byte-order marks (UTF-8, UTF-32, UTF-16), UTF-16 without a BOM (many NUL bytes),
- * valid UTF-8, Windows-1252, ISO Latin-1.
- */
 enum OpenShareTextDecoding {
     static func decode(_ data: Data) -> (text: String, encoding: String.Encoding)? {
         let bytes = [UInt8](data.prefix(4))
         func at(_ i: Int) -> UInt8? { i < bytes.count ? bytes[i] : nil }
 
-        // Byte-order marks. UTF-32 LE (FF FE 00 00) must be checked before UTF-16 LE (FF FE).
         if at(0) == 0xEF, at(1) == 0xBB, at(2) == 0xBF {
             return finish(data.dropFirst(3), .utf8)
         }
@@ -29,7 +23,6 @@ enum OpenShareTextDecoding {
 
         if data.isEmpty { return ("", .utf8) }
 
-        // UTF-16 without a BOM: text that is mostly ASCII has a NUL in every other byte.
         let sample = data.prefix(4096)
         var evenNULs = 0
         var oddNULs = 0
@@ -47,7 +40,6 @@ enum OpenShareTextDecoding {
         return finish(data, .isoLatin1)
     }
 
-    /** Bytes 0x81, 0x8D, 0x8F, 0x90, 0x9D have no Windows-1252 character. */
     private static func containsUndefinedWindows1252(_ data: Data) -> Bool {
         data.contains { $0 == 0x81 || $0 == 0x8D || $0 == 0x8F || $0 == 0x90 || $0 == 0x9D }
     }
@@ -58,7 +50,6 @@ enum OpenShareTextDecoding {
         return (normalizeLineEndings(text), encoding)
     }
 
-    /** "\r\n" and lone "\r" become "\n". */
     static func normalizeLineEndings(_ text: String) -> String {
         guard text.utf8.contains(0x0D) else { return text }
         var out = [UInt8]()
@@ -76,7 +67,6 @@ enum OpenShareTextDecoding {
         return String(decoding: out, as: UTF8.self)
     }
 
-    /** True when decoded text holds control characters no text playlist contains: the bytes were binary. */
     static func looksBinary(_ text: String) -> Bool {
         for b in text.utf8 where b < 0x20 || b == 0x7F {
             if b != 0x09 && b != 0x0A && b != 0x0C && b != 0x0D { return true }

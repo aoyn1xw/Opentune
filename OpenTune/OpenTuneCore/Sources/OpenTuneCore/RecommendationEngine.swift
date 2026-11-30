@@ -13,7 +13,7 @@ public enum AutomaticCollectionType: String, Codable, CaseIterable, Sendable {
     case offlineFavorites
 }
 
-public struct AutomaticCollection: Identifiable, Hashable, Sendable {
+public struct AutomaticCollection: Codable, Identifiable, Hashable, Sendable {
     public var id: String { type.rawValue }
     public var type: AutomaticCollectionType
     public var title: String
@@ -46,7 +46,7 @@ public enum IntelligentMixType: String, Codable, CaseIterable, Sendable {
     case genreExplorerMix
 }
 
-public struct IntelligentMix: Identifiable, Hashable, Sendable {
+public struct IntelligentMix: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var type: IntelligentMixType
     public var title: String
@@ -68,6 +68,17 @@ public struct IntelligentMix: Identifiable, Hashable, Sendable {
         self.subtitle = subtitle
         self.songs = songs
         self.seedArtists = seedArtists
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedType = try c.decode(IntelligentMixType.self, forKey: .type)
+        type = decodedType
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? decodedType.rawValue
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        songs = try c.decodeIfPresent([Song].self, forKey: .songs) ?? []
+        seedArtists = try c.decodeIfPresent([String].self, forKey: .seedArtists) ?? []
     }
 }
 
@@ -150,10 +161,6 @@ public struct ListeningTasteProfile: Sendable {
     }
 }
 
-/**
- * Generates automatic collections and personalized mixes strictly from real
- * listening history, likes, downloads, skips, and optional provider tracks.
- */
 public enum RecommendationEngine {
     private struct TrackSignals {
         let song: Song
@@ -185,10 +192,6 @@ public enum RecommendationEngine {
             collections.append(AutomaticCollection(type: type, title: title, subtitle: subtitle, songs: trimmed))
         }
 
-        // 1. Top Tracks (last 14 days, >= 2 plays, top 20, by play count).
-        // This is the one most-played definition in the app: Home's "Top
-        // Tracks" shelf computes the same thing from the same history, so
-        // the two never disagree. (The old skip-ratio weighting is gone.)
         let topTracks = signals.values
             .filter { $0.recentPlayCount >= 2 }
             .sorted { $0.recentPlayCount > $1.recentPlayCount }
@@ -196,42 +199,36 @@ public enum RecommendationEngine {
             .map(\.song)
         add(.heavyRotation, "Top Tracks", "Your most-played tracks over the last two weeks", topTracks)
 
-        // 2. Recently Discovered (first played within 14 days)
         let recentlyDiscovered = signals.values
             .filter { ($0.firstPlayed ?? .distantPast) >= fourteenDaysAgo }
             .sorted { ($0.firstPlayed ?? .distantPast) > ($1.firstPlayed ?? .distantPast) }
             .map(\.song)
         add(.recentlyDiscovered, "Recently Discovered", "New additions to your listening history", recentlyDiscovered)
 
-        // 3. Forgotten Favorites (liked or played >= 2 times, not played in 30+ days)
         let forgottenFavorites = signals.values
             .filter { ($0.isLiked || $0.playCount >= 2) && ($0.lastPlayed ?? .distantPast) < thirtyDaysAgo && $0.playCount > 0 }
             .sorted { $0.playCount > $1.playCount }
             .map(\.song)
         add(.forgottenFavorites, "Forgotten Favorites", "Tracks you loved that haven't played lately", forgottenFavorites)
 
-        // 4. Most Played (all-time play count)
         let mostPlayed = signals.values
             .filter { $0.playCount > 0 }
             .sorted { $0.playCount > $1.playCount }
             .map(\.song)
         add(.mostPlayed, "Most Played", "Your all-time top tracks", mostPlayed)
 
-        // 5. Recently Added (by dateAdded)
         let recentlyAdded = signals.values
             .filter { $0.dateAdded != nil }
             .sorted { ($0.dateAdded ?? .distantPast) > ($1.dateAdded ?? .distantPast) }
             .map(\.song)
         add(.recentlyAdded, "Recently Added", "Latest songs added to your library", recentlyAdded)
 
-        // 6. Rediscover (played before, not in last 14 days)
         let rediscover = signals.values
             .filter { $0.playCount >= 1 && ($0.lastPlayed ?? .distantPast) < fourteenDaysAgo }
             .sorted { ($0.lastPlayed ?? .distantPast) < ($1.lastPlayed ?? .distantPast) }
             .map(\.song)
         add(.rediscover, "Rediscover", "Tracks waiting for another listen", rediscover)
 
-        // 7. Favorite Artists (tracks from top 3 most-played/liked artists)
         let topArtists = rankedArtists(from: signals.values).prefix(3).map(\.artist)
         let topArtistSet = Set(topArtists)
         let favoriteArtistsSongs = signals.values
@@ -240,21 +237,18 @@ public enum RecommendationEngine {
             .map(\.song)
         add(.favoriteArtists, "Favorite Artists", topArtists.joined(separator: ", "), favoriteArtistsSongs)
 
-        // 8. On Repeat (most played in last 7 days)
         let onRepeat = signals.values
             .filter { $0.recentPlayCount >= 1 }
             .sorted { $0.recentPlayCount > $1.recentPlayCount }
             .map(\.song)
         add(.onRepeat, "On Repeat", "Songs you keep coming back to", onRepeat)
 
-        // 9. Unplayed Library (in library/liked/playlists/downloads, 0 plays)
         let unplayed = signals.values
             .filter { $0.playCount == 0 }
             .sorted { ($0.dateAdded ?? .distantPast) > ($1.dateAdded ?? .distantPast) }
             .map(\.song)
         add(.unplayedLibrary, "Unplayed Library", "Saved songs you haven't played yet", unplayed)
 
-        // 10. Offline Favorites (downloaded + liked or played)
         let offlineFavorites = signals.values
             .filter { $0.isDownloaded && ($0.isLiked || $0.playCount > 0) }
             .sorted { ($0.playCount + ($0.isLiked ? 3 : 0)) > ($1.playCount + ($1.isLiked ? 3 : 0)) }
@@ -290,7 +284,6 @@ public enum RecommendationEngine {
             mixes.append(IntelligentMix(id: id, type: type, title: title, subtitle: subtitle, songs: array, seedArtists: seedArtists))
         }
 
-        // 1. Daily Mix: blend of top played + liked + candidate tracks by favorite artists
         let favoriteArtistSet = Set(topArtists.prefix(5).map(\.artist))
         let dailyFromLibrary = signals.values
             .sorted { ($0.playCount * 2 + ($0.isLiked ? 3 : 0) - $0.skipCount) > ($1.playCount * 2 + ($1.isLiked ? 3 : 0) - $1.skipCount) }
@@ -304,7 +297,6 @@ public enum RecommendationEngine {
             seedArtists: Array(topArtists.prefix(3).map(\.artist))
         )
 
-        // 2. Discovery Mix: strictly unowned fresh tracks when available; unplayed library fallback offline
         let playedIds = Set(signals.values.filter { $0.playCount > 0 }.map(\.song.videoId))
         let ownedKeys = Set(signals.values.map { LibraryDuplicates.key(for: $0.song) })
         let unplayedLibrary = signals.values.filter { $0.playCount == 0 }.map(\.song)
@@ -320,7 +312,6 @@ public enum RecommendationEngine {
             songs: freshCandidates.isEmpty ? unplayedLibrary : freshCandidates
         )
 
-        // 3. Favorites Mix: liked songs + top played
         let favorites = signals.values
             .filter { $0.isLiked || $0.playCount >= 3 }
             .sorted { ($0.isLiked ? 10 : 0) + $0.playCount > ($1.isLiked ? 10 : 0) + $1.playCount }
@@ -332,7 +323,6 @@ public enum RecommendationEngine {
             songs: favorites
         )
 
-        // 4. Rediscovery Mix: tracks not played in 14+ days
         let fourteenDaysAgo = now.addingTimeInterval(-14 * 86_400)
         let rediscovery = signals.values
             .filter { $0.playCount > 0 && ($0.lastPlayed ?? .distantPast) < fourteenDaysAgo }
@@ -345,7 +335,6 @@ public enum RecommendationEngine {
             songs: rediscovery
         )
 
-        // 5. Artist Mix (for top artist)
         if let topArtist = topArtists.first {
             let artistSongs = (signals.values.map(\.song) + candidateTracks).filter {
                 $0.artist.caseInsensitiveCompare(topArtist.artist) == .orderedSame
@@ -360,7 +349,6 @@ public enum RecommendationEngine {
             )
         }
 
-        // 6. Genre Mix (most frequent genre in library/candidates)
         let allWithGenre = (signals.values.map(\.song) + candidateTracks).filter { ($0.genre ?? "").isEmpty == false }
         let genreCounts = Dictionary(grouping: allWithGenre, by: { $0.genre! }).mapValues(\.count)
         if let topGenre = genreCounts.max(by: { $0.value < $1.value })?.key {
@@ -374,7 +362,6 @@ public enum RecommendationEngine {
             )
         }
 
-        // 7. Recently Played Mix
         let recent = store.recentSongs(limit: limitPerMix)
         addMix(
             type: .recentlyPlayedMix,
@@ -383,7 +370,6 @@ public enum RecommendationEngine {
             songs: recent
         )
 
-        // 8. Late Night Mix (tracks played between 21:00 and 05:00)
         let calendar = Calendar.current
         let lateNightIds = Set(store.history.filter { record in
             let hour = calendar.component(.hour, from: record.playedAt)
@@ -397,7 +383,6 @@ public enum RecommendationEngine {
             songs: lateNightSongs
         )
 
-        // 9. Focus Mix (longer or low-skip tracks >= 3.5 min)
         let focusSongs = signals.values
             .filter { $0.skipCount == 0 && ($0.song.durationMs == 0 || $0.song.durationMs >= 210_000) }
             .sorted { $0.playCount > $1.playCount }
@@ -409,7 +394,6 @@ public enum RecommendationEngine {
             songs: focusSongs
         )
 
-        // 10. Workout Mix (upbeat/short-to-medium high-replay tracks <= 4.5 min)
         let workoutSongs = signals.values
             .filter { $0.playCount >= 1 && ($0.song.durationMs == 0 || $0.song.durationMs <= 270_000) }
             .sorted { $0.recentPlayCount > $1.recentPlayCount }
@@ -421,7 +405,6 @@ public enum RecommendationEngine {
             songs: workoutSongs
         )
 
-        // 11. Relaxation Mix (downloaded or liked low-skip tracks)
         let relaxSongs = signals.values
             .filter { ($0.isLiked || $0.isDownloaded) && $0.skipCount <= 1 && libraryIds.contains($0.song.videoId) }
             .sorted { $0.playCount > $1.playCount }
@@ -435,8 +418,6 @@ public enum RecommendationEngine {
 
         return mixes
     }
-
-    // MARK: Signal Aggregation
 
     private static func buildSignals(from store: LibraryStore, now: Date) -> [String: TrackSignals] {
         var map: [String: TrackSignals] = [:]
@@ -488,8 +469,6 @@ public enum RecommendationEngine {
         return scores.map { ($0.key, $0.value) }.sorted { $0.score > $1.score }
     }
 
-    // MARK: - Taste Profile & Fresh Catalog Recommendations
-
     public static func buildTasteProfile(from store: LibraryStore, now: Date = Date()) -> ListeningTasteProfile {
         let signals = buildSignals(from: store, now: now)
         let topArtists = rankedArtists(from: signals.values)
@@ -506,7 +485,6 @@ public enum RecommendationEngine {
         let ownedDuplicateKeys = Set(ownedSongs.map { LibraryDuplicates.key(for: $0) }.filter { !$0.hasSuffix("\u{1F}") })
         let skippedVideoIds = Set(store.skips.map(\.videoId))
 
-        // Pick diverse seed songs (at most 1 per artist first, then fill)
         let rankedSignals = signals.values
             .filter { !$0.song.isLocalTrack && !$0.song.videoId.isEmpty && !skippedVideoIds.contains($0.song.videoId) }
             .sorted {
@@ -577,10 +555,6 @@ public enum RecommendationEngine {
         }
     }
 
-    /**
-     * Filters candidate songs to strictly exclude tracks already in the user's library
-     * (by videoId and normalized artist+title duplicate key) or previously skipped.
-     */
     public static func filterNewRecommendations(
         _ candidates: [Song],
         excluding store: LibraryStore,
@@ -680,7 +654,6 @@ public enum RecommendationEngine {
             }
         }
 
-        // Interleave results across seeds & queries so recommendations stay diverse
         var interleaved: [Song] = []
         let buckets = seeds.compactMap { bySeed[$0.videoId] } + uniqueQueries.compactMap { byQuery[$0] }
         let maxCount = buckets.map(\.count).max() ?? 0
@@ -694,10 +667,6 @@ public enum RecommendationEngine {
         return FreshCandidatePool(bySeedVideoId: bySeed, byQuery: byQuery, rankedAll: rankedAll)
     }
 
-    /**
-     * Generates ready-made "Made For You" playlists and fresh, unowned song recommendations
-     * grounded in the user's real listening history and fetched from the catalog source.
-     */
     public static func generatePersonalizedMixes(
         from store: LibraryStore,
         source: RecommendationCatalogSource = InnertubeRecommendationSource(),
@@ -727,7 +696,6 @@ public enum RecommendationEngine {
             )
         }
 
-        // 1. Recommended For You (100% fresh unowned tracks)
         if !freshAll.isEmpty {
             let topArtistNames = profile.topArtists.prefix(3).map(\.artist)
             let subtitle = topArtistNames.isEmpty
@@ -742,7 +710,6 @@ public enum RecommendationEngine {
             )
         }
 
-        // 2. Activity-based playlist driven by real listening time-of-day patterns
         let activitySeeds = profile.dominantTimeWindow == .lateNight && !profile.lateNightSeedSongs.isEmpty
             ? profile.lateNightSeedSongs
             : profile.seedSongs
@@ -760,7 +727,6 @@ public enum RecommendationEngine {
             )
         }
 
-        // 3. Top Artist Radio ("Because You Listen to <Artist>")
         if let topArtist = profile.topArtists.first?.artist {
             let matchingSeeds = profile.seedSongs.filter { $0.artist.caseInsensitiveCompare(topArtist) == .orderedSame }
             let seedTracks = matchingSeeds.flatMap { pool.bySeedVideoId[$0.videoId] ?? [] }
@@ -778,7 +744,6 @@ public enum RecommendationEngine {
             }
         }
 
-        // 4. Genre Explorer
         if let topGenre = profile.topGenres.first?.genre {
             let genreTracks = pool.byQuery.filter { $0.key.localizedCaseInsensitiveContains(topGenre) }.values.flatMap { $0 }
             if !genreTracks.isEmpty {
@@ -792,7 +757,6 @@ public enum RecommendationEngine {
             }
         }
 
-        // 5. Merge with standard mixes (excluding duplicates of types we already produced, except artist/genre)
         let standardMixes = generateMixes(from: store, candidateTracks: freshAll, now: now, limitPerMix: limitPerMix)
         for mix in standardMixes {
             if !personalized.contains(where: { $0.id == mix.id }) {

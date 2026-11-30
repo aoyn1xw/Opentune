@@ -11,10 +11,6 @@ enum SearchScope: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /**
-     * YouTube Music's search-filter parameters, which return a full page of one kind
-     * of result instead of the mixed "All" page.
-     */
     var innertubeParams: String? {
         switch self {
         case .songs: return MusicCatalogSearch.songsParams
@@ -26,7 +22,6 @@ enum SearchScope: String, CaseIterable, Identifiable {
     }
 }
 
-/** A search query waiting for the Search tab, which may not exist yet when the request arrives. */
 @MainActor
 enum PendingSearchQuery {
     private static var value: String?
@@ -57,20 +52,22 @@ struct SearchView: View {
     @State private var searched = ""
     @State private var isOnline = true
     @State private var searchTask: Task<Void, Never>?
-    /** Increments with every request; a response is applied only if it is still the latest. */
     @State private var requestToken = 0
-    /** The query and scope the visible `results` belong to. */
     @State private var resultsKey = ""
-    /** Token for the next page of a filtered search; nil when there's no more. */
     @State private var continuation: String?
     @State private var loadingMore = false
-    /** A failed page keeps its token and shows a retry instead of ending pagination silently. */
     @State private var loadMoreError = false
-    /** The keyboard is raised only on first appearance — not when returning from a pushed detail page. */
     @State private var didFocusOnce = false
-    /** Provider shelves for the empty-state browse categories (Home's data, fetched once per presentation). */
     @State private var browseShelves: [HomeShelf] = []
     @State private var selectedBrowseShelf: HomeShelf?
+    @State private var librarySearchMemo = LibrarySearchMemo()
+
+    private final class LibrarySearchMemo {
+        var key = ""
+        var songs: [Song] = []
+        var playlists: [LocalPlaylist] = []
+        var saved: [SavedCollection] = []
+    }
 
     private var filteredOnlineResults: [SearchResult] {
         switch scope {
@@ -102,30 +99,27 @@ struct SearchView: View {
         }
     }
 
-    /** Liked, imported, downloaded, playlist and history songs, without repeats. */
     private var allLibrarySongsDeduplicated: [Song] { library.allLibrarySongs }
 
-    private var offlineLibrarySongs: [Song] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return [] }
-        return FuzzyMatcher.rank(allLibrarySongsDeduplicated, query: q) { song in
+    private func resolvedLibraryMatches(for rawQuery: String) -> (songs: [Song], playlists: [LocalPlaylist], saved: [SavedCollection]) {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return ([], [], []) }
+        let key = "\(library.revision)|\(q)"
+        if librarySearchMemo.key == key {
+            return (librarySearchMemo.songs, librarySearchMemo.playlists, librarySearchMemo.saved)
+        }
+        let rankedSongs = FuzzyMatcher.rank(allLibrarySongsDeduplicated, query: q) { song in
             [song.title, song.artist, song.albumName ?? "", song.genre ?? ""]
         }
+        let rankedPlaylists = FuzzyMatcher.rank(library.playlists, query: q) { [$0.name, $0.description ?? ""] }
+        let rankedSaved = FuzzyMatcher.rank(library.saved, query: q) { [$0.title, $0.subtitle] }
+        librarySearchMemo.key = key
+        librarySearchMemo.songs = rankedSongs
+        librarySearchMemo.playlists = rankedPlaylists
+        librarySearchMemo.saved = rankedSaved
+        return (rankedSongs, rankedPlaylists, rankedSaved)
     }
 
-    private var offlineLibraryPlaylists: [LocalPlaylist] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return [] }
-        return FuzzyMatcher.rank(library.playlists, query: q) { [$0.name, $0.description ?? ""] }
-    }
-
-    private var offlineLibrarySaved: [SavedCollection] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return [] }
-        return FuzzyMatcher.rank(library.saved, query: q) { [$0.title, $0.subtitle] }
-    }
-
-    /** Recent searches that start with or contain what's typed, for the suggestion list. */
     private var matchingRecentSearches: [String] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
@@ -145,7 +139,6 @@ struct SearchView: View {
                 if scope == .inLibrary {
                     librarySearchResultsSection
                 } else if !isOnline && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    // Offline: fall back to the library so search still finds something playable.
                     Label("You're offline — showing matches from your library.", systemImage: "wifi.slash")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(AppTheme.subtle)
@@ -194,19 +187,12 @@ struct SearchView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textAccent)
                             } else {
-                                // An explicit footer row, like Home's: the
-                                // spinner shows while the next page loads;
-                                // the row's onAppear below fires loadMore.
                                 ProgressView("Loading more…")
                             }
                             Spacer()
                         }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        // Auto-pagination only: the old explicit button was
-                        // unreachable (auto-load fired first) and could fire
-                        // twice on scroll-back. A failed page doesn't re-fire
-                        // on appear — the retry button is the only way back.
                         .onAppear { if !loadMoreError { loadMore() } }
                     }
                 }
@@ -243,9 +229,6 @@ struct SearchView: View {
         }
         .onAppear {
             consumePendingQuery()
-            // Search opens from Discover's toolbar to be typed in: focus the
-            // field so the keyboard is already up — but only the first time.
-            // Returning from a pushed detail page must not re-raise it.
             if !didFocusOnce {
                 didFocusOnce = true
                 searchFocused = true
@@ -263,7 +246,6 @@ struct SearchView: View {
             }
         }
         .onChange(of: scope) { _, newScope in
-            // A filter change re-runs the current query with that filter's full results page.
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard newScope != .inLibrary, !trimmed.isEmpty else {
                 cancelInFlightSearch()
@@ -272,7 +254,6 @@ struct SearchView: View {
             performSearch(trimmed)
         }
         .task(id: query) {
-            // Debounce: wait for a pause in typing, then fetch suggestions and live results.
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, scope != .inLibrary else {
                 suggestions = []
@@ -283,7 +264,6 @@ struct SearchView: View {
             let online = await NetworkMonitor.shared.isOnline
             guard !Task.isCancelled else { return }
             guard online else {
-                // Offline: don't leave the previous query's suggestions up.
                 suggestions = []
                 return
             }
@@ -302,9 +282,6 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Subviews
-
-    /** Browse categories for the empty state (no query, no recents): the provider shelves Home fetches, loaded once per presentation. Tapping a shelf opens its full list; until they load, and when the fetch fails or the device is offline, the plain search prompt shows. */
     private var browseCategoriesSection: some View {
         Group {
             if !browseShelves.isEmpty {
@@ -346,9 +323,11 @@ struct SearchView: View {
             }
         }
         .task {
-            // No loading placeholder: the search prompt shows until the
-            // shelves arrive, then they take its place.
             guard browseShelves.isEmpty else { return }
+            if let cached = await MusicRepository.cachedHome(allowStale: true) {
+                browseShelves = cached.shelves
+                if cached.isFresh { return }
+            }
             if let page = try? await MusicRepository.home() {
                 browseShelves = page.shelves
             }
@@ -374,7 +353,6 @@ struct SearchView: View {
     private var recentSearchesSection: some View {
         if !library.searches.isEmpty {
             Section {
-                // Eight, not all twenty: the full list pushed results off the first screen.
                 ForEach(Array(library.searches.prefix(8)), id: \.self) { s in
                     Button {
                         Haptics.selection()
@@ -410,11 +388,10 @@ struct SearchView: View {
     @ViewBuilder
     private var librarySearchResultsSection: some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Ranked once per body: each of these fuzzy-ranks the whole library,
-        // and the computed properties used to be re-read per check and per row.
-        let offlineLibrarySongs = self.offlineLibrarySongs
-        let offlineLibraryPlaylists = self.offlineLibraryPlaylists
-        let offlineLibrarySaved = self.offlineLibrarySaved
+        let matches = resolvedLibraryMatches(for: trimmed)
+        let offlineLibrarySongs = matches.songs
+        let offlineLibraryPlaylists = matches.playlists
+        let offlineLibrarySaved = matches.saved
         if trimmed.isEmpty {
             ContentUnavailableView(
                 "Search your library",
@@ -505,8 +482,6 @@ struct SearchView: View {
     private func row(_ r: SearchResult) -> some View {
         switch r {
         case let .topTrack(song):
-            // A compact row at SongRow scale, not an 84pt glass card: the
-            // old card dwarfed every track row beneath it.
             Button {
                 Haptics.selection()
                 player.play([song])
@@ -544,8 +519,6 @@ struct SearchView: View {
         case let .browse(item):
             Button {
                 Haptics.selection()
-                // Route through BrowseType.of, like every other browse tap —
-                // never the "UC" string-prefix heuristic.
                 openRoute?(Route.of(browseId: item.browseId, title: item.title))
             } label: {
                 HStack(spacing: AppSpacing.sm) {
@@ -567,9 +540,6 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Search Execution
-
-    /** Routes a shelf item the way Home does: a browse id opens its page, a song plays. */
     private func openShelfItem(_ item: ShelfItem) {
         if let browseId = item.browseId {
             openRoute?(.of(browseId: browseId, title: item.title))
@@ -582,14 +552,12 @@ struct SearchView: View {
         scope.rawValue + "\u{1F}" + query.lowercased()
     }
 
-    /** Runs a query handed over by Shortcuts, a widget or an opentune://search?q= link. */
     private func consumePendingQuery() {
         guard let q = PendingSearchQuery.take() else { return }
         query = q
         submit()
     }
 
-    /** Runs the typed query now and remembers it in recent searches. */
     private func submit() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
@@ -611,10 +579,6 @@ struct SearchView: View {
         searching = false
     }
 
-    /**
-     * Fetches results for [q] in the current scope. Older requests are cancelled and,
-     * because each carries a token, a slow older response can never replace newer results.
-     */
     private func performSearch(_ q: String) {
         searchTask?.cancel()
         requestToken += 1
@@ -657,7 +621,6 @@ struct SearchView: View {
         }
     }
 
-    /** A filter's full page (with its next-page token) when YouTube Music has one, else the mixed page narrowed by the filter. */
     private static func fetch(_ q: String, scope: SearchScope) async throws -> (results: [SearchResult], continuation: String?) {
         if let params = scope.innertubeParams {
             if let page = try? await MusicCatalogSearch.shared.page(q, params: params) {
@@ -669,7 +632,6 @@ struct SearchView: View {
         return (try await MusicCatalogSearch.shared.results(q), nil)
     }
 
-    /** Appends the next page of the visible filtered search, skipping anything already shown. The token is kept until a page succeeds: a failed page surfaces a retry instead of silently ending pagination. */
     private func loadMore() {
         guard let token = continuation, !loadingMore else { return }
         loadingMore = true

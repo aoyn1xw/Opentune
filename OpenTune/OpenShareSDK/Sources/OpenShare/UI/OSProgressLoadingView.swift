@@ -2,18 +2,12 @@
 import OpenShareCore
 import SwiftUI
 
-/**
- * The second screen of the official transfer flow: the stage the transfer is really in, overall
- * progress, and every source song as its own queue row moving through Queued, In Progress, Done
- * and Error.
- *
- * Internal to the SDK: applications present `OpenShareTransferView`, which shows this screen.
- */
 struct OSProgressLoadingView: View {
     @ObservedObject var coordinator: OSTransferCoordinator
     @Environment(\.osBrandAccent) private var brandAccent
 
     @State private var confirmsCancel = false
+    @State private var scrollTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,8 +37,6 @@ struct OSProgressLoadingView: View {
             Text("Songs already added stay in the playlist. The rest won't be transferred.")
         }
     }
-
-    // MARK: Header
 
     private var session: OpenShareTransferSession? { coordinator.session }
     private var counts: OpenShareTransferCounts { coordinator.counts }
@@ -102,7 +94,6 @@ struct OSProgressLoadingView: View {
         .osCardBackground()
     }
 
-    /** Determinate once the number of songs is known; indeterminate before that. Never an invented percentage. */
     @ViewBuilder
     private var progressBar: some View {
         if let fraction = counts.fraction {
@@ -144,8 +135,6 @@ struct OSProgressLoadingView: View {
         }
     }
 
-    // MARK: Before the tracklist exists
-
     private var retrievalPlaceholder: some View {
         VStack(spacing: OSMetrics.spacingM) {
             Spacer()
@@ -163,8 +152,6 @@ struct OSProgressLoadingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
     }
-
-    // MARK: Filters
 
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -191,8 +178,6 @@ struct OSProgressLoadingView: View {
                         .accessibilityLabel("\(filter.title), \(filter.count(in: counts)) songs")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    // Follow lives here as a chip, not in the bottom bar, so that bar
-                    // holds at most two actions and fits at 320 pt.
                     let follows = coordinator.followsActive
                     Button {
                         coordinator.followsActive.toggle()
@@ -220,11 +205,10 @@ struct OSProgressLoadingView: View {
         .accessibilityLabel("Queue filter")
     }
 
-    // MARK: Queue
-
+    @ViewBuilder
     private var queue: some View {
         ScrollViewReader { proxy in
-            List {
+            let list = List {
                 if coordinator.visibleRows.isEmpty {
                     Text(emptyFilterText)
                         .font(.subheadline)
@@ -233,7 +217,6 @@ struct OSProgressLoadingView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 } else {
-                    // List builds rows lazily, so a playlist of thousands of songs costs only what is on screen.
                     ForEach(coordinator.visibleRows) { row in
                         OSQueueRowView(row: row) {
                             Task { await coordinator.retry(itemID: row.id) }
@@ -248,11 +231,43 @@ struct OSProgressLoadingView: View {
             .scrollContentBackground(.hidden)
             #endif
             .osReadableWidth()
-            .onChange(of: coordinator.activeRowID) { id in
-                // Only move the list when the user asked to follow; otherwise their scroll position is theirs.
-                guard coordinator.followsActive, coordinator.filter == .all || coordinator.filter == .active, let id else { return }
-                proxy.scrollTo(id, anchor: .center)
+            .onDisappear {
+                scrollTask?.cancel()
+                scrollTask = nil
             }
+
+            #if os(macOS)
+            if #available(macOS 14.0, *) {
+                list.onChange(of: coordinator.activeRowID) { _, id in
+                    scheduleScroll(to: id, using: proxy)
+                }
+            } else {
+                list.onChange(of: coordinator.activeRowID) { id in
+                    scheduleScroll(to: id, using: proxy)
+                }
+            }
+            #else
+            list.onChange(of: coordinator.activeRowID) { _, id in
+                scheduleScroll(to: id, using: proxy)
+            }
+            #endif
+        }
+    }
+
+    private func scheduleScroll(to id: String?, using proxy: ScrollViewProxy) {
+        scrollTask?.cancel()
+        guard coordinator.followsActive, coordinator.filter == .all || coordinator.filter == .active, let id else {
+            scrollTask = nil
+            return
+        }
+        scrollTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled,
+                  coordinator.followsActive,
+                  coordinator.filter == .all || coordinator.filter == .active,
+                  let target = coordinator.activeRowID ?? Optional(id),
+                  coordinator.visibleRows.contains(where: { $0.id == target }) else { return }
+            proxy.scrollTo(target, anchor: .center)
         }
     }
 
@@ -265,8 +280,6 @@ struct OSProgressLoadingView: View {
         case .failed: return "No songs have failed."
         }
     }
-
-    // MARK: Controls
 
     private var controls: some View {
         HStack(spacing: OSMetrics.spacingM) {

@@ -3,7 +3,6 @@ import OpenShareCore
 import SwiftUI
 
 extension OpenShareTrackTransferState {
-    /** The semantic color of the state. Always shown together with `symbolName` and `label`. */
     var color: Color {
         switch self {
         case .queued: return OSColor.queued
@@ -14,7 +13,6 @@ extension OpenShareTrackTransferState {
     }
 }
 
-/** A track state as symbol + label + color; the symbol animates while in progress unless Reduce Motion is on. */
 struct OSStatusBadge: View {
     let state: OpenShareTrackTransferState
     var showsLabel = true
@@ -38,23 +36,25 @@ struct OSStatusBadge: View {
     private var symbol: some View {
         let image = Image(systemName: state.symbolName).font(.body.weight(.semibold)).imageScale(.medium)
         if state == .inProgress, !reduceMotion {
-            if #available(iOS 18.0, macOS 15.0, visionOS 2.0, *) {
+            #if os(iOS)
+            image.symbolEffect(.rotate, options: .repeat(.continuous))
+            #else
+            if #available(macOS 15.0, visionOS 2.0, *) {
                 image.symbolEffect(.rotate, options: .repeat(.continuous))
-            } else if #available(iOS 17.0, macOS 14.0, *) {
+            } else if #available(macOS 14.0, visionOS 1.0, *) {
                 image.symbolEffect(.pulse, options: .repeating)
             } else {
                 image
             }
+            #endif
         } else {
             image
         }
     }
 }
 
-/** The source provider as a small labelled chip. A plain card capsule, not glass: it is a label, not a control. */
 struct OSProviderChip: View {
     let provider: OpenShareProviderID
-    /** The provider's own display name; custom providers aren't known by their identifier. */
     let name: String
 
     var body: some View {

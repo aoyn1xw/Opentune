@@ -1,22 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * The vocal-level control: a slider that mixes the separated vocals stem
- * against the instrumental stem while a song plays, plus the state around
- * it (separate / separating / ineligible). Used in the lyrics pane and on
- * the Sing screen — one control, one behaviour, two places.
- *
- * The slider is 0...1: 0 is instrumental only, 1 is the full mix (vocals
- * at full level). It is live: moving it changes `vocalsNode.volume` in the
- * audio engine with no restart. It only appears when stems are active;
- * every other state shows an action or a reason instead — never a dead
- * slider.
- *
- * [onOpenSingSettings] opens the Sing screen (model download/management).
- * The lyrics pane passes it; the Sing screen itself passes nil, since it
- * already shows model management.
- */
 struct SingVocalLevelControl: View {
     @EnvironmentObject private var player: Player
 
@@ -31,8 +15,6 @@ struct SingVocalLevelControl: View {
         case .failed(let error):
             failedRow(error: error)
         case .ready:
-            // Stems exist but are not active for this playback (e.g. the
-            // user chose the original mix). Offer to turn them back on.
             Button {
                 player.activateSingStemsForCurrentSong()
             } label: {

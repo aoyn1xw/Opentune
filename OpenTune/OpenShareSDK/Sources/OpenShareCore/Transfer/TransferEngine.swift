@@ -3,20 +3,20 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/** What a transfer needs from its surroundings. */
 package struct TransferDependencies: Sendable {
     package var registry: OpenShareProviderRegistry
     package var destination: any OpenShareDestination
     package var storage: OpenShareStorage
     package var store: TransferSessionStore
     package var http: OpenShareHTTPClient
-    /** Signs the user in when a provider needs it and nobody did so beforehand (headless transfers). */
+    package var searchLimiter: OpenShareSearchLimiter
     package var authorization: (any OpenShareAuthorizationContext)?
     package var now: @Sendable () -> Date
 
     package init(
         registry: OpenShareProviderRegistry, destination: any OpenShareDestination, storage: OpenShareStorage,
-        store: TransferSessionStore, http: OpenShareHTTPClient, authorization: (any OpenShareAuthorizationContext)? = nil,
+        store: TransferSessionStore, http: OpenShareHTTPClient, searchLimiter: OpenShareSearchLimiter = .shared,
+        authorization: (any OpenShareAuthorizationContext)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.registry = registry
@@ -24,27 +24,16 @@ package struct TransferDependencies: Sendable {
         self.storage = storage
         self.store = store
         self.http = http
+        self.searchLimiter = searchLimiter
         self.authorization = authorization
         self.now = now
     }
 }
 
-/**
- * The transfer state machine: the only code that mutates an `OpenShareTransferSession`.
- *
- * One engine owns one session. At most one run is active at a time (`start`, `retryFailed`,
- * `retry(itemID:)` and `resolve` are refused while one is). Catalog searches run concurrently,
- * bounded; insertions are serialized and positional, so the destination playlist keeps the
- * source order however the searches finish. A track becomes Done only after the destination
- * accepted its insertion. Every terminal outcome is journaled before it is reported.
- */
 package actor TransferEngine {
     private enum Run: Sendable {
-        /** Start, or continue after an interruption. */
         case full
-        /** Run the automatic steps again for these item indices. */
         case retry([Int])
-        /** Commit a catalog track the user picked for one item. */
         case manual(index: Int, track: OpenShareCatalogTrack)
     }
 
@@ -62,44 +51,46 @@ package actor TransferEngine {
     private var commitTask: Task<Void, Never>?
     private var counts: OpenShareTransferCounts
     private var ready: [Int: Ready] = [:]
-    /** A failure that ends the whole run (playlist creation failed, storage failed). */
     private var fatalError: OpenShareError?
     private var unconfirmedIntent: TransferJournalEntry?
     private var journaledSinceCheckpoint = 0
     private var outstandingMatches = 0
     private var needsRecovery: Bool
-    /** Queue indices waiting for a search slot in the active run, in the order they will be taken. */
     private var pendingTargets: [Int] = []
-    /** True while the active run can still take songs sent back to the queue. */
+    private var pendingCursor = 0
     private var acceptsRequeue = false
-    /** Queue indices of the active run that have no match outcome yet. */
     private var unsettledInRun: Set<Int> = []
+    private var committedDestinationIDs: Set<String> = []
+    private var committedDestinationCounts: [String: Int] = [:]
     private var lastRetrieval = 0
 
-    /** Journal entries between full checkpoints. */
     private static let checkpointInterval = 400
-    /** Most tracks handed to the destination in one insertion. */
     private static let maxInsertBatch = 100
     private static let maxSourceArtworkBytes = 8 * 1024 * 1024
 
     package init(session: OpenShareTransferSession, unconfirmedIntent: TransferJournalEntry? = nil, dependencies: TransferDependencies) {
         var session = session
-        // Nothing is in flight when an engine is created: whatever was is waiting again.
-        for index in session.items.indices where session.items[index].state == .inProgress {
-            session.items[index].state = .queued
-            session.items[index].operation = nil
+        var committedIDs = Set<String>()
+        var committedCounts: [String: Int] = [:]
+        for index in session.items.indices {
+            if session.items[index].state == .inProgress {
+                session.items[index].state = .queued
+                session.items[index].operation = nil
+            } else if session.items[index].state == .done, let trackID = session.items[index].destinationTrack?.id {
+                committedIDs.insert(trackID)
+                committedCounts[trackID, default: 0] += 1
+            }
         }
         if session.status == .running { session.status = .interrupted }
         self.session = session
         self.dependencies = dependencies
         self.unconfirmedIntent = unconfirmedIntent
         self.counts = OpenShareTransferCounts(items: session.items)
+        self.committedDestinationIDs = committedIDs
+        self.committedDestinationCounts = committedCounts
         self.needsRecovery = session.destinationPlaylist != nil || session.playlistIDsBeforeCreation != nil
     }
 
-    // MARK: - Observation
-
-    /** Events from now on, preceded by the current session. Each caller gets its own stream. */
     package func events() -> AsyncStream<OpenShareTransferEvent> {
         let id = UUID()
         let (stream, continuation) = AsyncStream<OpenShareTransferEvent>.makeStream(bufferingPolicy: .unbounded)
@@ -126,17 +117,12 @@ package actor TransferEngine {
 
     package var isRunning: Bool { runTask != nil }
 
-    /** The result as of now; meaningful once the session is terminal. */
     package var result: OpenShareTransferResult { makeResult() }
 
-    /** Waits for the active run, if any, to end. */
     package func waitUntilIdle() async {
         while let task = runTask { await task.value }
     }
 
-    // MARK: - Commands
-
-    /** Starts the transfer, or continues an interrupted one. Does nothing while a run is active. */
     package func start() throws {
         guard runTask == nil else { return }
         guard !session.status.isTerminal else {
@@ -145,11 +131,6 @@ package actor TransferEngine {
         launch(.full)
     }
 
-    /**
-     * Runs the automatic steps again for every track in the Error state, and for tracks never
-     * processed because the transfer was cancelled or failed. A transfer that failed before its
-     * tracklist was retrieved starts over from the provider.
-     */
     package func retryFailed() throws {
         if runTask != nil {
             try requeueDuringRun(session.items.indices.filter { session.items[$0].state == .error })
@@ -167,7 +148,6 @@ package actor TransferEngine {
         launch(.retry(targets))
     }
 
-    /** Runs the automatic steps again for one track in the Error state. */
     package func retry(itemID: String) throws {
         guard let index = session.items.firstIndex(where: { $0.id == itemID }), session.items[index].state != .done else {
             throw OpenShareError.invalidState("That song can't be retried.")
@@ -181,7 +161,6 @@ package actor TransferEngine {
         launch(.retry([index]))
     }
 
-    /** Commits [track], chosen by the user, for an item that isn't Done, at its original playlist position. */
     package func resolve(itemID: String, with track: OpenShareCatalogTrack) throws {
         try requireIdleAndFinished()
         guard let index = session.items.firstIndex(where: { $0.id == itemID }), session.items[index].state != .done else {
@@ -191,13 +170,11 @@ package actor TransferEngine {
         launch(.manual(index: index, track: track))
     }
 
-    /** Stops the active run. Committed tracks stay; unprocessed ones are reported as skipped. */
     package func cancel() {
         runTask?.cancel()
         commitTask?.cancel()
     }
 
-    /** Records that the application has been told about the first completion. */
     package func acknowledgeCompletion() async {
         guard !session.completionDelivered else { return }
         session.completionDelivered = true
@@ -205,12 +182,15 @@ package actor TransferEngine {
         await preserveUnconfirmedIntent()
     }
 
-    /** Sends failed songs back to the queue of the run that is still matching, so they are tried again in this run. */
     private func requeueDuringRun(_ indices: [Int]) throws {
         guard acceptsRequeue else {
             throw OpenShareError.invalidState("The transfer is finishing. Retry the failed songs when it is done.")
         }
         guard !indices.isEmpty else { throw OpenShareError.invalidState("There are no failed songs to retry.") }
+        if pendingCursor >= 256, pendingCursor * 2 >= pendingTargets.count {
+            pendingTargets.removeFirst(pendingCursor)
+            pendingCursor = 0
+        }
         for index in indices {
             requeue(index)
             pendingTargets.append(index)
@@ -233,14 +213,11 @@ package actor TransferEngine {
         runTask = Task { await self.execute(run) }
     }
 
-    // MARK: - Run
-
     private func execute(_ run: Run) async {
         let started = dependencies.now()
         emitSession()
         do {
             try dependencies.storage.prepare()
-            // On disk from the first moment, so a run that never gets further is still listed as interrupted.
             await checkpoint()
             switch run {
             case .full:
@@ -287,8 +264,6 @@ package actor TransferEngine {
         runTask = nil
     }
 
-    // MARK: Source
-
     private func prepareSource() async throws {
         guard session.items.isEmpty else { return }
         if let document = loadDocument() {
@@ -328,7 +303,6 @@ package actor TransferEngine {
     }
 
     private func noteRetrieval(_ progress: OpenShareRetrievalProgress) {
-        // Page callbacks hop onto the actor one by one; a late one must not move the count backwards.
         guard session.items.isEmpty, progress.loadedTracks >= lastRetrieval else { return }
         lastRetrieval = progress.loadedTracks
         if let total = progress.totalTracks, total > (session.reportedTotalTracks ?? 0) {
@@ -338,15 +312,12 @@ package actor TransferEngine {
         emit(.retrieval(progress))
     }
 
-    /** Normalizes, validates and writes the playlist as this transfer's `.openshare` document, then reads it back. */
     private func writeDocument(for playlist: OpenSharePlaylist) throws -> OpenShareDocument {
         var playlist = playlist
         var seen = Set<String>()
         for index in playlist.tracks.indices {
             playlist.tracks[index].position = index
             if playlist.tracks[index].id.isEmpty || !seen.insert(playlist.tracks[index].id).inserted {
-                // A repeated entry keeps its source identifier, so the generated document
-                // still says which source track each occurrence is.
                 if playlist.tracks[index].sourceID == nil, !playlist.tracks[index].id.isEmpty {
                     playlist.tracks[index].sourceID = playlist.tracks[index].id
                 }
@@ -355,8 +326,6 @@ package actor TransferEngine {
             }
         }
         if playlist.tracks.count > OpenShareLimits.maxTracksPerPlaylist {
-            // The validator's track-count error decides this: cap only when being over
-            // the limit is the playlist's only problem; anything else still fails.
             let report = OpenShareDocumentValidator.validate(OpenShareDocument(playlist: playlist, exportedAt: dependencies.now()))
             let blocking = report.errors.filter { $0.path != "playlist.tracks" }
             if !blocking.isEmpty {
@@ -378,7 +347,6 @@ package actor TransferEngine {
             throw OpenShareError.storage("The Open Share file couldn't be written.")
         }
         session.documentFileName = fileName
-        // The file on disk, not the provider response, is the canonical input from here on.
         guard let canonical = loadDocument() else {
             throw OpenShareError.storage("The Open Share file couldn't be read back.")
         }
@@ -404,32 +372,22 @@ package actor TransferEngine {
             session.reportedTotalTracks = expectedTotal
         }
         if session.reportedTotalTracks == nil, !session.possiblyTruncated {
-            // A file is its own authority: what it holds is the whole source. A provider
-            // playlist that stopped at its own page limit states no total, so it must not
-            // be recorded as complete at the retrieved count.
             session.reportedTotalTracks = playlist.tracks.count
         }
         session.skippedEpisodeCount = Self.metadataCount(playlist.metadata, key: "skippedEpisodes")
         session.skippedUnavailableCount = Self.metadataCount(playlist.metadata, key: "skippedUnavailable")
         session.items = playlist.tracks.map(OpenShareTransferItem.init(track:))
+        committedDestinationIDs.removeAll()
+        committedDestinationCounts.removeAll()
         counts = OpenShareTransferCounts(items: session.items)
         emitSession()
     }
 
-    // MARK: Recovery
-
-    /**
-     * After an interruption (or before a retry), makes the session agree with what the destination
-     * really holds: adopts a playlist whose creation was never recorded, settles an insertion that was
-     * announced but never confirmed, and re-queues tracks reported Done that the playlist doesn't contain.
-     */
     private func recoverIfNeeded() async throws {
         guard needsRecovery || session.destinationPlaylist != nil else { return }
         needsRecovery = false
         let existing = try await wrapDestination { try await self.destination.playlists() }
         if session.destinationPlaylist == nil, let before = session.playlistIDsBeforeCreation {
-            // Adopted only by the transfer id the creation request carried: a playlist that
-            // merely shares the attempted name may belong to the user, not this transfer.
             let known = Set(before)
             session.destinationPlaylist = existing.first { $0.transferID == session.id && !known.contains($0.id) }
         }
@@ -438,7 +396,6 @@ package actor TransferEngine {
             return
         }
         guard existing.contains(where: { $0.id == playlist.id }) else {
-            // The user deleted the playlist: everything it held has to be transferred again.
             session.destinationPlaylist = nil
             session.playlistIDsBeforeCreation = nil
             session.attemptedPlaylistName = nil
@@ -449,8 +406,6 @@ package actor TransferEngine {
         }
         let actual = try await wrapDestination { try await self.destination.trackIDs(inPlaylist: playlist.id) }
         if case let .intent(itemIDs, tracks, classifications, index)? = unconfirmedIntent {
-            // The insertion landed when the intent's tracks are where it put them, or when
-            // the playlist holds exactly the committed tracks plus the intent's.
             let intentIDs = tracks.map(\.id)
             let inPlace = index + intentIDs.count <= actual.count
                 && Array(actual[index..<(index + intentIDs.count)]) == intentIDs
@@ -478,7 +433,6 @@ package actor TransferEngine {
         await checkpoint()
     }
 
-    /** Checks every Done item against the playlist's real contents (as a multiset); [missing] handles those not there. */
     private func reconcile(with actual: [String], missing: (Int) -> Void) {
         var available: [String: Int] = [:]
         for id in actual { available[id, default: 0] += 1 }
@@ -500,32 +454,34 @@ package actor TransferEngine {
         }
     }
 
-    // MARK: Matching
-
     private func process(_ targets: [Int]) async throws {
         guard !targets.isEmpty else { return }
         setStage(.preparingTransfer)
         let options = session.options
         let matcher = OpenShareMatchingEngine(
-            catalog: destination, policy: options.matchingPolicy, maxConcurrentSearches: options.maxConcurrentSearches
+            catalog: destination, policy: options.matchingPolicy, maxConcurrentSearches: options.maxConcurrentSearches,
+            limiter: dependencies.searchLimiter
         )
         setStage(.searchingCatalog)
         outstandingMatches = targets.count
 
         pendingTargets = targets
+        pendingCursor = 0
         unsettledInRun = Set(targets)
         acceptsRequeue = true
         defer {
             acceptsRequeue = false
             pendingTargets.removeAll()
+            pendingCursor = 0
             unsettledInRun.removeAll()
         }
 
         try await withThrowingTaskGroup(of: (Int, Result<OpenShareMatchResult, OpenShareError>).self) { group in
             var inFlight = 0
             func addNext() {
-                guard !pendingTargets.isEmpty else { return }
-                let index = pendingTargets.removeFirst()
+                guard pendingCursor < pendingTargets.count else { return }
+                let index = pendingTargets[pendingCursor]
+                pendingCursor += 1
                 inFlight += 1
                 let track = session.items[index].track
                 group.addTask { [weak self] in
@@ -551,8 +507,7 @@ package actor TransferEngine {
                 await handle(outcome, at: index)
                 if let fatalError { throw fatalError }
                 try Task.checkCancellation()
-                // Songs sent back to the queue while this run is active are picked up here too.
-                while inFlight < options.maxConcurrentSearches, !pendingTargets.isEmpty { addNext() }
+                while inFlight < options.maxConcurrentSearches, pendingCursor < pendingTargets.count { addNext() }
             }
         }
         while let task = commitTask { await task.value }
@@ -568,7 +523,6 @@ package actor TransferEngine {
     }
 
     private func noteScoring(_ index: Int) {
-        // Arrives on its own task: ignore it once the item has moved on.
         guard session.items[index].state == .inProgress, session.items[index].operation == .searching else { return }
         if session.stage == .searchingCatalog { setStage(.matchingTracks) }
         mutate(index) { $0.operation = .matching }
@@ -641,8 +595,6 @@ package actor TransferEngine {
         }
     }
 
-    // MARK: Committing
-
     private func startCommitting() {
         guard commitTask == nil else { return }
         commitTask = Task {
@@ -651,16 +603,12 @@ package actor TransferEngine {
         }
     }
 
-    /** Inserts everything that is ready, in playlist order, one insertion at a time. */
     private func drainCommits() async {
         let allowsDuplicates = destination.capabilities.contains(.duplicateTracks)
         while fatalError == nil, !Task.isCancelled, let first = ready.keys.min() {
             if !allowsDuplicates {
-                // Which occurrence of a repeated song is kept must not depend on search timing: wait until
-                // every earlier song of this run has an outcome, then let the earliest occurrence win.
                 if let earliest = unsettledInRun.min(), earliest < first { return }
-                let trackID = ready[first]?.track.id
-                if session.items.contains(where: { $0.state == .done && $0.destinationTrack?.id == trackID }) {
+                if let trackID = ready[first]?.track.id, committedDestinationIDs.contains(trackID) {
                     ready[first] = nil
                     await fail(first, OpenShareTrackFailure(
                         reason: .insertionFailed,
@@ -677,7 +625,6 @@ package actor TransferEngine {
                 runTask?.cancel()
                 return
             }
-            // A run: ready items in order with no committed item between them, so they land consecutively.
             var run = [first]
             var cursor = first + 1
             while allowsDuplicates, run.count < Self.maxInsertBatch, cursor < session.items.count, session.items[cursor].state != .done {
@@ -700,8 +647,6 @@ package actor TransferEngine {
         )
         let intentJournaled = await journal([intentEntry], mayCheckpoint: false)
         if !intentJournaled {
-            // The journal is the only record of this insertion; keep it in memory so the
-            // terminal checkpoint can still put it back on disk.
             unconfirmedIntent = intentEntry
         }
         do {
@@ -719,14 +664,10 @@ package actor TransferEngine {
             await journal([.committed(itemIDs: itemIDs)])
         } catch {
             if error is CancellationError || Task.isCancelled {
-                // The destination may already have written these tracks, and the terminal
-                // checkpoint is about to clear the journal that proves it: keep the intent
-                // so recovery can recognise the inserted tracks instead of adding them again.
                 unconfirmedIntent = intentEntry
                 return
             }
             if entries.count > 1 {
-                // Find the track the destination refused: the rest still go in.
                 for (index, _) in entries where !Task.isCancelled { await insert([index], into: playlistID) }
                 return
             }
@@ -736,7 +677,6 @@ package actor TransferEngine {
         }
     }
 
-    /** How many committed tracks precede item [index]: where its track belongs in the destination playlist. */
     private func committedCount(before index: Int) -> Int {
         var count = 0
         for item in session.items[..<index] where item.state == .done { count += 1 }
@@ -750,7 +690,6 @@ package actor TransferEngine {
         let existing = try await wrapDestination { try await self.destination.playlists() }
         let base = Self.cleanName(session.customName) ?? Self.cleanName(session.playlistTitle) ?? "Transferred Playlist"
         let name = try Self.resolveName(base, existing: existing.map(\.name), policy: session.options.conflictPolicy)
-        // Write-ahead: if the process dies inside createPlaylist, the next run can tell which playlist is ours.
         session.playlistIDsBeforeCreation = existing.map(\.id)
         session.attemptedPlaylistName = name
         await checkpoint()
@@ -789,7 +728,6 @@ package actor TransferEngine {
         return String(trimmed.prefix(200))
     }
 
-    /** [base], or "base (2)", "base (3)"… when taken and the policy asks for a unique name. */
     static func resolveName(_ base: String, existing: [String], policy: OpenShareConflictPolicy) throws -> String {
         func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         let taken = Set(existing.map(key))
@@ -806,13 +744,10 @@ package actor TransferEngine {
         }
     }
 
-    // MARK: Finishing
-
     private func finalize() async throws {
         setStage(.finalizing)
         session.reconciliationUnverified = false
         if let playlist = session.destinationPlaylist {
-            // Trust the destination over our own bookkeeping.
             do {
                 let actual = try await destination.trackIDs(inPlaylist: playlist.id)
                 var lost: [Int] = []
@@ -823,8 +758,6 @@ package actor TransferEngine {
                     ), candidates: nil, classification: nil)
                 }
             } catch {
-                // The destination couldn't say what the playlist holds: the Done states
-                // below are unconfirmed, and the result says so instead of claiming a check ran.
                 session.reconciliationUnverified = true
             }
             if counts.done > 0 {
@@ -840,8 +773,6 @@ package actor TransferEngine {
             session.status = .completed
         } else {
             session.status = .completedWithErrors
-            // A playlist that arrived incomplete must never read as a clean success:
-            // the outcome and the message both say what is missing.
             if let message = partialRetrievalMessage() { session.failureMessage = message }
         }
     }
@@ -853,10 +784,6 @@ package actor TransferEngine {
     }
 
     private func finishFailed(_ error: OpenShareError) async {
-        // A failed run must not list Done tracks it never confirmed: check what the
-        // destination actually holds, and send back to the queue anything it doesn't.
-        // When the destination can't answer, the Done states stay but are flagged
-        // unverified on the result rather than reported as confirmed.
         if let playlist = session.destinationPlaylist {
             do {
                 let actual = try await destination.trackIDs(inPlaylist: playlist.id)
@@ -871,7 +798,6 @@ package actor TransferEngine {
         session.failureMessage = error.userMessage
     }
 
-    /** Whatever was in flight when the run stopped is waiting again; nothing stays "In Progress". */
     private func settleInFlight() {
         ready.removeAll()
         outstandingMatches = 0
@@ -883,7 +809,6 @@ package actor TransferEngine {
         }
     }
 
-    /** Rolls back a playlist this transfer created when nothing was committed to it. */
     private func removeEmptyPlaylist() async {
         guard let playlist = session.destinationPlaylist, destination.capabilities.contains(.rollback) else { return }
         guard (try? await destination.deletePlaylist(id: playlist.id)) != nil else { return }
@@ -904,11 +829,9 @@ package actor TransferEngine {
         emit(.finished(result))
     }
 
-    /** Records the outcome inside the generated document, or deletes the document when it may not be kept. */
     private func updateDocument() {
         guard let name = session.documentFileName, let url = dependencies.storage.documentURL(fileName: name) else { return }
         let providerRetention = dependencies.registry.provider(for: session.provider)?.metadataRetention ?? .allowed
-        // Retries don't need the file (the queue is in the checkpoint), so it goes as soon as it may not be kept.
         guard providerRetention == .allowed, session.options.documentRetention == .keep else {
             try? FileManager.default.removeItem(at: url)
             session.documentFileName = nil
@@ -969,18 +892,36 @@ package actor TransferEngine {
         )
     }
 
-    // MARK: - State helpers
-
-    /** The single place an item changes: keeps the counts in step and reports the change. */
     private func mutate(_ index: Int, _ change: (inout OpenShareTransferItem) -> Void) {
         let before = session.items[index].state
+        let beforeTrackID = before == .done ? session.items[index].destinationTrack?.id : nil
         change(&session.items[index])
         let after = session.items[index].state
+        let afterTrackID = after == .done ? session.items[index].destinationTrack?.id : nil
+        if beforeTrackID != afterTrackID {
+            if let beforeTrackID { removeCommittedTrackID(beforeTrackID) }
+            if let afterTrackID { addCommittedTrackID(afterTrackID) }
+        }
         if before != after {
             adjust(before, by: -1)
             adjust(after, by: 1)
         }
         emit(.item(session.items[index], counts: counts))
+    }
+
+    private func addCommittedTrackID(_ id: String) {
+        committedDestinationCounts[id, default: 0] += 1
+        committedDestinationIDs.insert(id)
+    }
+
+    private func removeCommittedTrackID(_ id: String) {
+        guard let current = committedDestinationCounts[id] else { return }
+        if current <= 1 {
+            committedDestinationCounts[id] = nil
+            committedDestinationIDs.remove(id)
+        } else {
+            committedDestinationCounts[id] = current - 1
+        }
     }
 
     private func adjust(_ state: OpenShareTrackTransferState, by delta: Int) {
@@ -998,17 +939,11 @@ package actor TransferEngine {
         emitSession()
     }
 
-    /**
-     * A checkpoint clears the journal, including the intent of an insertion that was
-     * interrupted before it could be confirmed. Put that intent back on disk: without
-     * it the next run cannot tell the track was already inserted and would add it again.
-     */
     private func preserveUnconfirmedIntent() async {
         guard let intent = unconfirmedIntent else { return }
         try? await dependencies.store.append([intent], to: session.id)
     }
 
-    /** What the user needs to know when the source held more than the transfer retrieved; nil when retrieval was complete. */
     private func partialRetrievalMessage() -> String? {
         var parts: [String] = []
         if let reported = session.reportedTotalTracks {
@@ -1030,19 +965,16 @@ package actor TransferEngine {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /** A whole-number count from playlist metadata (a provider's `skippedEpisodes`, …); 0 when absent. */
     private static func metadataCount(_ metadata: OpenShareMetadata?, key: String) -> Int {
         guard let value = metadata?[key], case let .number(number) = value else { return 0 }
         return max(0, Int(number))
     }
 
-    /** A boolean flag from playlist metadata (a provider's `possiblyTruncated`, …); false when absent. */
     private static func metadataBool(_ metadata: OpenShareMetadata?, key: String) -> Bool {
         guard let value = metadata?[key], case let .bool(flag) = value else { return false }
         return flag
     }
 
-    /** Appends to the journal; false when the entries couldn't be written. A full checkpoint (which clears the journal) never separates an intent from its confirmation. */
     @discardableResult
     private func journal(_ entries: [TransferJournalEntry], mayCheckpoint: Bool = true) async -> Bool {
         do {

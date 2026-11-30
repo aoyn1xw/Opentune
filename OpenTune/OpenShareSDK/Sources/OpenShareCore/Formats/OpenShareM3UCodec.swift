@@ -1,23 +1,8 @@
 import Foundation
 
-/**
- * M3U and M3U8 playlists (extended M3U): `#EXTM3U`, `#PLAYLIST:`, `#EXTINF:<seconds>,<Artist> - <Title>`,
- * `#EXTART:` and `#EXTALB:`. Both variants are written as UTF-8 (M3U8 is UTF-8 by definition; writing
- * `.m3u` as UTF-8 too keeps non-Latin titles intact, and readers that assume Latin-1 show them garbled).
- *
- * A media playlist must only reference real media, so an entry's location is the track's `sourceURL`
- * and nothing else: tracks without one are left out and counted in `omittedTrackCount`. No playable
- * URL is ever made up.
- *
- * Reading never opens a location. http(s) locations become `sourceURL`; local paths and other
- * schemes aren't kept as URLs (a file name supplies the title only when there is no `#EXTINF`).
- * A second `#PLAYLIST:` starts another playlist.
- */
 package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** True for `.m3u8`. */
     package var utf8Variant: Bool
 
-    /** Creates the `.m3u` or the `.m3u8` codec. */
     package init(utf8Variant: Bool) {
         self.utf8Variant = utf8Variant
     }
@@ -47,8 +32,6 @@ package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return mine ? 70 : 0
     }
 
-    // MARK: - Writing
-
     package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         var lines: [String] = ["#EXTM3U"]
@@ -71,13 +54,10 @@ package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         OpenShareMediaPlaylistSupport.lossPreview(for: document, formatName: displayName, entryNeedsLocation: true)
     }
 
-    /** Whole seconds for `#EXTINF` / `LengthN`; -1 when the duration is unknown. */
     static func seconds(_ durationMs: Int64?) -> Int64 {
         guard let ms = durationMs, ms > 0 else { return -1 }
         return max(1, Int64((Double(ms) / 1000).rounded()))
     }
-
-    // MARK: - Reading
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
@@ -108,12 +88,10 @@ package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
                 }
                 continue
             }
-            // A location line. It is only ever kept as text: nothing is fetched or opened.
             let location = OpenShareMediaPlaylistSupport.Location(line)
             var title = pendingInfo?.title
             var artist = pendingInfo?.artist ?? pendingArtist
             if title == nil, let stem = location.titleStem {
-                // No #EXTINF: fall back to the file name, "Artist - Title.mp3".
                 if let (a, t) = OpenSharePlainTextCodec.splitOnDash(stem) {
                     title = t
                     if artist == nil { artist = a }
@@ -151,7 +129,6 @@ package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return OpenShareDecodedFile(format: format, documents: documents, warnings: warnings)
     }
 
-    /** "123 tvg-id=\"x\",Artist - Title" → duration, artist, title. */
     static func parseExtInf(_ body: String) -> (durationMs: Int64?, artist: String?, title: String?) {
         guard let comma = firstUnquotedComma(body) else {
             return (durationMs(body), nil, nil)
@@ -180,20 +157,14 @@ package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             if ch == "\"" { inQuotes.toggle() } else if ch == ",", !inQuotes { return i }
             i = s.index(after: i)
         }
-        // A stray quote in the title: fall back to the first comma.
         return inQuotes ? s.firstIndex(of: ",") : nil
     }
 }
 
-/** What M3U, PLS and XSPF share: locations are metadata, and writers never make one up. */
 enum OpenShareMediaPlaylistSupport {
-    /** A location line classified without touching it. */
     struct Location {
-        /** Set only for http(s) locations. */
         var url: URL?
-        /** A provider URI such as "spotify:track:…". */
         var sourceID: String?
-        /** The file name without extension, to name an entry that has no title of its own. */
         var titleStem: String?
 
         init(_ raw: String) {
@@ -209,7 +180,6 @@ enum OpenShareMediaPlaylistSupport {
                 titleStem = OpenShareCodecSupport.trimmed(OpenShareCodecSupport.fileStem(path))
             } else if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) > 1,
                       line[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }) {
-                // Another URL scheme (rtsp:, spotify:, javascript:, …): neither a path nor a link to keep.
                 if let spotify = OpenShareCodecSupport.spotifyTrackID(line) {
                     sourceID = line
                     url = OpenShareCodecSupport.spotifyTrackURL(id: spotify)

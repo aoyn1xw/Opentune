@@ -3,18 +3,6 @@ import OpenTuneCore
 import PhotosUI
 import SwiftUI
 
-/**
- * The full-height playlist creation sheet: name, description, cover (automatic
- * collage, a photo, or Image Playground where the device supports it), the
- * selected songs with reorder/remove, Library Intelligence recommendations
- * (up to 25 real catalogue tracks, plus-to-add), a natural-language prompt,
- * and manual song search with per-song 15-second previews.
- *
- * Create persists a real playlist with the chosen tracks and cover.
- * Dismissing creates nothing — never an empty or duplicate playlist: Create
- * stays disabled until at least one song is selected, and a name that already
- * exists gets a number suffix instead of a second playlist with the same name.
- */
 struct CreatePlaylistView: View {
     @EnvironmentObject private var library: Library
     @PlayerHandle private var player
@@ -23,9 +11,7 @@ struct CreatePlaylistView: View {
     @Environment(\.supportsImagePlayground) private var supportsImagePlayground
     @StateObject private var previews = PreviewCoordinator()
 
-    /** Songs a caller already picked (e.g. PlaylistPicker's pending song): they start selected, and Create reports the new name through [onCreate] instead of navigating away. */
     let initialSongs: [Song]
-    /** Called with the created playlist's name when [initialSongs] was given; nil keeps the normal "open the new playlist" flow. */
     let onCreate: ((String) -> Void)?
 
     init(initialSongs: [Song] = [], onCreate: ((String) -> Void)? = nil) {
@@ -53,7 +39,6 @@ struct CreatePlaylistView: View {
     private var canCreate: Bool { !selected.isEmpty }
 
     var body: some View {
-        // Built once per body: every row asks whether its song is selected.
         let selectedIds = Set(selected.map(\.videoId))
         return NavigationStack {
             List {
@@ -125,9 +110,6 @@ struct CreatePlaylistView: View {
         }
     }
 
-    // MARK: - Sections
-
-    /** Cover, name and description: the cover is centred with its picker on it, the fields sit under it as one card. */
     @ViewBuilder
     private var detailsSection: some View {
         Section {
@@ -275,9 +257,6 @@ struct CreatePlaylistView: View {
         }
     }
 
-    // MARK: - Cover
-
-    /** The cover with its picker menu on the corner: tap the badge to choose a photo, create one, or go back to the automatic collage. */
     private var coverPicker: some View {
         VStack(spacing: AppSpacing.xs) {
             coverPreview
@@ -329,7 +308,6 @@ struct CreatePlaylistView: View {
                 .frame(width: 160, height: 160)
                 .clipShape(RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
         } else {
-            // The automatic collage, from the songs selected so far.
             PlaylistCover(
                 playlist: LocalPlaylist(id: "create-preview", name: name, songs: selected, createdAt: Date()),
                 corner: AppRadius.lg
@@ -337,9 +315,6 @@ struct CreatePlaylistView: View {
         }
     }
 
-    // MARK: - Rows
-
-    /** Artwork, title, artist, the preview button, then whatever the caller puts on the trailing edge. */
     private func songRow<Trailing: View>(_ song: Song, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: AppSpacing.sm) {
             Artwork(url: song.thumbnailUrl)
@@ -377,13 +352,9 @@ struct CreatePlaylistView: View {
         }
     }
 
-    // MARK: - Data
-
-    /** Up to 25 real songs: from the prompt when given, else from the user's own listening mixes. */
     private func loadRecommendations(prompt: String?) async {
         loadingRecommendations = true
         defer { loadingRecommendations = false }
-        // The library's own store: no second copy decoded from disk.
         let store = library.intelligenceStore
         if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: store)
@@ -404,15 +375,12 @@ struct CreatePlaylistView: View {
     private func create() {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseName = trimmedName.isEmpty ? "New Playlist" : trimmedName
-        // Never a duplicate name: suffix until it's unique.
         var finalName = baseName
         var suffix = 2
         while library.playlists.contains(where: { $0.name == finalName }) {
             finalName = "\(baseName) (\(suffix))"
             suffix += 1
         }
-        // One write for the name, description and every song — not a save
-        // and a full library refresh per song.
         let trimmedDescription = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = library.createPlaylist(
             finalName,

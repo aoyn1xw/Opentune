@@ -1,15 +1,6 @@
 import Foundation
 
-/**
- * PLS playlists: an INI file with a `[playlist]` section of `FileN=`, `TitleN=` and `LengthN=`
- * (seconds, -1 for unknown) keys, ordered by N. The playlist's name is written as `X-PlaylistName=`.
- *
- * Every entry needs a `FileN` location, which is the track's `sourceURL` and nothing else: tracks
- * without one are left out and counted in `omittedTrackCount`. Reading never opens a location;
- * only http(s) locations are kept, as `sourceURL`.
- */
 package struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .pls }

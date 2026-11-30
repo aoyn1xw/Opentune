@@ -1,7 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/** Settings › General. Keys unchanged from the old single-page Settings. */
 struct GeneralSettingsView: View {
     @AppStorage("general.language") private var language = Locale.current.language.languageCode?.identifier ?? "en"
     @AppStorage("general.region") private var region = Locale.current.region?.identifier ?? "US"
@@ -67,11 +66,7 @@ struct GeneralSettingsView: View {
     }
 }
 
-/** Settings › Appearance. */
 struct AppearanceSettingsView: View {
-    // Matches the registered defaults (S1): follow the system appearance,
-    // regular weight. The old inline defaults ("dark" / "medium") shadowed
-    // the registered ones and are gone.
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "system"
     @AppStorage(AppTheme.accentStorageKey) private var accentPresetRaw = AppTheme.AccentPreset.crimson.rawValue
     @AppStorage("appearance.artworkColors") private var artworkColors = true

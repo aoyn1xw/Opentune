@@ -3,11 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/**
- * Stops URLSession from following redirects on its own, so that a credential is never
- * forwarded to another host and every hop can be validated by the caller. The 3xx response
- * is delivered as the task's response.
- */
 final class OpenShareRedirectRefuser: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -17,13 +12,10 @@ final class OpenShareRedirectRefuser: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/** One HTTP exchange without automatic redirects and, optionally, with a bound on the body size. */
 enum OpenShareTransport {
     enum BodyLimit: Sendable {
         case unlimited
-        /** Stop reading after this many bytes and return what was read. */
         case truncate(Int)
-        /** Throw `BodyTooLarge` when the body is longer than this many bytes. */
         case fail(Int)
     }
 
@@ -33,7 +25,6 @@ enum OpenShareTransport {
     static func data(for request: URLRequest, session: URLSession, limit: BodyLimit = .unlimited) async throws -> (data: Data, response: HTTPURLResponse) {
         let delegate = OpenShareRedirectRefuser()
         #if canImport(FoundationNetworking)
-        // swift-corelibs-foundation has no streaming `bytes(for:)`: the limit is applied to the received body.
         let (data, response) = try await session.data(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else { throw NotHTTP() }
         switch limit {

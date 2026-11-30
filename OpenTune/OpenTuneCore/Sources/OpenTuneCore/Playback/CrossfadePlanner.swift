@@ -1,12 +1,8 @@
 import Foundation
 
-/** The shape of a crossfade's volume ramps. Persisted under `player.crossfadeCurve`. */
 public enum CrossfadeCurve: String, Codable, CaseIterable, Sendable, Identifiable {
-    /** Straight-line ramps; the sum dips about 3 dB in the middle for uncorrelated songs. */
     case linear
-    /** Sine/cosine ramps keeping the combined power constant. */
     case equalPower
-    /** Smoothstep ramps: slow at both ends, quicker in the middle. */
     case sCurve
 
     public var id: String { rawValue }
@@ -19,7 +15,6 @@ public enum CrossfadeCurve: String, Codable, CaseIterable, Sendable, Identifiabl
         }
     }
 
-    /** Gain of the incoming song at [progress] 0...1 through the fade (0 → silent, 1 → full). */
     public func fadeIn(_ progress: Double) -> Double {
         let t = min(max(progress, 0), 1)
         switch self {
@@ -29,7 +24,6 @@ public enum CrossfadeCurve: String, Codable, CaseIterable, Sendable, Identifiabl
         }
     }
 
-    /** Gain of the outgoing song at [progress] 0...1 through the fade (1 → full, 0 → silent). */
     public func fadeOut(_ progress: Double) -> Double {
         let t = min(max(progress, 0), 1)
         switch self {
@@ -40,22 +34,13 @@ public enum CrossfadeCurve: String, Codable, CaseIterable, Sendable, Identifiabl
     }
 }
 
-/**
- * Decides whether an overlapping crossfade should start now, into which queue
- * position, and for how long. Pure: the player feeds it its state each tick.
- */
 public enum CrossfadePlanner {
     public struct Input: Sendable, Equatable {
-        /** Configured crossfade length in seconds; 0 turns crossfading off. */
         public var crossfadeDuration: Double
-        /** The current song plays through a pipeline that supports overlapping fades. */
         public var pipelineSupportsCrossfade: Bool
         public var repeatMode: RepeatMode
-        /** The sleep timer stops the music at the end of this song. */
         public var sleepAtSongEnd: Bool
-        /** Seconds until a timed sleep timer stops the music, if one is running. */
         public var sleepTimerRemaining: Double?
-        /** A crossfade is already running or being prepared. */
         public var alreadyCrossfading: Bool
         public var isPlaying: Bool
         public var duration: Double
@@ -92,10 +77,8 @@ public enum CrossfadePlanner {
         }
     }
 
-    /** The shortest fade the player will run. */
     public static let minimumFade: Double = 0.5
 
-    /** The crossfade to start now, or nil when none should. */
     public static func plan(_ input: Input) -> Plan? {
         guard input.crossfadeDuration > 0,
               input.pipelineSupportsCrossfade,
@@ -110,7 +93,6 @@ public enum CrossfadePlanner {
 
         let remaining = input.duration - input.position
         guard remaining <= input.crossfadeDuration, remaining > 0 else { return nil }
-        // The sleep timer will stop the music before this song ends; nothing to fade into.
         if let sleep = input.sleepTimerRemaining, sleep <= remaining { return nil }
 
         let target: Int
@@ -121,36 +103,26 @@ public enum CrossfadePlanner {
         } else {
             return nil
         }
-        // Repeat-all on a one-song queue would fade the song into itself.
         guard target != input.index else { return nil }
         return Plan(targetIndex: target, fadeSeconds: max(minimumFade, min(input.crossfadeDuration, remaining)))
     }
 }
 
-/** Sleep-timer fade-out lengths the player offers. Persisted under `player.sleepFadeSeconds`. */
 public enum SleepFade {
     public static let choices: [Int] = [0, 10, 30, 60]
     public static let defaultSeconds = 10
 
-    /** [seconds] if it's one of the choices, the default otherwise. */
     public static func normalized(_ seconds: Int?) -> Int {
         guard let seconds, choices.contains(seconds) else { return defaultSeconds }
         return seconds
     }
 
-    /** Volume factor with [remaining] seconds left on a timer fading over [fadeSeconds]. */
     public static func factor(remaining: Double, fadeSeconds: Int) -> Double {
         guard fadeSeconds > 0 else { return remaining > 0 ? 1 : 0 }
         return min(1, max(0, remaining / Double(fadeSeconds)))
     }
 }
 
-/**
- * Decides when the engine should line up the next song for gapless playback:
- * both songs are local files, gapless is on, crossfade is off, the song isn't
- * repeating itself, the sleep timer isn't stopping at its end, and the end is
- * within [lookahead] seconds.
- */
 public enum GaplessPlanner {
     public static let defaultLookahead: Double = 12
 

@@ -11,7 +11,6 @@ extension OpenShareVerificationSignal {
         }
     }
 
-    /** What the signal means to a reader: it agrees, it contradicts, or it couldn't be checked. */
     var shortLabel: String {
         switch self {
         case .match: return "Agrees"
@@ -30,7 +29,6 @@ extension OpenShareVerificationSignal {
 }
 
 extension OpenShareMatchClassification {
-    /** One line a reader can tell apart at a glance. */
     var shortLabel: String {
         switch self {
         case .exact: return "Exact match"
@@ -64,13 +62,6 @@ extension OpenShareMatchClassification {
     }
 }
 
-/**
- * The structured verification evidence for one candidate, as the matcher recorded it: one row
- * per signal, never re-derived from free-text reasons. The duration row shows the two clock
- * times and how far apart they are, or says plainly that the duration could not be verified.
- *
- * Internal to the SDK: used by the queue rows, the finished screen and the match review sheet.
- */
 struct OSVerificationEvidenceView: View {
     let evidence: OpenShareVerificationEvidence
 
@@ -106,7 +97,6 @@ struct OSVerificationEvidenceView: View {
         .accessibilityLabel("\(label): \(detail ?? signal.shortLabel)")
     }
 
-    /** The two durations and their difference when both are known; otherwise which side lacks one. */
     private var durationDetail: String {
         if evidence.durationVerified,
            let source = evidence.sourceDurationMs, let destination = evidence.destinationDurationMs {
@@ -131,11 +121,6 @@ struct OSVerificationEvidenceView: View {
     }
 }
 
-/**
- * One review candidate with its verification evidence behind a disclosure: the catalog track,
- * the human-readable reasons, and the per-signal evidence. Used by the queue's expanded error
- * rows and the finished screen's failed rows, so both show the same details.
- */
 struct OSCandidateEvidenceDisclosure: View {
     let candidate: OpenShareMatchCandidate
 

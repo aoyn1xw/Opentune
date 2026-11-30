@@ -1,17 +1,5 @@
 import SwiftUI
 
-/**
- * The Haptics section for Settings (owned by the Settings slice — embed
- * this in `SettingsHapticsView` (Settings › Haptics)).
- *
- * The two rows are deliberately different features with different names:
- * "Music Haptics" is Apple's system feature (a haptic track Apple made
- * for the recording); "Audio-reactive haptics" is OpenTune's own fallback,
- * generated on-device from the audio of downloaded and imported tracks.
- * The status lines say honestly which one, if any, can run for the
- * current song — a recording with no ISRC or no Apple haptic track gets
- * no system haptics, and the UI says so instead of implying otherwise.
- */
 struct HapticsSettingsSection: View {
 
     @ObservedObject var haptics: MusicHapticsManager
@@ -33,11 +21,6 @@ struct HapticsSettingsSection: View {
 
     @ViewBuilder
     private var systemStatusRow: some View {
-        // Status symbols are Apple's designated Music Haptics symbols
-        // (developer.apple.com/documentation/mediaaccessibility/music-haptics):
-        // .note = active, .note.slash = paused, .exclamationmark.triangle =
-        // unavailable. "Checking" has no designated symbol, so it uses the
-        // note in a secondary style while the availability check is in flight.
         if !haptics.isSupported {
             Label("This device doesn't support haptics.", systemImage: "apple.haptics.and.exclamationmark.triangle")
                 .foregroundStyle(.secondary)

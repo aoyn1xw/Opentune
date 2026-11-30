@@ -1,17 +1,8 @@
 import Foundation
 
-/**
- * An `OpenShareDocument` as a property list (XML or binary) via `PropertyListEncoder`. Lossless,
- * except that XML property lists store dates to the second.
- *
- * An Apple Music / iTunes library export is also an XML property list; it has top-level "Tracks"
- * and "Playlists" keys and is read by `OpenShareAppleMusicXMLCodec` instead.
- */
 package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** True for the binary ("bplist00") variant. */
     package var binary: Bool
 
-    /** Creates the XML or the binary property-list codec. */
     package init(binary: Bool) {
         self.binary = binary
     }
@@ -31,7 +22,6 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
         data.count >= 8 && Array(data.prefix(6)) == binaryMagic
     }
 
-    /** True for an XML property list with the top-level keys of an Apple Music / iTunes library. */
     static func looksLikeAppleMusicLibrary(_ sample: String) -> Bool {
         sample.contains("<plist") && sample.contains("<key>Tracks</key>")
             && (sample.contains("<key>Playlists</key>") || sample.contains("<key>Major Version</key>") || sample.contains("<key>Track ID</key>"))
@@ -64,9 +54,6 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
         } catch {
             throw OpenShareError.malformedFile("it isn't a valid property list.")
         }
-        // "OpenShare" here is the literal on-disk format value every .openshare file must
-        // contain, so the message quotes it verbatim — an intentional exception to the
-        // "Open Share" user-facing naming rule. Do not "fix" the spelling here.
         guard document.format == OpenShareDocument.formatName else {
             throw OpenShareError.malformedFile("its format is “\(String(document.format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
         }

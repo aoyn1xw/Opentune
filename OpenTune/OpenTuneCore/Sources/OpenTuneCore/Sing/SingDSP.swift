@@ -1,35 +1,59 @@
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 
-/**
- * The signal processing Sing owns: STFT / iSTFT, chunking, stem mixing,
- * and 16-bit PCM WAV writing. Pure Swift and Foundation-only, so it
- * builds and tests on Linux as well as on Apple platforms.
- *
- * Deliberately no Accelerate/vDSP fast path in v1: the pure-Swift FFT is
- * slow for a three-minute song (tens of seconds of CPU in the worst case)
- * but it is one code path, identical on every platform, and the Mac gate
- * measures it before anyone optimises. A vDSP FFT behind
- * `#if canImport(Accelerate)` is the named follow-up if the measurement
- * says it is needed — the STFT/iSTFT contract below must not change.
- *
- * Conventions (these are the model's contract — do not change them
- * without updating the catalog and the conversion script):
- * - Periodic Hann window, centered frames (fftSize/2 of zero padding on
- *   each side), hop = fftSize/4, which satisfies constant overlap-add.
- * - Forward FFT uses the e^(-2πi) convention; the inverse scales by 1/N.
- * - A `Spectrogram` holds bins 0...fftSize/2 (the non-redundant half).
- * - iSTFT divides by the summed squared window, so STFT → iSTFT is the
- *   identity up to floating-point error (tested in `SingTests`).
- */
+#if canImport(Accelerate)
+private final class SingFFTSetupCache: @unchecked Sendable {
+    static let shared = SingFFTSetupCache()
+    private let lock = NSLock()
+    private var setups: [Int: FFTSetup] = [:]
 
-// MARK: - FFT
+    deinit {
+        for setup in setups.values {
+            vDSP_destroy_fftsetup(setup)
+        }
+    }
+
+    func setup(forLog2N log2n: Int) -> FFTSetup? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = setups[log2n] {
+            return existing
+        }
+        guard let created = vDSP_create_fftsetup(vDSP_Length(log2n), FFTRadix(kFFTRadix2)) else {
+            return nil
+        }
+        setups[log2n] = created
+        return created
+    }
+}
+#endif
 
 public enum SingFFT {
-    /** In-place radix-2 FFT on split real/imag arrays. `inverse` scales by 1/N. */
     public static func transform(real: inout [Float], imag: inout [Float], inverse: Bool) {
         let n = real.count
-        precondition(n == imag.count && n > 0 && (n & (n - 1)) == 0, "FFT size must be a power of two")
-        // Bit-reversal permutation.
+        guard n == imag.count, n > 0, (n & (n - 1)) == 0 else { return }
+        #if canImport(Accelerate)
+        let log2n = n.trailingZeroBitCount
+        if log2n > 0, let setup = SingFFTSetupCache.shared.setup(forLog2N: log2n) {
+            let direction = FFTDirection(inverse ? kFFTDirection_Inverse : kFFTDirection_Forward)
+            real.withUnsafeMutableBufferPointer { realBuf in
+                imag.withUnsafeMutableBufferPointer { imagBuf in
+                    guard let realBase = realBuf.baseAddress, let imagBase = imagBuf.baseAddress else { return }
+                    var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
+                    vDSP_fft_zip(setup, &split, 1, vDSP_Length(log2n), direction)
+                    if inverse {
+                        var scale = 1.0 / Float(n)
+                        vDSP_vsmul(realBase, 1, &scale, realBase, 1, vDSP_Length(n))
+                        vDSP_vsmul(imagBase, 1, &scale, imagBase, 1, vDSP_Length(n))
+                    }
+                }
+            }
+            return
+        }
+        if n == 1 { return }
+        #endif
         var j = 0
         for i in 1..<n {
             var bit = n >> 1
@@ -43,7 +67,6 @@ public enum SingFFT {
                 imag.swapAt(i, j)
             }
         }
-        // Danielson–Lanczos.
         var length = 2
         while length <= n {
             let angle = (inverse ? 2 : -2) * Float.pi / Float(length)
@@ -58,14 +81,12 @@ public enum SingFFT {
                     let evenI = imag[i + k]
                     let oddR = real[i + k + length / 2]
                     let oddI = imag[i + k + length / 2]
-                    // Multiply the odd term by w.
                     let tR = oddR * wr - oddI * wi
                     let tI = oddR * wi + oddI * wr
                     real[i + k] = evenR + tR
                     imag[i + k] = evenI + tI
                     real[i + k + length / 2] = evenR - tR
                     imag[i + k + length / 2] = evenI - tI
-                    // Advance w.
                     let nextWR = wr * wReal - wi * wImag
                     wi = wr * wImag + wi * wReal
                     wr = nextWR
@@ -84,20 +105,19 @@ public enum SingFFT {
     }
 }
 
-// MARK: - Spectrogram
-
-/** A complex spectrogram: bins 0...fftSize/2, frames in time order, frame-major layout. */
 public struct SingSpectrogram: Sendable {
     public var bins: Int
     public var frames: Int
-    public var real: [Float] // [frame * bins + bin]
+    public var real: [Float]
     public var imag: [Float]
 
     public init(bins: Int, frames: Int) {
-        self.bins = bins
-        self.frames = frames
-        self.real = [Float](repeating: 0, count: bins * frames)
-        self.imag = [Float](repeating: 0, count: bins * frames)
+        let safeBins = max(0, bins)
+        let safeFrames = max(0, frames)
+        self.bins = safeBins
+        self.frames = safeFrames
+        self.real = [Float](repeating: 0, count: safeBins * safeFrames)
+        self.imag = [Float](repeating: 0, count: safeBins * safeFrames)
     }
 
     public subscript(bin: Int, frame: Int) -> (real: Float, imag: Float) {
@@ -110,20 +130,17 @@ public struct SingSpectrogram: Sendable {
 }
 
 public enum SingDSP {
-    /** Periodic Hann window: w[n] = 0.5 - 0.5·cos(2πn/N). */
     public static func hannWindow(size: Int) -> [Float] {
-        (0..<size).map { n in
+        guard size > 0 else { return [] }
+        return (0..<size).map { n in
             0.5 - 0.5 * cos(2 * Float.pi * Float(n) / Float(size))
         }
     }
 
-    /**
-     * Centered STFT of [samples]: `fftSize/2` samples of zero padding on
-     * each side, Hann window, hop [hopSize]. Returns `1 + floor(count / hop)`
-     * frames; the caller pads or truncates to the model's fixed frame width.
-     */
     public static func stft(_ samples: [Float], fftSize: Int, hopSize: Int) -> SingSpectrogram {
-        precondition((fftSize & (fftSize - 1)) == 0, "fftSize must be a power of two")
+        guard fftSize > 0, (fftSize & (fftSize - 1)) == 0, hopSize > 0 else {
+            return SingSpectrogram(bins: max(0, fftSize / 2 + 1), frames: 0)
+        }
         let bins = fftSize / 2 + 1
         let frames = 1 + samples.count / hopSize
         var out = SingSpectrogram(bins: bins, frames: frames)
@@ -133,44 +150,77 @@ public enum SingDSP {
         var imag = [Float](repeating: 0, count: fftSize)
         for frame in 0..<frames {
             let center = frame * hopSize
+            let startIdx = center - pad
+            let endIdx = startIdx + fftSize
+            #if canImport(Accelerate)
+            if startIdx >= 0, endIdx <= samples.count {
+                samples.withUnsafeBufferPointer { sampleBuf in
+                    window.withUnsafeBufferPointer { winBuf in
+                        real.withUnsafeMutableBufferPointer { realBuf in
+                            imag.withUnsafeMutableBufferPointer { imagBuf in
+                                guard let sBase = sampleBuf.baseAddress,
+                                      let wBase = winBuf.baseAddress,
+                                      let rBase = realBuf.baseAddress,
+                                      let iBase = imagBuf.baseAddress else { return }
+                                vDSP_vmul(sBase.advanced(by: startIdx), 1, wBase, 1, rBase, 1, vDSP_Length(fftSize))
+                                vDSP_vclr(iBase, 1, vDSP_Length(fftSize))
+                            }
+                        }
+                    }
+                }
+            } else {
+                for n in 0..<fftSize {
+                    let index = startIdx + n
+                    let value: Float = (index >= 0 && index < samples.count) ? samples[index] : 0
+                    real[n] = value * window[n]
+                    imag[n] = 0
+                }
+            }
+            #else
             for n in 0..<fftSize {
-                let index = center + n - pad
+                let index = startIdx + n
                 let value: Float = (index >= 0 && index < samples.count) ? samples[index] : 0
                 real[n] = value * window[n]
                 imag[n] = 0
             }
+            #endif
             SingFFT.transform(real: &real, imag: &imag, inverse: false)
+            let dstBase = frame * bins
             for bin in 0..<bins {
-                out[bin, frame] = (real[bin], imag[bin])
+                out.real[dstBase + bin] = real[bin]
+                out.imag[dstBase + bin] = imag[bin]
             }
         }
         return out
     }
 
-    /**
-     * Inverse STFT: each frame is inverse-transformed (rebuilding the full
-     * spectrum by conjugate symmetry), windowed again, and overlap-added;
-     * the result is divided by the summed squared window, then the leading
-     * `fftSize/2` padding samples are dropped and the first [length]
-     * samples returned. STFT → iSTFT reconstructs the input (see tests).
-     */
     public static func istft(_ spectrogram: SingSpectrogram, fftSize: Int, hopSize: Int, length: Int) -> [Float] {
-        precondition((fftSize & (fftSize - 1)) == 0, "fftSize must be a power of two")
+        guard length > 0 else { return [] }
+        guard fftSize > 0, (fftSize & (fftSize - 1)) == 0, hopSize > 0 else {
+            return [Float](repeating: 0, count: length)
+        }
         let bins = fftSize / 2 + 1
-        precondition(spectrogram.bins == bins, "spectrogram bins do not match fftSize")
         let frames = spectrogram.frames
+        guard spectrogram.bins == bins, frames > 0 else {
+            return [Float](repeating: 0, count: length)
+        }
         let paddedLength = (frames - 1) * hopSize + fftSize
         var out = [Float](repeating: 0, count: paddedLength)
         var envelope = [Float](repeating: 0, count: paddedLength)
         let window = hannWindow(size: fftSize)
+        var windowSq = [Float](repeating: 0, count: fftSize)
+        #if canImport(Accelerate)
+        vDSP_vsq(window, 1, &windowSq, 1, vDSP_Length(fftSize))
+        #else
+        for n in 0..<fftSize { windowSq[n] = window[n] * window[n] }
+        #endif
         var real = [Float](repeating: 0, count: fftSize)
         var imag = [Float](repeating: 0, count: fftSize)
         for frame in 0..<frames {
-            // Rebuild the full spectrum from the non-redundant half.
+            let srcBase = frame * bins
             for bin in 0..<bins {
-                let (r, i) = spectrogram[bin, frame]
-                real[bin] = r
-                imag[bin] = i
+                real[bin] = spectrogram.real[srcBase + bin]
+                imag[bin] = spectrogram.imag[srcBase + bin]
             }
             for bin in 1..<(fftSize / 2) {
                 real[fftSize - bin] = real[bin]
@@ -178,10 +228,30 @@ public enum SingDSP {
             }
             SingFFT.transform(real: &real, imag: &imag, inverse: true)
             let start = frame * hopSize
+            #if canImport(Accelerate)
+            real.withUnsafeBufferPointer { realBuf in
+                window.withUnsafeBufferPointer { winBuf in
+                    windowSq.withUnsafeBufferPointer { winSqBuf in
+                        out.withUnsafeMutableBufferPointer { outBuf in
+                            envelope.withUnsafeMutableBufferPointer { envBuf in
+                                guard let rBase = realBuf.baseAddress,
+                                      let wBase = winBuf.baseAddress,
+                                      let wSqBase = winSqBuf.baseAddress,
+                                      let oBase = outBuf.baseAddress?.advanced(by: start),
+                                      let eBase = envBuf.baseAddress?.advanced(by: start) else { return }
+                                vDSP_vma(rBase, 1, wBase, 1, oBase, 1, oBase, 1, vDSP_Length(fftSize))
+                                vDSP_vadd(eBase, 1, wSqBase, 1, eBase, 1, vDSP_Length(fftSize))
+                            }
+                        }
+                    }
+                }
+            }
+            #else
             for n in 0..<fftSize {
                 out[start + n] += real[n] * window[n]
-                envelope[start + n] += window[n] * window[n]
+                envelope[start + n] += windowSq[n]
             }
+            #endif
         }
         let pad = fftSize / 2
         var result = [Float](repeating: 0, count: length)
@@ -194,27 +264,51 @@ public enum SingDSP {
         return result
     }
 
-    /** Element-wise add of two same-length signals, clamped to [-1, 1]. */
     public static func add(_ a: [Float], _ b: [Float]) -> [Float] {
-        precondition(a.count == b.count, "mix inputs must have the same length")
-        return zip(a, b).map { min(1, max(-1, $0 + $1)) }
+        let count = min(a.count, b.count)
+        guard count > 0 else { return [] }
+        #if canImport(Accelerate)
+        var out = [Float](repeating: 0, count: count)
+        var low: Float = -1
+        var high: Float = 1
+        a.withUnsafeBufferPointer { aBuf in
+            b.withUnsafeBufferPointer { bBuf in
+                out.withUnsafeMutableBufferPointer { oBuf in
+                    guard let aBase = aBuf.baseAddress, let bBase = bBuf.baseAddress, let oBase = oBuf.baseAddress else { return }
+                    vDSP_vadd(aBase, 1, bBase, 1, oBase, 1, vDSP_Length(count))
+                    vDSP_vclip(oBase, 1, &low, &high, oBase, 1, vDSP_Length(count))
+                }
+            }
+        }
+        return out
+        #else
+        return (0..<count).map { min(1, max(-1, a[$0] + b[$0])) }
+        #endif
     }
 
-    /** Element-wise subtract (mix minus vocals), clamped to [-1, 1]. */
     public static func subtract(_ a: [Float], _ b: [Float]) -> [Float] {
-        precondition(a.count == b.count, "subtract inputs must have the same length")
-        return zip(a, b).map { min(1, max(-1, $0 - $1)) }
+        let count = min(a.count, b.count)
+        guard count > 0 else { return [] }
+        #if canImport(Accelerate)
+        var out = [Float](repeating: 0, count: count)
+        var low: Float = -1
+        var high: Float = 1
+        a.withUnsafeBufferPointer { aBuf in
+            b.withUnsafeBufferPointer { bBuf in
+                out.withUnsafeMutableBufferPointer { oBuf in
+                    guard let aBase = aBuf.baseAddress, let bBase = bBuf.baseAddress, let oBase = oBuf.baseAddress else { return }
+                    vDSP_vsub(bBase, 1, aBase, 1, oBase, 1, vDSP_Length(count))
+                    vDSP_vclip(oBase, 1, &low, &high, oBase, 1, vDSP_Length(count))
+                }
+            }
+        }
+        return out
+        #else
+        return (0..<count).map { min(1, max(-1, a[$0] - b[$0])) }
+        #endif
     }
 }
 
-// MARK: - WAV writing
-
-/**
- * Streams 16-bit PCM WAV (interleaved, little-endian) to disk without
- * holding the whole file in memory. The header is written first with
- * placeholder sizes and patched by `finalize()`. Float samples are
- * clamped to [-1, 1] and rounded — never silently wrapped.
- */
 public final class SingWAVWriter {
     public let url: URL
     public let sampleRate: Double
@@ -224,6 +318,9 @@ public final class SingWAVWriter {
     private var closed = false
 
     public init(url: URL, sampleRate: Double, channels: Int) throws {
+        guard sampleRate > 0, channels > 0 else {
+            throw SingError.undecodableFile("Invalid WAV writer format (sampleRate: \(sampleRate), channels: \(channels)).")
+        }
         self.url = url
         self.sampleRate = sampleRate
         self.channels = channels
@@ -235,25 +332,46 @@ public final class SingWAVWriter {
         try writeHeader(dataBytes: 0)
     }
 
-    /** Appends interleaved Float samples ([left, right, left, right, ...] for stereo). */
     public func append(_ samples: [Float]) throws {
-        guard let handle, !closed else { return }
-        precondition(samples.count % channels == 0, "samples must be whole frames")
+        guard let handle, !closed, !samples.isEmpty else { return }
+        guard channels > 0, samples.count % channels == 0 else {
+            throw SingError.unexpectedModelOutput("PCM sample count (\(samples.count)) is not divisible by channel count (\(channels)).")
+        }
+        #if canImport(Accelerate) && _endian(little)
+        var scaled = [Float](repeating: 0, count: samples.count)
+        var low: Float = -1
+        var high: Float = 1
+        var gain: Float = 32767
+        var pcm16 = [Int16](repeating: 0, count: samples.count)
+        samples.withUnsafeBufferPointer { srcBuf in
+            scaled.withUnsafeMutableBufferPointer { scaledBuf in
+                pcm16.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let sBase = srcBuf.baseAddress,
+                          let scBase = scaledBuf.baseAddress,
+                          let dBase = dstBuf.baseAddress else { return }
+                    vDSP_vclip(sBase, 1, &low, &high, scBase, 1, vDSP_Length(samples.count))
+                    vDSP_vsmul(scBase, 1, &gain, scBase, 1, vDSP_Length(samples.count))
+                    vDSP_vfixr16(scBase, 1, dBase, 1, vDSP_Length(samples.count))
+                }
+            }
+        }
+        let bytes = pcm16.withUnsafeBufferPointer { Data(buffer: $0) }
+        try handle.write(contentsOf: bytes)
+        #else
         var bytes = Data(capacity: samples.count * 2)
         bytes.reserveCapacity(samples.count * 2)
         for sample in samples {
             let clamped = min(1, max(-1, sample))
             var value = Int16((clamped * 32767).rounded())
-            // Avoid the -32768 asymmetry: clamp the one value that overflows Int16's mirror.
             if value == -32768 { value = -32767 }
             var littleEndian = value.littleEndian
             withUnsafeBytes(of: &littleEndian) { bytes.append(contentsOf: $0) }
         }
         try handle.write(contentsOf: bytes)
+        #endif
         framesWritten += Int64(samples.count / channels)
     }
 
-    /** Patches the header sizes and closes the file. */
     public func finalize() throws {
         guard let handle, !closed else { return }
         closed = true
@@ -282,7 +400,7 @@ public final class SingWAVWriter {
         append("WAVE")
         append("fmt ")
         append32(16)
-        append16(1) // PCM
+        append16(1)
         append16(UInt16(channels))
         append32(UInt32(sampleRate))
         append32(byteRate)

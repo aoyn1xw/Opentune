@@ -19,8 +19,6 @@ struct HomeView: View {
     @State private var selectedShelf: ShelfSelection?
     @State private var showingAllRecentlyPlayed = false
 
-    // Local shelves are memoized into @State and recomputed only when the
-    // data they derive from changes — not on every body evaluation.
     @State private var recentlyPlayedEntries: [RecentlyPlayedEntry] = []
     @State private var heavyRotationSongs: [Song] = []
     @State private var topTrackItems: [ShelfItem] = []
@@ -33,7 +31,6 @@ struct HomeView: View {
         recommendedItems = items(for: library.recommendedSongs)
     }
 
-    /** Last 14 days, >= 2 plays, top 20 by play count — the one most-played definition in the app (see RecommendationEngine). */
     private static func topTracks(from history: [PlayRecord]) -> [Song] {
         let cutoff = Date().addingTimeInterval(-14 * 86_400)
         var counts: [String: Int] = [:]
@@ -115,9 +112,6 @@ struct HomeView: View {
                         Button("Refresh") { Task { await load() } }
                     }
                 } else if continuation != nil || loadingMore {
-                    // An explicit footer row, not an invisible sentinel: it
-                    // shows the loading state and, on a failed page, a retry.
-                    // The token is kept until a page succeeds (see loadMore).
                     if loadMoreError {
                         Button("Couldn't load more — Try again") {
                             loadMoreError = false
@@ -158,16 +152,22 @@ struct HomeView: View {
                 .accessibilityLabel("Settings")
             }
         }
-        .refreshable { await load() }
+        .refreshable { await load(forceRefresh: true) }
         .sheet(item: $selectedRecentCollection) { collection in
             RecentCollectionSheet(collection: collection)
         }
         .task {
             recomputeLocalShelves()
-            await library.refreshPersonalizedDiscovery()
-            if shelves.isEmpty {
-                await load()
+            if shelves.isEmpty, let cached = await MusicRepository.cachedHome(allowStale: true) {
+                shelves = cached.shelves
+                continuation = cached.continuation
+                if !cached.isFresh {
+                    Task { await load(forceRefresh: true) }
+                }
+            } else if shelves.isEmpty {
+                await load(forceRefresh: false)
             }
+            await library.refreshPersonalizedDiscovery()
         }
         .onChange(of: library.historyCount) { recomputeLocalShelves() }
         .onChange(of: library.recent) { recomputeLocalShelves() }
@@ -199,7 +199,6 @@ struct HomeView: View {
         .padding(.horizontal)
     }
 
-    /** Shelf items for a list of songs, in order. */
     private func items(for songs: [Song]) -> [ShelfItem] {
         songs.map {
             ShelfItem(
@@ -223,7 +222,7 @@ struct HomeView: View {
         }
     }
 
-    private func load() async {
+    private func load(forceRefresh: Bool = false) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
@@ -231,24 +230,29 @@ struct HomeView: View {
         let online = await NetworkMonitor.shared.isOnline
         isOnline = online
         guard online else {
-            structuredError = .offline
+            if shelves.isEmpty, let cached = await MusicRepository.cachedHome(allowStale: true) {
+                shelves = cached.shelves
+                continuation = cached.continuation
+                structuredError = nil
+            } else if shelves.isEmpty {
+                structuredError = .offline
+            }
             return
         }
 
         do {
-            let page = try await MusicRepository.home()
-            shelves = page.shelves
+            let page = try await MusicRepository.home(forceRefresh: forceRefresh)
+            if shelves != page.shelves { shelves = page.shelves }
             continuation = page.continuation
             structuredError = nil
         } catch {
-            structuredError = StructuredNetworkError.from(error)
+            if shelves.isEmpty {
+                structuredError = StructuredNetworkError.from(error)
+            }
         }
     }
 
     private func loadMore() async {
-        // The token is kept until a page succeeds: a failed page leaves the
-        // token in place and surfaces a retryable footer instead of silently
-        // ending pagination.
         guard let token = continuation, !loading, !loadingMore else { return }
         loadingMore = true
         defer { loadingMore = false }
@@ -262,8 +266,6 @@ struct HomeView: View {
             loadMoreError = true
         }
     }
-
-    // MARK: - Recently Played Grouping
 
     private var recentlyPlayedShelf: some View {
         ShelfSection(title: "Recently Played", seeAll: { showingAllRecentlyPlayed = true }) {
@@ -304,8 +306,6 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
-                        // Play/Shuffle only: the navigation items duplicated
-                        // the tap (open album / view played tracks).
                         Button {
                             player.play(collection.songs, from: 0)
                         } label: {
@@ -455,7 +455,6 @@ struct RecentCollectionCard: View {
     }
 }
 
-/** A shelf's full list, opened from its "See All": the shelf title, its items, and the songs they play from (nil for provider shelves, where a card plays just itself). */
 private struct ShelfSelection: Identifiable {
     let id = UUID()
     let title: String
@@ -463,7 +462,6 @@ private struct ShelfSelection: Identifiable {
     let songs: [Song]?
 }
 
-/** The full Recently Played list: songs play in place, albums open the album or the played-tracks sheet. */
 private struct RecentlyPlayedListView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library

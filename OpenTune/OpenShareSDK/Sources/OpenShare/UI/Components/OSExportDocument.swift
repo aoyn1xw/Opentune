@@ -3,7 +3,6 @@ import OpenShareCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/** An encoded playlist file handed to the system's export sheet. */
 struct OSExportDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.data]
 
@@ -21,7 +20,6 @@ struct OSExportDocument: FileDocument {
         FileWrapper(regularFileWithContents: file.data)
     }
 
-    /** The content type to save as: the codec's identifier when the system knows it, otherwise by extension. */
     var contentType: UTType {
         let codec = OpenShareSerialization.codec(for: file.format)
         if let identifier = codec?.typeIdentifier, let type = UTType(identifier) { return type }
@@ -30,7 +28,6 @@ struct OSExportDocument: FileDocument {
     }
 }
 
-/** The formats "Export Open Share File" offers, in menu order. */
 enum OSExportFormat: String, CaseIterable, Identifiable {
     case openShare, xml, csv, json, propertyList
 

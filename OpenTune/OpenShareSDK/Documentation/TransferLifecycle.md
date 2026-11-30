@@ -251,9 +251,7 @@ What the resumed run does before processing the remaining tracks:
 - **Reconciliation.** Every Done item is checked against the playlist's real contents (as a
   multiset of identifiers). Items the playlist does not contain return to Queued.
 
-Then the Queued tracks are processed as in a normal run, into the same playlist. The recovery
-tests in `Tests/OpenShareCoreTests/Transfer/TransferRecoveryTests.swift` exercise these cases
-against an in-memory destination.
+Then the Queued tracks are processed as in a normal run, into the same playlist.
 
 Recovery depends on the adapter reporting the truth from `playlists()` and
 `trackIDs(inPlaylist:)`; see [Destination adapters](DestinationAdapters.md#idempotency-and-recovery).

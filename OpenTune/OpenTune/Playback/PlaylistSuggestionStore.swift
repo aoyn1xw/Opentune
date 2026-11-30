@@ -1,27 +1,11 @@
 import Foundation
 import OpenTuneCore
 
-/**
- * The "Add to {playlist}" suggestions, generated ahead of time and kept on disk.
- *
- * Generating them means a catalogue search (and, where available, an on-device
- * model pass), which used to start only when a playlist was opened and scrolled
- * to the bottom — the listener watched a spinner every time. Now:
- *
- * - the last results for every playlist are loaded from the cache file when the
- *   app starts, so a playlist shows its suggestions on the first frame;
- * - `prewarm()` runs once per launch, in the background, and (re)generates the
- *   playlists whose results are missing, older than a day, or used up;
- * - results are real catalogue tracks from Library Intelligence, exactly as
- *   before — nothing here invents content, it only remembers it.
- */
 @MainActor
 final class PlaylistSuggestionStore: ObservableObject {
-    /** One playlist's remembered suggestions. Additive-only, like the library's models. */
     struct Entry: Codable, Equatable {
         var pool: [Song]
         var generatedAt: Date
-        /** Which prompt variant produced the newest part of the pool; Refresh rotates it. */
         var variant: Int
 
         init(pool: [Song], generatedAt: Date, variant: Int) {
@@ -38,27 +22,18 @@ final class PlaylistSuggestionStore: ObservableObject {
         }
     }
 
-    /** How a fresh result is combined with what is already remembered. */
     enum Merge {
-        /** Start over with the new result (background prewarm: nobody is looking). */
         case replace
-        /** Keep the current order and add new songs after it (the section is on screen). */
         case append
     }
 
     @Published private(set) var entries: [String: Entry] = [:]
-    /** Playlists whose suggestions are being generated right now. */
     @Published private(set) var loading: Set<String> = []
 
-    /** Suggestions older than this are regenerated at the next launch. */
     static let maxAge: TimeInterval = 24 * 3600
-    /** A used-up pool is topped up at launch at most this often, so a playlist the catalogue has nothing more for isn't re-queried every launch. */
     private static let retryInterval: TimeInterval = 3600
-    /** How many suggestions a playlist section shows at once. */
     static let pageSize = 5
-    /** The most playlists prewarmed per launch, newest first. */
     private static let prewarmLimit = 40
-    /** The most songs remembered per playlist. */
     private static let poolLimit = 60
 
     private let library: Library
@@ -79,15 +54,6 @@ final class PlaylistSuggestionStore: ObservableObject {
         }
     }
 
-    // MARK: - Reading
-
-    /**
-     * The remembered suggestions for [playlist] that it doesn't already hold,
-     * in order. Alternate versions of a song in the playlist (same title and
-     * artist under another id) are never suggested. Songs in [keeping] stay
-     * even though they are in the playlist now — the section shows them as
-     * "Added" for the rest of the visit.
-     */
     func candidates(for playlist: LocalPlaylist, keeping: Set<String> = [], excluding: Set<String> = []) -> [Song] {
         guard let pool = entries[playlist.id]?.pool, !pool.isEmpty else { return [] }
         let inPlaylist = Set(playlist.songs.map(\.videoId))
@@ -102,47 +68,49 @@ final class PlaylistSuggestionStore: ObservableObject {
 
     func isLoading(_ playlistId: String) -> Bool { loading.contains(playlistId) }
 
-    // MARK: - Generating
+    func diskUsageBytes() -> Int64 {
+        Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    }
 
-    /**
-     * Once per launch: generates suggestions for every playlist that has none,
-     * whose results are older than `maxAge`, or that has fewer than a page left.
-     * Sequential and low priority, so it never competes with launch or playback.
-     */
+    func clearCache() {
+        saveTask?.cancel()
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+        loading.removeAll()
+        entries.removeAll()
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
     func prewarm() async {
         guard !didPrewarm else { return }
         didPrewarm = true
-        // Let launch, the first screen and session restore settle first.
         try? await Task.sleep(for: .seconds(2))
         guard await NetworkMonitor.shared.isOnline else {
-            // Offline at launch: try again the next time something asks.
+            didPrewarm = false
+            return
+        }
+        guard await BackgroundWorkCoordinator.shared.shouldAllowHeavyBackgroundAI() else {
             didPrewarm = false
             return
         }
         pruneDeletedPlaylists()
         for playlist in library.playlists.prefix(Self.prewarmLimit) where !playlist.songs.isEmpty {
             if Task.isCancelled { return }
+            guard await BackgroundWorkCoordinator.shared.shouldAllowHeavyBackgroundAI() else { return }
             guard let entry = entries[playlist.id] else {
-                await generate(for: playlist.id, merge: .replace)
+                await generate(for: playlist.id, merge: .replace, backgroundPrewarm: true)
                 continue
             }
             let age = Date().timeIntervalSince(entry.generatedAt)
             if age > Self.maxAge {
-                await generate(for: playlist.id, merge: .replace)
+                await generate(for: playlist.id, merge: .replace, backgroundPrewarm: true)
             } else if candidates(for: playlist).count < Self.pageSize, age > Self.retryInterval {
-                // Used up rather than old: the same prompt would return the
-                // same songs, so move to the next variant and add to the pool.
-                await generate(for: playlist.id, merge: .append, rotate: true)
+                await generate(for: playlist.id, merge: .append, rotate: true, backgroundPrewarm: true)
             }
         }
     }
 
-    /**
-     * Generates suggestions for one playlist and remembers them. Calls for a
-     * playlist that is already generating join the request in flight.
-     * [rotate] moves to the next prompt variant, so Refresh finds different songs.
-     */
-    func generate(for playlistId: String, merge: Merge, rotate: Bool = false) async {
+    func generate(for playlistId: String, merge: Merge, rotate: Bool = false, backgroundPrewarm: Bool = false) async {
         if let running = inFlight[playlistId] {
             await running.value
             return
@@ -151,16 +119,17 @@ final class PlaylistSuggestionStore: ObservableObject {
         let variant = (entries[playlistId]?.variant ?? -1) + (rotate || entries[playlistId] == nil ? 1 : 0)
         let prompt = Self.prompt(for: playlist, variant: max(variant, 0))
         let store = library.intelligenceStore
+        let priority: BackgroundWorkPriority = backgroundPrewarm ? .aiAndTranslation : .userRequested
 
         loading.insert(playlistId)
         let task = Task { [weak self] in
-            // The search itself is nonisolated: network and scoring run off the main actor.
-            let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: store)
+            let result = await Task.detached(priority: backgroundPrewarm ? .utility : .userInitiated) {
+                await LibraryIntelligence.searchWithIntelligence(prompt, in: store, priority: priority)
+            }.value
             let fresh = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
             guard let self else { return }
             self.loading.remove(playlistId)
             self.inFlight[playlistId] = nil
-            // An empty answer (offline, nothing found) never wipes results that are still good.
             guard !fresh.isEmpty else { return }
             var pool: [Song]
             switch merge {
@@ -181,7 +150,6 @@ final class PlaylistSuggestionStore: ObservableObject {
         await task.value
     }
 
-    /** Forgets suggestions for playlists that no longer exist. */
     private func pruneDeletedPlaylists() {
         let alive = Set(library.playlists.map(\.id))
         let stale = entries.keys.filter { !alive.contains($0) }
@@ -190,7 +158,6 @@ final class PlaylistSuggestionStore: ObservableObject {
         scheduleSave()
     }
 
-    /** Writes the cache file off the main actor, once per burst of changes. */
     private func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -205,7 +172,6 @@ final class PlaylistSuggestionStore: ObservableObject {
         }
     }
 
-    /** A prompt Library Intelligence can answer from the catalogue. Variants rotate the seed artist so Refresh finds new songs. */
     private static func prompt(for playlist: LocalPlaylist, variant: Int) -> String {
         let artists = Array(
             Dictionary(grouping: playlist.songs, by: \.artist)

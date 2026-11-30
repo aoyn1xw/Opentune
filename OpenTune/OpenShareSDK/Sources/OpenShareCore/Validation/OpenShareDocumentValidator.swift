@@ -1,20 +1,14 @@
 import Foundation
 
-/** One problem found in a document. */
 public struct OpenShareValidationIssue: Sendable, Hashable, Codable {
-    /** Errors make a document invalid; warnings don't. */
     public enum Severity: String, Sendable, Codable {
         case error, warning
     }
 
-    /** Whether the problem makes the document invalid. */
     package var severity: Severity
-    /** A plain-language description; never contains the document's values for credential keys. */
     public var message: String
-    /** Where the problem is, e.g. "playlist.tracks[3].title". */
     public var path: String?
 
-    /** Creates an issue. */
     public init(severity: Severity, message: String, path: String? = nil) {
         self.severity = severity
         self.message = message
@@ -22,45 +16,26 @@ public struct OpenShareValidationIssue: Sendable, Hashable, Codable {
     }
 }
 
-/** Everything the validator found. */
 public struct OpenShareValidationReport: Sendable, Hashable {
-    /** Every issue, errors and warnings, in document order. */
     package var issues: [OpenShareValidationIssue]
 
-    /** Creates a report. */
     public init(issues: [OpenShareValidationIssue] = []) {
         self.issues = issues
     }
 
-    /** True when there are no errors (warnings are allowed). */
     public var isValid: Bool { !issues.contains { $0.severity == .error } }
-    /** The issues that make the document invalid. */
     public var errors: [OpenShareValidationIssue] { issues.filter { $0.severity == .error } }
-    /** The issues that don't. */
     public var warnings: [OpenShareValidationIssue] { issues.filter { $0.severity == .warning } }
 }
 
-/**
- * Checks a document against the OpenShare schema rules: format name and version, titles, unique
- * track ids, positions, durations, ISRC shape, http(s)-only URLs, no credentials in metadata,
- * and the integrity digest.
- */
 package enum OpenShareDocumentValidator {
-    /** At most this many issues are listed; a final warning says when more were left out. */
     package static let maxReportedIssues = 200
 
-    /** Metadata keys that hold credentials, compared without case, "_" or "-". */
     package static let credentialKeys: Set<String> = [
         "token", "secret", "password", "passwd", "authorization", "refreshtoken", "accesstoken", "idtoken",
         "clientsecret", "apikey", "bearer", "cookie", "sessionid", "session", "auth",
     ]
 
-    /**
-     * Shapes a credential value takes in free text: a credential key carrying a value
-     * (`access_token=…`, `"password": "…"`), a bearer token, a JWT (three long base64url
-     * segments) or a known token prefix (`sk-…`, `ghp_…`, `xox…-…`, `AKIA…`). Matched text
-     * is never copied into an issue.
-     */
     private static let credentialValuePatterns: [NSRegularExpression] = {
         let patterns = [
             #"(?i)(?:access_token|refresh_token|id_token|client_secret|code_verifier|api[_-]?key|password|passwd|authorization|bearer|cookie|session(?:_?id)?|secret|token)\s*[:=]\s*[^\s,;\"']{4,}"#,
@@ -71,25 +46,21 @@ package enum OpenShareDocumentValidator {
         return patterns.compactMap { try? NSRegularExpression(pattern: $0) }
     }()
 
-    /** True when [text] contains a value shaped like a credential. */
     package static func looksLikeCredentialValue(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
         let range = NSRange(text.startIndex..., in: text)
         return credentialValuePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
     }
 
-    /** Validates a document. */
     package static func validate(_ document: OpenShareDocument) -> OpenShareValidationReport {
         validate(document, checkingIntegrity: true)
     }
 
-    /** Throws `OpenShareError.validationFailed(messages)` when there are errors. */
     package static func requireValid(_ document: OpenShareDocument) throws {
         let errors = validate(document).errors
         if !errors.isEmpty { throw OpenShareError.validationFailed(errors.map(describe)) }
     }
 
-    /** Validates raw bytes of an `.openshare` file (parses, migrates, validates). */
     package static func validate(data: Data) -> OpenShareValidationReport {
         do {
             let decoded = try OpenShareDocumentMigrator.decode(data)
@@ -102,14 +73,12 @@ package enum OpenShareDocumentValidator {
         }
     }
 
-    /** True when a metadata key names a credential ("token", "client_secret", "Authorization", "spotifyAccessToken"…). */
     package static func isCredentialKey(_ key: String) -> Bool {
         let normalized = String(key.lowercased().unicodeScalars.filter { $0 != "_" && $0 != "-" && $0 != " " && $0 != "." })
         if credentialKeys.contains(normalized) { return true }
         return normalized.hasSuffix("token") || normalized.hasSuffix("secret") || normalized.hasSuffix("password")
     }
 
-    /** Errors for credential-looking metadata keys anywhere in the document; empty when there are none. */
     package static func credentialIssues(in document: OpenShareDocument) -> [OpenShareValidationIssue] {
         var collector = Collector()
         checkCredentials(document.playlist.metadata, path: "playlist.metadata", into: &collector)
@@ -120,7 +89,6 @@ package enum OpenShareDocumentValidator {
         return collector.issues
     }
 
-    /** Errors for credential-looking values in free-text fields and metadata values anywhere in the document. Metadata keys are covered by `credentialIssues(in:)`; this covers the values. */
     private static func checkFreeTextCredentials(_ document: OpenShareDocument, into c: inout Collector) {
         let playlist = document.playlist
         checkCredentialValues(playlist.title, "playlist.title", &c)
@@ -167,16 +135,12 @@ package enum OpenShareDocumentValidator {
         }
     }
 
-    /** "message (path)". */
     static func describe(_ issue: OpenShareValidationIssue) -> String {
         issue.path.map { "\(issue.message) (\($0))" } ?? issue.message
     }
 
     static func validate(_ document: OpenShareDocument, checkingIntegrity: Bool) -> OpenShareValidationReport {
         var c = Collector()
-        // "OpenShare" here is the literal on-disk format value every .openshare file must
-        // contain, so the message quotes it verbatim — an intentional exception to the
-        // "Open Share" user-facing naming rule. Do not "fix" the spelling here.
         if document.format != OpenShareDocument.formatName {
             c.error("The format must be “\(OpenShareDocument.formatName)”.", "format")
         }
@@ -278,7 +242,6 @@ package enum OpenShareDocumentValidator {
         }
     }
 
-    /** Gathers issues up to the cap. */
     private struct Collector {
         var issues: [OpenShareValidationIssue] = []
         var dropped = 0
@@ -287,7 +250,6 @@ package enum OpenShareDocumentValidator {
         mutating func warning(_ message: String, _ path: String?) { add(.warning, message, path) }
 
         private mutating func add(_ severity: OpenShareValidationIssue.Severity, _ message: String, _ path: String?) {
-            // Errors are never crowded out by warnings: a warning past the cap is dropped, an error replaces nothing but is kept.
             if issues.count >= OpenShareDocumentValidator.maxReportedIssues, severity == .warning || issues.count >= OpenShareDocumentValidator.maxReportedIssues * 2 {
                 dropped += 1
                 return

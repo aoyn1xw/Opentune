@@ -1,12 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * Settings › Lyrics. Drives the real `LyricsTranslationManager` (W2c) —
- * the `@AppStorage` keys below are the manager's own key constants, not
- * copies. Nothing here is a mock: translation runs on-device with Apple's
- * Translation framework, and the cache lives in Application Support.
- */
 struct LyricsSettingsView: View {
     @AppStorage("lyrics.fontSize") private var lyricsSize = LyricsFontSize.medium.rawValue
     @AppStorage("player.lyricsPreview") private var lyricsPreview = true
@@ -27,7 +21,6 @@ struct LyricsSettingsView: View {
         )
     }
 
-    /** Empty identifier = the system language, matching the manager. */
     private var effectiveTarget: Locale.Language {
         if targetLanguageId.isEmpty {
             return Locale.Language(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)

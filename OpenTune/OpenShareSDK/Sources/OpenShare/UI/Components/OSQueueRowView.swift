@@ -2,13 +2,8 @@
 import OpenShareCore
 import SwiftUI
 
-/**
- * One song in the live queue: artwork, title, artist, album, position and its state as
- * symbol + label + color. Observes only its own row object.
- */
 struct OSQueueRowView: View {
     @ObservedObject var row: OSQueueRow
-    /** Offered on rows in the Error state when the transfer isn't running. */
     var onRetry: (() -> Void)?
 
     @State private var isExpanded = false
@@ -25,8 +20,6 @@ struct OSQueueRowView: View {
                     .accessibilityHidden(true)
                 OSArtworkView(url: item.destinationTrack?.artworkURL ?? item.track.artwork?.url, size: OSMetrics.rowArtwork)
                 VStack(alignment: .leading, spacing: 2) {
-                    // Only the header text is one VoiceOver element: the expanded details below
-                    // (including its Retry button) stay separate so they remain reachable.
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.track.title)
                             .font(.body)
@@ -48,8 +41,6 @@ struct OSQueueRowView: View {
                     .accessibilityLabel(accessibilityLabel)
                     .accessibilityHint(expansionHint)
                     .accessibilityAddTraits(isExpandable ? .isButton : [])
-                    // Expanded details live inside the text column, so they align with the
-                    // title by construction instead of a hand-computed leading inset.
                     if isExpanded, isExpandable {
                         expandedDetails
                     }
@@ -72,7 +63,6 @@ struct OSQueueRowView: View {
         return artist.isEmpty ? album : "\(artist) · \(album)"
     }
 
-    /** The line under the metadata: the current operation, the matched track, or the failure. */
     private var detail: String? {
         switch item.state {
         case .queued:
@@ -88,13 +78,11 @@ struct OSQueueRowView: View {
         }
     }
 
-    /** The evidence for the match that was accepted, found by the committed destination track. */
     private var acceptedEvidence: OpenShareVerificationEvidence? {
         guard item.state == .done, let destinationID = item.destinationTrack?.id else { return nil }
         return item.candidates.first { $0.track.id == destinationID }?.evidence
     }
 
-    /** A row expands when there is verification detail to show: an error, or a Done row with a classification or evidence. */
     private var isExpandable: Bool {
         switch item.state {
         case .error: return true
@@ -123,7 +111,6 @@ struct OSQueueRowView: View {
         }
     }
 
-    /** The accepted match's classification and per-signal evidence. The accepted candidate rides in `candidates` (it is the best one), so its evidence is found by the committed destination track. */
     private var expandedDone: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             if let classification = item.classification {

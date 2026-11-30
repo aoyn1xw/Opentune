@@ -1,190 +1,241 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * Settings › Downloads & Storage. Surfaces the S3 download engine: live
- * queue states, the failed list with retry, and real storage numbers.
- * Keys unchanged from the old single-page Settings.
- */
 struct DownloadsSettingsView: View {
     @EnvironmentObject private var library: Library
+    @ObservedObject private var observer = DownloadProgressObserver.shared
 
     @AppStorage("downloads.wifiOnly") private var wifiOnlyDownloads = false
 
     @State private var storageBytes: Int64 = 0
-    @State private var jobs: [DownloadJob] = []
-    @State private var counts: DownloadManager.Counts?
     @State private var cleanupMessage: String?
     @State private var confirmClearDownloads = false
-
-    private var activeJobs: [DownloadJob] {
-        jobs.filter { [.queued, .resolving, .downloading, .verifying, .paused].contains($0.state) }
-    }
-
-    private var failedJobs: [DownloadJob] {
-        jobs.filter { $0.state == .failed }
-    }
 
     var body: some View {
         Form {
             Section {
                 Toggle("Download over Wi-Fi only", isOn: $wifiOnlyDownloads)
 
-                LabeledContent("Storage used") {
-                    Text(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
+                LabeledContent("Downloaded Music") {
+                    Text(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file))
                         .foregroundStyle(AppTheme.subtle)
                         .monospacedDigit()
                 }
 
-                LabeledContent("Downloaded songs") {
+                LabeledContent("Downloaded Songs") {
                     Text("\(library.downloads.count)")
                         .foregroundStyle(AppTheme.subtle)
                         .monospacedDigit()
                 }
+
+                LabeledContent("Total Library Storage") {
+                    Text(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
             }
 
-            if !activeJobs.isEmpty {
-                Section("Downloading") {
-                    ForEach(activeJobs) { job in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(job.song.title)
-                                .lineLimit(1)
-                            Text(job.song.artist)
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.subtle)
-                                .lineLimit(1)
+            if !observer.batches.isEmpty {
+                Section("Active Batches") {
+                    ForEach(observer.batches) { batch in
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(job.state.displayName)
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.subtle)
+                                Text(batch.title)
+                                    .font(.subheadline.weight(.semibold))
                                 Spacer()
-                                if let expected = job.expectedBytes, expected > 0 {
-                                    Text(ByteCountFormatter.string(fromByteCount: job.bytesWritten, countStyle: .file))
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.subtle)
-                                        .monospacedDigit()
-                                }
+                                Text("\(batch.completedTracks) of \(batch.totalTracks)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(AppTheme.subtle)
                             }
-                            if job.expectedBytes != nil {
-                                ProgressView(value: job.progress)
+                            if let fraction = batch.byteFraction {
+                                ProgressView(value: fraction)
+                                    .tint(AppTheme.accent)
                             } else {
-                                ProgressView()
-                            }
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                library.cancelDownload(job.videoId)
-                                Task { await refreshJobs() }
-                            } label: {
-                                Label("Cancel", systemImage: "xmark")
+                                ProgressView(value: Double(batch.completedTracks), total: Double(max(1, batch.totalTracks)))
+                                    .tint(AppTheme.accent)
                             }
                         }
                     }
                 }
             }
 
-            if !failedJobs.isEmpty {
-                Section("Failed") {
-                    ForEach(failedJobs) { job in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(job.song.title)
-                                .lineLimit(1)
-                            Text(job.song.artist)
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.subtle)
-                                .lineLimit(1)
-                            if let error = job.lastError {
-                                Text(error)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                            }
-                            Text("Attempt \(job.attempts) of \(DownloadManager.maxAttemptsPerJob)")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.subtle)
-                        }
-                        .swipeActions {
-                            Button {
-                                library.download(job.song)
-                                Task { await refreshJobs() }
-                            } label: {
-                                Label("Retry", systemImage: "arrow.clockwise")
-                            }
-                            .tint(.accentColor)
+            if !observer.activeJobs.isEmpty || !observer.queuedJobs.isEmpty || !observer.pausedJobs.isEmpty {
+                Section {
+                    ForEach(observer.activeJobs + observer.queuedJobs + observer.pausedJobs) { job in
+                        settingsJobRow(job)
+                    }
+                } header: {
+                    HStack {
+                        Text("Transfer Queue")
+                        Spacer()
+                        if !observer.activeJobs.isEmpty || !observer.queuedJobs.isEmpty {
+                            Button("Pause All") { observer.pauseAll() }
+                                .font(.caption.weight(.semibold))
+                        } else if !observer.pausedJobs.isEmpty {
+                            Button("Resume All") { observer.resumeAll() }
+                                .font(.caption.weight(.semibold))
                         }
                     }
+                }
+            }
 
-                    Button("Retry all failed") {
-                        library.retryFailedDownloads()
-                        Task { await refreshJobs() }
+            if !observer.failedJobs.isEmpty {
+                Section {
+                    ForEach(observer.failedJobs) { job in
+                        settingsJobRow(job)
                     }
+                    Button("Retry All Failed") {
+                        observer.retryFailed()
+                    }
+                } header: {
+                    Text("Failed Downloads")
                 }
             }
 
             Section {
                 Button {
-                    let before = library.storageUsageBytes
-                    library.cleanupStorage()
-                    refreshStorage()
-                    let freed = max(0, before - storageBytes)
-                    cleanupMessage = freed == 0
-                        ? String(localized: "No orphaned files found.")
-                        : String(localized: "Freed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)).")
+                    Task {
+                        let before = library.storageUsageBytes
+                        await library.cleanupStorageAsync()
+                        refreshStorage()
+                        let freed = max(0, before - storageBytes)
+                        cleanupMessage = freed == 0
+                            ? String(localized: "No orphaned files found.")
+                            : String(localized: "Freed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)).")
+                    }
                 } label: {
-                    Label("Clean up orphaned files", systemImage: "sparkles")
+                    Label("Reconcile & Clean Orphaned Files", systemImage: "checkmark.shield")
                 }
 
-                // Always rendered, so the result never shifts the layout.
-                Text(cleanupMessage ?? "Removes partial downloads and files the library no longer references.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.subtle)
-
-                Button("Clear finished downloads") {
-                    library.clearFinishedDownloads()
-                    Task { await refreshJobs() }
+                Button("Clear Finished Queue History") {
+                    observer.clearFinished()
                 }
-                .disabled((counts?.completed ?? 0) == 0 && (counts?.cancelled ?? 0) == 0)
+                .disabled(observer.counts.completed == 0 && observer.counts.cancelled == 0)
 
                 Button(role: .destructive) {
                     confirmClearDownloads = true
                 } label: {
-                    Label("Clear all downloads", systemImage: "trash")
+                    Label("Remove All Downloaded Music", systemImage: "trash")
                 }
                 .disabled(library.downloads.isEmpty)
             } footer: {
-                Text("Downloads are kept in a persistent queue: a batch survives relaunch, retries on failure, and resumes partial files instead of starting over.")
+                Text(cleanupMessage ?? "Downloads are validated as playable audio before being marked offline-ready and survive app relaunches.")
             }
         }
         .navigationTitle("Downloads & Storage")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             refreshStorage()
-            await refreshJobs()
+            await observer.reload()
         }
-        .confirmationDialog("Clear all downloaded songs?", isPresented: $confirmClearDownloads, titleVisibility: .visible) {
-            Button("Clear Downloads", role: .destructive) {
-                library.cancelAllDownloads()
-                for download in library.downloads {
-                    library.removeDownload(download.song.videoId)
-                }
+        .onChange(of: library.downloads.count) {
+            refreshStorage()
+        }
+        .confirmationDialog("Remove all downloaded songs?", isPresented: $confirmClearDownloads, titleVisibility: .visible) {
+            Button("Remove Downloads", role: .destructive) {
+                observer.cancelAll()
+                library.removeDownloads(library.downloads.map(\.song.videoId))
                 refreshStorage()
-                Task { await refreshJobs() }
             }
+        }
+    }
+
+    private func settingsJobRow(_ job: DownloadJob) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            Artwork(url: job.song.thumbnailUrl)
+                .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(job.song.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Text(jobStatusText(job))
+                    .font(.caption)
+                    .foregroundStyle(job.state == .failed ? AppTheme.destructive : AppTheme.subtle)
+                    .lineLimit(2)
+
+                if job.state == .downloading {
+                    if let expected = job.expectedBytes, expected > 0 {
+                        ProgressView(value: job.progress)
+                            .tint(AppTheme.accent)
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                if job.state == .paused {
+                    Button { observer.resume(job.videoId) } label: {
+                        Label("Resume", systemImage: "play.fill")
+                    }
+                } else if job.state.isActiveOrQueued {
+                    Button { observer.pause(job.videoId) } label: {
+                        Label("Pause", systemImage: "pause.fill")
+                    }
+                }
+                if job.state == .queued && job.priority < .high {
+                    Button { observer.prioritize(job.videoId) } label: {
+                        Label("Prioritize Download", systemImage: "arrow.up.to.line")
+                    }
+                }
+                if job.state == .failed {
+                    Button { observer.retry(job.videoId) } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
+                }
+                if job.state != .completed && job.state != .cancelled {
+                    Button(role: .destructive) { observer.cancel(job.videoId) } label: {
+                        Label("Cancel", systemImage: "xmark.circle")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(AppTheme.subtle)
+                    .frame(width: 30, height: 30)
+            }
+        }
+    }
+
+    private func jobStatusText(_ job: DownloadJob) -> String {
+        switch job.state {
+        case .queued:
+            return job.priority == .high ? "Queued (High Priority)" : "Queued"
+        case .resolving:
+            return "Resolving stream…"
+        case .downloading:
+            let transferred = ByteCountFormatter.string(fromByteCount: job.bytesWritten, countStyle: .file)
+            if let expected = job.expectedBytes, expected > 0 {
+                let total = ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
+                return "\(transferred) of \(total) (\(Int(job.progress * 100))%)"
+            }
+            return job.bytesWritten > 0 ? "\(transferred) downloaded…" : "Downloading…"
+        case .paused:
+            return job.pausedByUser ? "Paused" : (job.lastError ?? "Waiting for connection…")
+        case .verifying:
+            return "Verifying audio file…"
+        case .completed:
+            return "Downloaded"
+        case .failed:
+            let title = job.failureCategory?.displayTitle ?? "Failed"
+            if let err = job.lastError, !err.isEmpty {
+                return "\(title) — \(err)"
+            }
+            return title
+        case .cancelled:
+            return "Cancelled"
         }
     }
 
     private func refreshStorage() {
         storageBytes = library.storageUsageBytes
     }
-
-    private func refreshJobs() async {
-        jobs = await library.downloadJobs()
-        counts = await library.downloadCounts()
-        refreshStorage()
-    }
 }
 
 extension DownloadJobState {
-    /** User-facing name; the UI never shows the enum's raw value. */
     var displayName: String {
         switch self {
         case .queued: return String(localized: "Queued")

@@ -1,29 +1,8 @@
 import Foundation
 
-/**
- * Downloads, verifies, and stores Sing's Core ML models, on demand.
- *
- * Models are never bundled with the app and never downloaded silently:
- * the user asks for one (or Sing asks, once, when first used), sees its
- * size first, and the download is verified before it is kept. Downloads
- * are resumable — a partial file survives an interruption and the next
- * attempt continues from the bytes already on disk (HTTP Range).
- *
- * Integrity follows the Vitrine pattern (R1 §1): a file is kept only if
- * its size matches AND its SHA-256 matches the catalog. A mismatch deletes
- * the file and throws `.hashMismatch`; nothing unverified is ever loaded.
- * Small package-metadata files (a `.mlpackage` Manifest.json) carry no
- * published hash and are verified by exact size plus the package loading.
- *
- * Layout: `Application Support/OpenTune/SingModels/<model-id>/`, one
- * folder per model, plus a `download.json` sidecar written only after
- * every file verified. The engine compiles a `.mlpackage` into
- * `compiled.mlmodelc` next to it on first use.
- */
 public final class SingModelManager: @unchecked Sendable {
     public static let shared = SingModelManager()
 
-    /** What the UI shows for one model. */
     public enum ModelState: Equatable, Sendable {
         case notDownloaded
         case downloading(progress: Double)
@@ -34,7 +13,7 @@ public final class SingModelManager: @unchecked Sendable {
     private struct DownloadSidecar: Codable {
         var modelID: SingModelID
         var downloadedAt: Date
-        var files: [String: String] // relativePath -> sha256 hex (or "size:<bytes>" for size-only files)
+        var files: [String: String]
     }
 
     private let baseDirectory: URL
@@ -42,12 +21,15 @@ public final class SingModelManager: @unchecked Sendable {
     private let lock = NSLock()
     private var downloadTasks: [SingModelID: Task<Void, Error>] = [:]
     private var downloadProgress: [SingModelID: Double] = [:]
+    private var lastReportedProgress: [SingModelID: Double] = [:]
+    private var lastProgressEmitTime: [SingModelID: TimeInterval] = [:]
     private var downloadErrors: [SingModelID: SingError] = [:]
 
-    /** 1 MiB chunks: small enough to report progress, large enough to be efficient. */
     private static let chunkSize: Int64 = 1024 * 1024
+    private static let progressMinInterval: TimeInterval = 0.1
+    private static let progressMinDelta: Double = 0.01
 
-    public init(baseDirectory: URL? = nil, session: URLSession = .shared) {
+    public init(baseDirectory: URL? = nil, session: URLSession = OpenTuneNetwork.mediaSession) {
         let base = baseDirectory ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OpenTune", isDirectory: true)
@@ -55,8 +37,6 @@ public final class SingModelManager: @unchecked Sendable {
         self.session = session
         try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
     }
-
-    // MARK: Locations
 
     public var modelsDirectory: URL {
         baseDirectory.appendingPathComponent("SingModels", isDirectory: true)
@@ -66,7 +46,6 @@ public final class SingModelManager: @unchecked Sendable {
         modelsDirectory.appendingPathComponent(id.rawValue, isDirectory: true)
     }
 
-    /** The `.mlpackage` directory for [id], when the model is downloaded. */
     public func packageURL(for id: SingModelID) -> URL? {
         let dir = modelDirectory(for: id)
         guard let contents = try? FileManager.default.contentsOfDirectory(
@@ -75,14 +54,10 @@ public final class SingModelManager: @unchecked Sendable {
         return contents.first { $0.pathExtension == "mlpackage" }
     }
 
-    /** Where the compiled `.mlmodelc` lives (created by the engine on first use). */
     public func compiledModelURL(for id: SingModelID) -> URL {
         modelDirectory(for: id).appendingPathComponent("compiled.mlmodelc")
     }
 
-    // MARK: State
-
-    /** Current state of [descriptor], from disk. A failed download is remembered until retried. */
     public func state(of descriptor: SingModelDescriptor) -> ModelState {
         lock.lock()
         defer { lock.unlock() }
@@ -95,7 +70,6 @@ public final class SingModelManager: @unchecked Sendable {
         return isReadyOnDisk(descriptor) ? .ready : .notDownloaded
     }
 
-    /** True when every file is present with the expected size and a verified-download sidecar exists. */
     public func isReadyOnDisk(_ descriptor: SingModelDescriptor) -> Bool {
         guard readSidecar(for: descriptor.id) != nil else { return false }
         for file in descriptor.files {
@@ -108,21 +82,18 @@ public final class SingModelManager: @unchecked Sendable {
         return true
     }
 
-    /** The first model that is ready, in fallback order — or nil when none is. */
     public func preferredReadyModel() -> SingModelDescriptor? {
         SingModelID.fallbackOrder
             .compactMap { SingModelCatalog.descriptor(for: $0) }
             .first { isReadyOnDisk($0) }
     }
 
-    /** The first downloadable model in fallback order (for the "download" prompt). */
     public func preferredDownloadableModel() -> SingModelDescriptor? {
         SingModelID.fallbackOrder
             .compactMap { SingModelCatalog.descriptor(for: $0) }
             .first { $0.downloadable }
     }
 
-    /** Bytes of downloaded models on disk. */
     public func totalSizeBytes() -> Int64 {
         guard let enumerator = FileManager.default.enumerator(
             at: modelsDirectory, includingPropertiesForKeys: [.fileSizeKey]
@@ -136,17 +107,6 @@ public final class SingModelManager: @unchecked Sendable {
         return total
     }
 
-    // MARK: Download
-
-    /**
-     * Downloads [descriptor] with progress (0...1) reported on the main
-     * actor. A download already in flight for the same model is shared,
-     * not started twice. Throws `.modelNotConfigured` for a model with no
-     * downloadable artifact (SCNet before conversion, UMX-HQ before
-     * validation), `.downloadFailed` for network/HTTP failures, and
-     * `.hashMismatch` when a file fails verification (the file is deleted).
-     * Cancellation keeps the partial file, so the next attempt resumes.
-     */
     public func download(
         _ descriptor: SingModelDescriptor,
         onProgress: (@Sendable (Double) -> Void)? = nil
@@ -177,87 +137,114 @@ public final class SingModelManager: @unchecked Sendable {
             lock.withLock {
                 downloadTasks[descriptor.id] = nil
                 downloadProgress[descriptor.id] = nil
+                lastReportedProgress[descriptor.id] = nil
+                lastProgressEmitTime[descriptor.id] = nil
             }
         }
         lock.withLock {
             downloadErrors[descriptor.id] = nil
+            lastReportedProgress[descriptor.id] = nil
+            lastProgressEmitTime[descriptor.id] = nil
         }
 
-        let dir = modelDirectory(for: descriptor.id)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let totalExpected = descriptor.totalDownloadSizeBytes ?? descriptor.files
-            .compactMap(\.expectedSizeBytes).reduce(0, +)
-        var downloadedBefore: Int64 = 0
+        do {
+            let dir = modelDirectory(for: descriptor.id)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let totalExpected = descriptor.totalDownloadSizeBytes ?? descriptor.files
+                .compactMap(\.expectedSizeBytes).reduce(0, +)
+            var downloadedBefore: Int64 = 0
 
-        for file in descriptor.files {
-            let target = dir.appendingPathComponent(file.relativePath)
-            try FileManager.default.createDirectory(
-                at: target.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            let partURL = target.appendingPathExtension("part")
-            var existingBytes = (try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size] as? Int64) ?? 0
-            if let expected = file.expectedSizeBytes, existingBytes > expected {
-                try? FileManager.default.removeItem(at: partURL)
-                existingBytes = 0
-            }
-            // A complete partial is verified, not re-downloaded. A corrupt
-            // partial fails verification, is deleted, and downloads fresh.
-            if let expected = file.expectedSizeBytes, existingBytes == expected {
-                do {
-                    try await verify(file: file, at: partURL)
-                } catch {
-                    existingBytes = 0
+            for file in descriptor.files {
+                let target = dir.appendingPathComponent(file.relativePath)
+                try FileManager.default.createDirectory(
+                    at: target.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                let partURL = target.appendingPathExtension("part")
+                var existingBytes = (try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size] as? Int64) ?? 0
+                if let expected = file.expectedSizeBytes, existingBytes > expected {
                     try? FileManager.default.removeItem(at: partURL)
+                    existingBytes = 0
                 }
-                if existingBytes == expected {
-                    try moveVerified(partURL, to: target)
-                    downloadedBefore += expected
-                    reportProgress(downloadedBefore, total: totalExpected, onProgress: onProgress, id: descriptor.id)
-                    continue
+                if let expected = file.expectedSizeBytes, existingBytes == expected {
+                    do {
+                        try await verify(file: file, at: partURL)
+                    } catch {
+                        existingBytes = 0
+                        try? FileManager.default.removeItem(at: partURL)
+                    }
+                    if existingBytes == expected {
+                        try moveVerified(partURL, to: target)
+                        downloadedBefore += expected
+                        reportProgress(downloadedBefore, total: totalExpected, onProgress: onProgress, id: descriptor.id)
+                        continue
+                    }
                 }
+                try await downloadFile(
+                    file, to: partURL, resumingFrom: existingBytes,
+                    alreadyDownloaded: downloadedBefore, totalExpected: totalExpected,
+                    onProgress: onProgress, id: descriptor.id
+                )
+                try await verify(file: file, at: partURL)
+                try moveVerified(partURL, to: target)
+                downloadedBefore += (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? 0
+                reportProgress(downloadedBefore, total: totalExpected, force: true, onProgress: onProgress, id: descriptor.id)
             }
-            try await downloadFile(
-                file, to: partURL, resumingFrom: existingBytes,
-                alreadyDownloaded: downloadedBefore, totalExpected: totalExpected,
-                onProgress: onProgress, id: descriptor.id
-            )
-            try await verify(file: file, at: partURL)
-            try moveVerified(partURL, to: target)
-            downloadedBefore += (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? 0
-            reportProgress(downloadedBefore, total: totalExpected, onProgress: onProgress, id: descriptor.id)
-        }
 
-        // All files verified: record the download so `state(of:)` trusts it.
-        var sidecarFiles: [String: String] = [:]
-        for file in descriptor.files {
-            sidecarFiles[file.relativePath] = file.sha256Hex ?? "size:\(file.expectedSizeBytes ?? -1)"
-        }
-        let sidecar = DownloadSidecar(modelID: descriptor.id, downloadedAt: Date(), files: sidecarFiles)
-        let sidecarURL = dir.appendingPathComponent("download.json")
-        if let data = try? JSONEncoder().encode(sidecar) {
-            try? data.write(to: sidecarURL, options: .atomic)
+            var sidecarFiles: [String: String] = [:]
+            for file in descriptor.files {
+                sidecarFiles[file.relativePath] = file.sha256Hex ?? "size:\(file.expectedSizeBytes ?? -1)"
+            }
+            let sidecar = DownloadSidecar(modelID: descriptor.id, downloadedAt: Date(), files: sidecarFiles)
+            let sidecarURL = dir.appendingPathComponent("download.json")
+            if let data = try? JSONEncoder().encode(sidecar) {
+                try? data.write(to: sidecarURL, options: .atomic)
+            }
+        } catch is CancellationError {
+            throw SingError.cancelled
+        } catch let error as SingError {
+            if error != .cancelled {
+                lock.withLock { downloadErrors[descriptor.id] = error }
+            }
+            throw error
+        } catch {
+            let wrapped = SingError.downloadFailed(error.localizedDescription)
+            lock.withLock { downloadErrors[descriptor.id] = wrapped }
+            throw wrapped
         }
     }
 
     private func reportProgress(
         _ done: Int64, total: Int64,
+        force: Bool = false,
         onProgress: (@Sendable (Double) -> Void)?, id: SingModelID
     ) {
         let progress = total > 0 ? min(1, Double(done) / Double(total)) : 0
-        lock.lock()
-        downloadProgress[id] = progress
-        lock.unlock()
-        if let onProgress {
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldEmit: Bool = lock.withLock {
+            downloadProgress[id] = progress
+            if force || progress >= 1.0 {
+                lastReportedProgress[id] = progress
+                lastProgressEmitTime[id] = now
+                return true
+            }
+            guard let prevProgress = lastReportedProgress[id],
+                  let prevTime = lastProgressEmitTime[id] else {
+                lastReportedProgress[id] = progress
+                lastProgressEmitTime[id] = now
+                return true
+            }
+            if (progress - prevProgress) >= Self.progressMinDelta && (now - prevTime) >= Self.progressMinInterval {
+                lastReportedProgress[id] = progress
+                lastProgressEmitTime[id] = now
+                return true
+            }
+            return false
+        }
+        if shouldEmit, let onProgress {
             Task { @MainActor in onProgress(progress) }
         }
     }
 
-    /**
-     * Fetches [file] into [partURL] in 1 MiB ranged requests, resuming from
-     * [offset] when a partial file exists. A server that ignores the Range
-     * header restarts the file from zero — never appended to a stale
-     * partial. Progress is reported per chunk.
-     */
     private func downloadFile(
         _ file: SingModelDownloadFile, to partURL: URL, resumingFrom offset: Int64,
         alreadyDownloaded: Int64, totalExpected: Int64,
@@ -275,27 +262,15 @@ public final class SingModelManager: @unchecked Sendable {
             } else if offset > 0 {
                 request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
             }
-            let (data, response): (Data, URLResponse)
-            do {
-                (data, response) = try await session.data(for: request)
-            } catch is CancellationError {
-                throw SingError.cancelled
-            } catch {
-                throw SingError.downloadFailed(error.localizedDescription)
-            }
-            guard let http = response as? HTTPURLResponse else {
-                throw SingError.downloadFailed("No HTTP response for \(file.relativePath).")
-            }
+            let (data, http) = try await fetchChunk(request, file: file)
             switch http.statusCode {
             case 200 where offset > 0:
-                // The server ignored the Range header: restart this file, never append to a partial.
                 try? FileManager.default.removeItem(at: partURL)
                 offset = 0
                 continue
             case 200, 206:
                 break
             case 416:
-                // The server says the range is unsatisfiable — the bytes on disk are all there are.
                 return
             default:
                 throw SingError.downloadFailed("HTTP \(http.statusCode) for \(file.relativePath).")
@@ -309,7 +284,43 @@ public final class SingModelManager: @unchecked Sendable {
         }
     }
 
-    /** Appends [data] to [url], creating the file for the first chunk. */
+    private func fetchChunk(
+        _ request: URLRequest,
+        file: SingModelDownloadFile
+    ) async throws -> (Data, HTTPURLResponse) {
+        let policy = RetryPolicy.download
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw SingError.downloadFailed("No HTTP response for \(file.relativePath).")
+                }
+                if policy.isRetryable(status: http.statusCode) {
+                    attempt += 1
+                    let retryAfter = RetryPolicy.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                    if let delay = policy.delay(forAttempt: attempt, retryAfter: retryAfter) {
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        continue
+                    }
+                }
+                return (data, http)
+            } catch is CancellationError {
+                throw SingError.cancelled
+            } catch let error as SingError {
+                throw error
+            } catch {
+                attempt += 1
+                if policy.isRetryable(error: error), let delay = policy.delay(forAttempt: attempt) {
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw SingError.downloadFailed(error.localizedDescription)
+            }
+        }
+    }
+
     private func append(_ data: Data, to url: URL) throws {
         if FileManager.default.fileExists(atPath: url.path) {
             guard let handle = try? FileHandle(forWritingTo: url) else {
@@ -359,14 +370,13 @@ public final class SingModelManager: @unchecked Sendable {
         return try? JSONDecoder().decode(DownloadSidecar.self, from: data)
     }
 
-    // MARK: Delete
-
-    /** Deletes the model and its compiled form. The sidecar goes with it, so the state returns to `.notDownloaded`. */
     public func delete(_ descriptor: SingModelDescriptor) {
         lock.lock()
         downloadTasks[descriptor.id]?.cancel()
         downloadTasks[descriptor.id] = nil
         downloadProgress[descriptor.id] = nil
+        lastReportedProgress[descriptor.id] = nil
+        lastProgressEmitTime[descriptor.id] = nil
         downloadErrors[descriptor.id] = nil
         lock.unlock()
         try? FileManager.default.removeItem(at: modelDirectory(for: descriptor.id))

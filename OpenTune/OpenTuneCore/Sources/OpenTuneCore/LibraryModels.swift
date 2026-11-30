@@ -1,6 +1,5 @@
 import Foundation
 
-/** One listen: a song that played long enough to count. */
 public struct PlayRecord: Codable, Hashable, Sendable {
     public var song: Song
     public var playedAt: Date
@@ -20,7 +19,6 @@ public struct PlayRecord: Codable, Hashable, Sendable {
     }
 }
 
-/** One skip event: when a user skipped a song before completion. */
 public struct SkipRecord: Codable, Hashable, Sendable {
     public var videoId: String
     public var skippedAt: Date
@@ -33,7 +31,6 @@ public struct SkipRecord: Codable, Hashable, Sendable {
     }
 }
 
-/** A playlist made on the phone. */
 public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -42,7 +39,6 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
     public var description: String?
     public var folderId: String?
     public var customArtworkPath: String?
-    /** The OpenShare transfer that created this playlist, when one did; crash recovery recognises its own playlist by this instead of guessing by name. */
     public var transferID: String?
 
     public init(
@@ -65,10 +61,7 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
         self.transferID = transferID
     }
 
-    /** Up to four different covers, for the playlist's tile. */
     public var covers: [String] {
-        // Stops at the fourth distinct cover: this runs per playlist row, and
-        // walking a whole 500-song playlist for four URLs made lists stutter.
         var seen = Set<String>()
         var covers: [String] = []
         for song in songs {
@@ -80,7 +73,6 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/** A folder for organizing local playlists. */
 public struct PlaylistFolder: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -93,7 +85,6 @@ public struct PlaylistFolder: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/** A single rule used to dynamically evaluate a `SmartPlaylist`. */
 public struct SmartPlaylistRule: Codable, Hashable, Sendable {
     public enum Field: String, Codable, Hashable, CaseIterable, Sendable {
         case artist
@@ -108,9 +99,7 @@ public struct SmartPlaylistRule: Codable, Hashable, Sendable {
         case dateAdded
         case lastPlayed
         case releaseYear
-        /** Average plays per week over the last 28 days. */
         case listeningFrequency
-        /** When the song was first played; "within N days" means recently discovered. */
         case recentlyDiscovered
     }
 
@@ -140,7 +129,6 @@ public struct SmartPlaylistRule: Codable, Hashable, Sendable {
     }
 }
 
-/** A dynamic rule-based playlist evaluated against the user's library. */
 public struct SmartPlaylist: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -163,7 +151,6 @@ public struct SmartPlaylist: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/** A 10-band graphic equalizer preset (in dB). */
 public struct EqualizerPreset: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -204,7 +191,6 @@ public struct EqualizerPreset: Codable, Hashable, Identifiable, Sendable {
     ]
 }
 
-/** Persisted playback queue and position for restoring a session across launches. */
 public struct PlaybackSessionState: Codable, Hashable, Sendable {
     public var queue: [Song]
     public var index: Int
@@ -212,10 +198,6 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
     public var shuffled: Bool
     public var repeatMode: String
     public var savedAt: Date
-    /**
-     * The full queue bookkeeping (hand-queued songs, the unshuffled order).
-     * Absent from sessions saved before it existed; those restore from the fields above.
-     */
     public var queueState: QueueState?
 
     public init(
@@ -248,14 +230,9 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
         shuffled = try c.decode(Bool.self, forKey: .shuffled)
         repeatMode = try c.decode(String.self, forKey: .repeatMode)
         savedAt = try c.decode(Date.self, forKey: .savedAt)
-        // A queue state that fails to decode shouldn't lose the rest of the session.
         queueState = (try? c.decodeIfPresent(QueueState.self, forKey: .queueState)) ?? nil
     }
 
-    /**
-     * The queue to restore: the saved queue state when it matches the saved
-     * song list, otherwise one rebuilt from the plain fields.
-     */
     public var restoredQueue: QueueState {
         if let queueState, queueState.songs.map(\.videoId) == queue.map(\.videoId), !queueState.isEmpty {
             return queueState
@@ -264,7 +241,6 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
     }
 }
 
-/** An album or YouTube Music playlist kept in the library with the heart on its page. */
 public struct SavedCollection: Codable, Hashable, Identifiable, Sendable {
     public var browseId: String
     public var title: String
@@ -283,7 +259,6 @@ public struct SavedCollection: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/** A song saved for listening offline: its file sits in the downloads folder under [fileName]. */
 public struct DownloadedSong: Codable, Hashable, Identifiable, Sendable {
     public var song: Song
     public var fileName: String

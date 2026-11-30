@@ -3,18 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// MARK: - Shared credential-free page fetcher
-
-/**
- * Fetches one public page with a plain browser client: no cookies, no credentials, no
- * `Authorization` header, no stored credentials, no automatic redirects (each hop is
- * validated before it is followed). Used by the credential-free providers to read the
- * public pages a user pasted. It never follows a token, never calls an internal API and
- * never sends anything but a single GET per call; a 429 is waited out once and retried
- * once, then reported as `OpenShareError.rateLimited`.
- */
 struct OpenSharePublicPageFetcher: Sendable {
-    /** A normal browser user agent, so providers serve the page they serve any browser. */
     static let browserUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -42,12 +31,6 @@ struct OpenSharePublicPageFetcher: Sendable {
         self.sleep = sleep
     }
 
-    /**
-     * GETs [url] and returns the body (at most [maxBytes]). Redirects are followed by hand
-     * (https only, at most `OpenShareLimits.maxRedirects`); a 429 is waited out once and the
-     * request retried once. [timeout] bounds a single request. Throws `OpenShareError`;
-     * cancellation surfaces as `CancellationError`.
-     */
     func data(for url: URL, maxBytes: Int, timeout: TimeInterval = OpenShareHTTPClient.maxRequestTimeout) async throws -> Data {
         var current = url
         var retriedAfterRateLimit = false
@@ -109,21 +92,11 @@ struct OpenSharePublicPageFetcher: Sendable {
     }
 }
 
-// MARK: - Provider output
-
-/**
- * What reading a Spotify playlist's public embed page produced. The embed page lists at
- * most 100 tracks and carries no total, so a full page (`tracks.count == 100`) only means
- * the playlist *may* contain more; that is `possiblyTruncated`, never a claim of
- * completeness. The transfer engine compares this against what it retrieved.
- */
 package struct SpotifyEmbedRetrieval: Sendable, Hashable {
     package var tracks: [OpenShareTrack]
     package var title: String
     package var artwork: OpenShareArtwork?
-    /** True when exactly 100 tracks were read — the embed page's cap — or a total was found and fewer tracks were read. */
     package var possiblyTruncated: Bool
-    /** A total track count found on the page, when the page states one. Nil in practice: the embed page shows none. */
     package var expectedTotal: Int?
 
     package init(tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool, expectedTotal: Int? = nil) {
@@ -135,21 +108,6 @@ package struct SpotifyEmbedRetrieval: Sendable, Hashable {
     }
 }
 
-// MARK: - Provider
-
-/**
- * Spotify playlists from their public embed page — no client id, no sign-in, no token.
- *
- * A pasted link is read from `https://open.spotify.com/embed/playlist/{id}`, the page
- * Spotify serves to any browser, plus its public oEmbed endpoint for the title and cover.
- * The embed page lists at most the first 100 tracks (title, artists, `mm:ss` duration, an
- * explicit badge) and no album or ISRC; 100 tracks read therefore means "may contain
- * more", and the playlist metadata carries that flag. Nothing is scraped from the main
- * web player (which needs a session token), no token is extracted from page data, and no
- * internal API is called. The written `.openshare` file is the source of truth from there
- * on; when the page can't be read, or stops looking like a playlist page, the error says
- * so and the file-import fallback is offered instead of a silent partial.
- */
 public final class SpotifyEmbedProvider: OpenShareProvider {
     public let id: OpenShareProviderID = .spotify
     public let capabilities: OpenShareProviderCapabilities = [
@@ -158,15 +116,10 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
     public let authorizationRequirement: OpenShareAuthorizationRequirement = .none
     public var urlPatterns: [OpenShareURLPattern] { SpotifyLinkParser.urlPatterns }
 
-    /** `OpenSharePlaylist.metadata` key: `true` when the embed page may have held more tracks than were read. */
     package static let possiblyTruncatedMetadataKey = "possiblyTruncated"
-    /** `OpenSharePlaylist.metadata` key: a total track count stated on the page, when one was found. */
     package static let expectedTotalMetadataKey = "expectedTotal"
-    /** Most tracks the embed page lists. */
     package static let embedTrackLimit = 100
-    /** Longest embed page read (the page is small; anything larger is not a playlist page). */
     static let maxEmbedPageBytes = 512 * 1024
-    /** Longest oEmbed response read. */
     static let maxOEmbedBytes = 64 * 1024
 
     private let fetcher: OpenSharePublicPageFetcher
@@ -183,7 +136,6 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         SpotifyLinkParser.recognize(input)
     }
 
-    /** Title, cover and track count from the embed page (oEmbed in parallel for the cover). */
     public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary {
         let retrieved = try await retrieve(reference)
         return OpenSharePlaylistSummary(
@@ -194,11 +146,6 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         )
     }
 
-    /**
-     * The playlist's tracks from the embed page, in order. Zero tracks on a page that is
-     * recognisably a playlist is an empty playlist; zero tracks on a page that isn't is a
-     * layout change, reported as an error rather than a silent partial.
-     */
     public func playlist(
         for reference: OpenSharePlaylistReference,
         progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?
@@ -220,7 +167,6 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         )
     }
 
-    /** The embed page plus oEmbed in parallel; the page is the authority, oEmbed only adds the cover. */
     func retrieve(_ reference: OpenSharePlaylistReference) async throws -> SpotifyEmbedRetrieval {
         try check(reference)
         let pageURL = URL(string: "https://open.spotify.com/embed/playlist/\(reference.id)")!
@@ -232,13 +178,10 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
             guard let text = String(data: data, encoding: .utf8) else { throw Self.layoutChanged }
             html = text
         } catch let error as OpenShareError {
-            // A private or deleted playlist answers 404 on the embed page; say that, not "layout changed".
             throw error
         }
         let page = SpotifyEmbedParser.parse(html)
         guard page.isPlaylistPage else { throw Self.layoutChanged }
-        // Rows without any duration mean the page changed shape; a page with no rows at
-        // all is an empty playlist, which is fine.
         guard page.hasDurations || !page.sawRowShape else { throw Self.layoutChanged }
         let tracks = page.rows.enumerated().map { SpotifyEmbedParser.track($1, position: $0) }
         let expectedTotal = page.expectedTotal
@@ -258,15 +201,10 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         }
     }
 
-    /** The embed page stopped looking like a playlist page: fail loudly, never silently partial. */
     static let layoutChanged = OpenShareError.unsupportedFormat(
         "Spotify changed the way its playlist pages are written, so this link can't be read. Import a playlist file instead."
     )
 
-    /**
-     * oEmbed metadata (title and 300 px cover) for the playlist. Best-effort: any failure
-     * degrades to the embed page alone and never fails the transfer.
-     */
     private func oEmbedCover(for reference: OpenSharePlaylistReference) async throws -> OpenShareArtwork? {
         guard let canonical = reference.canonicalURL ?? SpotifyLinkParser.canonicalURL(playlistID: reference.id) else { return nil }
         var components = URLComponents(string: "https://open.spotify.com/oembed")
@@ -286,19 +224,6 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
     }
 }
 
-// MARK: - Embed page parser
-
-/**
- * Reads the Spotify embed page's rendered rows. The page lists tracks as numbered rows —
- * number, title, artists, `mm:ss` — with the explicit badge as its own element before the
- * artist names (the rendered text shows it glued to the first artist, e.g. "EOlivia
- * Rodrigo"). The parser works on the page's own text, split at element boundaries, so a
- * restyled page that keeps the same rows still parses; a page that drops the rows yields
- * zero rows and the provider reports a layout change.
- *
- * Fixture note: the tests' HTML mirrors the live page's rendered text as observed
- * 2026-11-30 (numbered rows, artist lines, `mm:ss` durations, `E` badge element).
- */
 enum SpotifyEmbedParser {
     struct Row {
         var title: String
@@ -308,17 +233,12 @@ enum SpotifyEmbedParser {
     }
 
     struct Page {
-        /** The playlist title from `<title>`, or nil when the page has none. */
         var title: String?
         var rows: [Row]
-        /** A "N songs" total stated on the page, when one was found. */
         var expectedTotal: Int?
-        /** True when a numbered row was seen, even if it had no readable duration. */
         var sawRowShape: Bool
 
-        /** True when the page is recognisably a playlist page (it has a title). */
         var isPlaylistPage: Bool { title != nil }
-        /** True when at least one row carries a duration. */
         var hasDurations: Bool { rows.contains { $0.durationMs != nil } }
     }
 
@@ -336,7 +256,6 @@ enum SpotifyEmbedParser {
                 continue
             }
             sawRowShape = true
-            // Rows run 1, 2, 3…; a smaller number means the list ended.
             guard number > lastNumber else { break }
             var next = index + 1
             var titleText = rest
@@ -353,7 +272,6 @@ enum SpotifyEmbedParser {
             let durationLine = lines[next].joined
             next += 1
             guard let durationMs = duration(milliseconds: durationLine) else {
-                // A row without a readable duration isn't a track row; keep scanning after it.
                 index = next
                 continue
             }
@@ -380,15 +298,11 @@ enum SpotifyEmbedParser {
         )
     }
 
-    // MARK: Lines
-
-    /** One visible line: its text segments, split where elements divide them. */
     struct Line {
         var segments: [String]
         var joined: String { segments.joined() }
     }
 
-    /** Removes whole `<script>…</script>` / `<style>…</style>` blocks (case-insensitive). */
     static func stripElementBlocks(_ html: String, tags: [String]) -> String {
         var text = html
         for tag in tags {
@@ -405,18 +319,13 @@ enum SpotifyEmbedParser {
         return text
     }
 
-    /** The page's visible text as lines, keeping element boundaries as segment breaks. */
     static func textLines(_ html: String) -> [Line] {
         var text = html
-        // Embedded scripts and styles are data, not visible rows; drop them first so a
-        // JSON payload that mentions a number or a duration can't invent tracks.
         text = stripElementBlocks(text, tags: ["script", "style"])
-        // Block elements start a new line; <br> too.
         text = text.replacingOccurrences(
             of: #"</?(div|li|h[1-6]|p|section|article|header|footer|main|ul|ol|tr|td|th|br|hr)[^>]*>"#,
             with: "\n", options: [.regularExpression, .caseInsensitive]
         )
-        // Every other tag is a segment break inside a line.
         text = text.replacingOccurrences(of: "<[^>]*>", with: "\u{1}", options: [.regularExpression, .caseInsensitive])
         text = decodeHTMLEntities(text)
         return text.split(separator: "\n", omittingEmptySubsequences: false).map { raw in
@@ -426,7 +335,6 @@ enum SpotifyEmbedParser {
         }.filter { !$0.segments.isEmpty }
     }
 
-    /** The `<title>` text, without Spotify's suffixes, or nil. */
     static func pageTitle(_ html: String) -> String? {
         guard let open = html.range(of: "<title", options: .caseInsensitive),
               let closeAngle = html[open.upperBound...].firstIndex(of: ">"),
@@ -440,14 +348,12 @@ enum SpotifyEmbedParser {
         return OpenShareProviderText.clean(title)
     }
 
-    /** A "N songs" total stated on the page, when one is present (best-effort; usually none). */
     static func songTotal(in text: String) -> Int? {
         var search = text[...]
         while let range = search.range(of: "Song", options: .caseInsensitive) {
             let before = search[..<range.lowerBound]
             let digits = before.reversed().prefix(while: { $0.isNumber })
             if let value = Int(String(digits.reversed())), value > 0 {
-                // Only "N Song(s)"; "Songs" plural is the usual wording, singular for one.
                 let after = search[range.upperBound...]
                 if after.hasPrefix("s") || after.first?.isWhitespace == true || after.isEmpty { return value }
             }
@@ -456,9 +362,6 @@ enum SpotifyEmbedParser {
         return nil
     }
 
-    // MARK: Rows
-
-    /** A track row starts with "N." (or a bare "N" on its own line); the rest is the title, if any. */
     static func trackStart(_ text: String) -> (number: Int, rest: String)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let dot = trimmed.firstIndex(of: ".") {
@@ -471,12 +374,6 @@ enum SpotifyEmbedParser {
         return nil
     }
 
-    /**
-     * The artists line: the explicit badge is its own element ("E") before the names, or —
-     * when the page glued it to the first name — a leading "E" on a multi-word name
-     * ("EOlivia Rodrigo"). A name that merely starts with E ("EADÉLA", "Elton John") is
-     * left alone: the badge is only stripped when removing it leaves a capitalised name.
-     */
     static func artistsAndExplicit(_ segments: [String]) -> (artists: [String], isExplicit: Bool) {
         var segments = segments
         var isExplicit = false
@@ -485,8 +382,6 @@ enum SpotifyEmbedParser {
             segments.removeFirst()
         } else if segments.count == 1, segments[0].count > 1, segments[0].first == "E" {
             let rest = String(segments[0].dropFirst())
-            // "EOlivia Rodrigo" → badge + "Olivia Rodrigo"; "EEminem" → badge + "Eminem".
-            // "EADÉLA" (one word) and "Elton John" (E + lowercase) are names, not badges.
             if rest.contains(" "), rest.first?.isUppercase == true {
                 isExplicit = true
                 segments[0] = rest
@@ -502,7 +397,6 @@ enum SpotifyEmbedParser {
         return (artists, isExplicit)
     }
 
-    /** "mm:ss" (or "h:mm:ss") → milliseconds; nil when it isn't a duration. */
     static func duration(milliseconds text: String) -> Int64? {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
         guard parts.count == 2 || parts.count == 3,
@@ -518,7 +412,6 @@ enum SpotifyEmbedParser {
         return nil
     }
 
-    /** "&amp;", "&lt;", "&#39;", "&#x27;" and friends, decoded. */
     static func decodeHTMLEntities(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(text.count)

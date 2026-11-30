@@ -6,43 +6,35 @@ import Foundation
 import UIKit
 #endif
 
-/**
- * The download queue. Jobs live in `DownloadJobStore` on disk, so a batch
- * survives relaunch and termination; the in-memory state is only which jobs
- * have a task running right now.
- *
- * Each job gets up to `maxAttemptsPerJob` whole attempts (resolve a stream,
- * then fetch it). Recoverable failures back off and try again; a 403
- * mid-fetch resolves a fresh stream URL and resumes from the bytes already
- * written; a failure at 90% never restarts from zero. A job is only marked
- * downloaded after its file is written, checked and recorded in the library.
- *
- * Backgrounding: in-flight work holds a `beginBackgroundTask` while the
- * app is alive, and a `BGProcessingTask` (`registerBackgroundTasks`, called
- * from the app launch) lets the system resume the queue later. Neither is
- * the guarantee — the persisted queue plus resume-on-launch is.
- *
- * One manager per store directory per process (`instance(for:)`), so the
- * app's manager and a background-task manager never work the same queue
- * twice.
- */
+public struct DownloadScheduler: Sendable {
+    public static func selectNextQueuedJob(from jobs: [DownloadJob], excluding runningIDs: Set<String>) -> DownloadJob? {
+        jobs
+            .filter { $0.state == .queued && !runningIDs.contains($0.videoId) }
+            .sorted { lhs, rhs in
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                return lhs.createdAt < rhs.createdAt
+            }
+            .first
+    }
+
+    public static func effectiveConcurrency(base: Int, conditions: BackgroundSystemConditions) -> Int {
+        if conditions.isMemoryPressured { return 0 }
+        if conditions.shouldThrottleBackgroundWork || conditions.isPlaybackStarting {
+            return 1
+        }
+        return max(1, base)
+    }
+}
+
 public actor DownloadManager {
-    /** The `BGProcessingTask` identifier, for the app's Info.plist. */
     public static let backgroundTaskIdentifier = "com.opentune.downloads.refresh"
-    /** Songs downloading at once. Two bounds the concurrent `/player` walks, so a burst of resolutions can't amplify a 429. */
     public static let defaultMaxConcurrentJobs = 2
-    /** Whole attempts (resolve + fetch) a job gets before it fails. */
     public static let maxAttemptsPerJob = 3
-    /** Free space that must remain after a download, on top of its size. */
     public static let diskSpaceReserveBytes: Int64 = 16 << 20
-    /** Free space required when the size isn't known yet. */
     public static let minimumFreeSpaceBytes: Int64 = 50 << 20
-    /** Finished job records older than this are pruned on launch. */
     public static let finishedJobRetention: TimeInterval = 30 * 24 * 3600
-    /** At most this many finished records are kept. */
     public static let finishedJobLimit = 200
 
-    /** Queue totals, for the Library UI. */
     public struct Counts: Sendable, Equatable {
         public var queued = 0
         public var active = 0
@@ -51,20 +43,37 @@ public actor DownloadManager {
         public var cancelled = 0
         public var paused = 0
         public var total: Int { queued + active + completed + failed + cancelled + paused }
+
+        public init(
+            queued: Int = 0,
+            active: Int = 0,
+            completed: Int = 0,
+            failed: Int = 0,
+            cancelled: Int = 0,
+            paused: Int = 0
+        ) {
+            self.queued = queued
+            self.active = active
+            self.completed = completed
+            self.failed = failed
+            self.cancelled = cancelled
+            self.paused = paused
+        }
     }
 
-    /** Job snapshots, for the Library to keep its published state in sync. */
-    public let events: AsyncStream<DownloadJob>
+    public nonisolated var events: AsyncStream<DownloadJob> {
+        eventStream()
+    }
 
     private let store: LibraryStore
-    private let jobStore: DownloadJobStore
+    private let jobStore: DownloadStore
     private let session: URLSession
-    private var eventContinuation: AsyncStream<DownloadJob>.Continuation!
+    private var subscribers: [UUID: AsyncStream<DownloadJob>.Continuation] = [:]
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private var cancellationBoxes: [String: SongDownloader.Cancellation] = [:]
+    private var networkWatchTask: Task<Void, Never>?
     private var resumed = false
     private var backgroundRefreshScheduled = false
-    /** Songs downloading at once; the provider-aware concurrency limit. */
     public var maxConcurrentJobs = defaultMaxConcurrentJobs
 
     #if canImport(UIKit)
@@ -73,11 +82,20 @@ public actor DownloadManager {
 
     private static let instancesQueue = DispatchQueue(label: "opentune.downloadmanager.instances")
     private nonisolated(unsafe) static var instances: [String: DownloadManager] = [:]
+    private nonisolated(unsafe) static weak var primaryStore: LibraryStore?
 
-    /** The one manager for [store]'s directory in this process. */
-    public static func instance(for store: LibraryStore, session: URLSession = .shared) -> DownloadManager {
+    public static func registerPrimaryStore(_ store: LibraryStore) {
         instancesQueue.sync {
-            let key = store.directory.path
+            primaryStore = store
+        }
+    }
+
+    public static func instance(for store: LibraryStore, session: URLSession = OpenTuneNetwork.mediaSession) -> DownloadManager {
+        instancesQueue.sync {
+            if primaryStore == nil {
+                primaryStore = store
+            }
+            let key = store.directory.standardizedFileURL.path
             if let existing = instances[key] { return existing }
             let manager = DownloadManager(store: store, session: session)
             instances[key] = manager
@@ -85,131 +103,280 @@ public actor DownloadManager {
         }
     }
 
-    /** The directory the app keeps its library in. */
+    public static func primaryInstance() -> DownloadManager? {
+        instancesQueue.sync {
+            guard let store = primaryStore else { return nil }
+            let key = store.directory.standardizedFileURL.path
+            if let existing = instances[key] { return existing }
+            let manager = DownloadManager(store: store)
+            instances[key] = manager
+            return manager
+        }
+    }
+
     public static func defaultDirectory() -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OpenTune", isDirectory: true)
     }
 
-    public init(store: LibraryStore, session: URLSession = .shared) {
+    public init(store: LibraryStore, session: URLSession = OpenTuneNetwork.mediaSession) {
         self.store = store
         self.session = session
-        self.jobStore = DownloadJobStore(directory: store.directory)
-        var continuation: AsyncStream<DownloadJob>.Continuation!
-        self.events = AsyncStream { continuation = $0 }
-        self.eventContinuation = continuation
+        self.jobStore = DownloadStore(directory: store.directory)
     }
 
-    // MARK: - Queue
+    public nonisolated func eventStream() -> AsyncStream<DownloadJob> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            Task { await self.addSubscriber(id: id, continuation: continuation) }
+            continuation.onTermination = { _ in
+                Task { await self.removeSubscriber(id: id) }
+            }
+        }
+    }
 
-    /** Reconciles persisted jobs after a launch, then starts the queue. */
+    private func addSubscriber(id: UUID, continuation: AsyncStream<DownloadJob>.Continuation) {
+        subscribers[id] = continuation
+    }
+
+    private func removeSubscriber(id: UUID) {
+        subscribers.removeValue(forKey: id)
+    }
+
     public func start() async {
+        startNetworkObserverIfNeeded()
         await resumeOnLaunch()
         await pump()
     }
 
-    /**
-     * Reconciles the persisted queue with the world: jobs that were running
-     * when the app died go back to queued, user-paused jobs stay paused,
-     * system-paused jobs re-enter the queue (the gates re-pause them if the
-     * network still blocks them), old finished records are pruned, and
-     * partial files with no live job are deleted.
-     */
+    private func startNetworkObserverIfNeeded() {
+        guard networkWatchTask == nil else { return }
+        networkWatchTask = Task { [weak self] in
+            for await status in await NetworkMonitor.shared.updates() {
+                guard !Task.isCancelled, let self else { return }
+                if status.isConnected {
+                    await self.wakeConnectivityPausedJobs(isWiFi: status.isWiFi)
+                }
+            }
+        }
+    }
+
+    private func wakeConnectivityPausedJobs(isWiFi: Bool) async {
+        let wifiOnly = UserDefaults.standard.bool(forKey: "downloads.wifiOnly")
+        if wifiOnly && !isWiFi { return }
+        let waiting = await jobStore.all().filter { $0.state == .paused && !$0.pausedByUser }
+        guard !waiting.isEmpty else { return }
+        var updated: [DownloadJob] = []
+        let now = Date()
+        for var job in waiting {
+            job.state = .queued
+            job.lastError = nil
+            job.failureCategory = nil
+            job.updatedAt = now
+            updated.append(job)
+        }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+        await pump()
+    }
+
     public func resumeOnLaunch() async {
         guard !resumed else { return }
         resumed = true
-        let jobs = await jobStore.all()
+        let initialJobs = await jobStore.all()
         let cutoff = Date().addingTimeInterval(-Self.finishedJobRetention)
-        for job in jobs where (job.state == .completed || job.state == .cancelled) && job.updatedAt < cutoff {
-            await jobStore.remove(id: job.videoId)
-        }
+        await jobStore.removeAll { ($0.state == .completed || $0.state == .cancelled) && $0.updatedAt < cutoff }
+
         let finished = await jobStore.all()
             .filter { $0.state == .completed || $0.state == .cancelled }
             .sorted { $0.updatedAt > $1.updatedAt }
         if finished.count > Self.finishedJobLimit {
-            for job in finished.dropFirst(Self.finishedJobLimit) {
-                await jobStore.remove(id: job.videoId)
+            let overflowIDs = Set(finished.dropFirst(Self.finishedJobLimit).map(\.videoId))
+            await jobStore.remove(ids: overflowIDs)
+        }
+
+        var reconciled: [DownloadJob] = []
+        let now = Date()
+        for var job in initialJobs {
+            if job.state == .completed && store.downloadedFile(job.videoId) == nil {
+                continue
+            }
+            if [.resolving, .downloading, .verifying].contains(job.state), activeTasks[job.videoId] == nil {
+                job.state = .queued
+                job.lastError = "Interrupted — resuming."
+                job.updatedAt = now
+                reconciled.append(job)
+            } else if job.state == .paused && !job.pausedByUser {
+                job.state = .queued
+                job.lastError = nil
+                job.failureCategory = nil
+                job.updatedAt = now
+                reconciled.append(job)
             }
         }
-        for job in jobs where [.resolving, .downloading, .verifying].contains(job.state) {
-            guard activeTasks[job.videoId] == nil else { continue }
-            var job = job
-            job.state = .queued
-            job.lastError = "Interrupted — will resume."
-            await updateJob(job)
-        }
-        for job in jobs where job.state == .paused && !job.pausedByUser {
-            var job = job
-            job.state = .queued
-            job.lastError = nil
-            await updateJob(job)
+        if !reconciled.isEmpty {
+            await jobStore.upsertAll(reconciled)
+            for job in reconciled { emit(job) }
         }
         await removeOrphanPartials()
         await pump()
     }
 
-    /** Queues [song] unless it's already saved or already in the queue. */
     @discardableResult
-    public func enqueue(_ song: Song) async -> DownloadJob? {
-        let job = await enqueueOne(song)
-        if job != nil { await start() }
-        return job
+    public func enqueue(
+        _ song: Song,
+        priority: DownloadPriority = .normal,
+        batchId: String? = nil,
+        batchTitle: String? = nil
+    ) async -> DownloadJob? {
+        guard let prepared = await prepareEnqueue(song, priority: priority, batchId: batchId, batchTitle: batchTitle) else {
+            return nil
+        }
+        await jobStore.upsert(prepared, immediate: true)
+        emit(prepared)
+        await start()
+        return prepared
     }
 
-    /** Queues every song in [songs] not saved yet; returns how many were queued. */
-    public func enqueueAll(_ songs: [Song]) async -> Int {
-        var count = 0
-        for song in songs where await enqueueOne(song) != nil { count += 1 }
-        if count > 0 { await start() }
-        return count
-    }
+    @discardableResult
+    public func enqueueAll(
+        _ songs: [Song],
+        batchTitle: String? = nil,
+        priority: DownloadPriority = .normal
+    ) async -> Int {
+        guard !songs.isEmpty else { return 0 }
+        let assignedBatchId = songs.count > 1 ? "batch-\(UUID().uuidString.prefix(8).lowercased())" : nil
+        let assignedTitle = songs.count > 1 ? (batchTitle ?? "Batch Download") : nil
+        var seen = Set<String>()
+        var toPersist: [DownloadJob] = []
+        toPersist.reserveCapacity(songs.count)
 
-    private func enqueueOne(_ song: Song) async -> DownloadJob? {
-        guard !song.isLocalTrack else { return nil }
-        guard store.download(song.videoId) == nil else { return nil }
-        if let existing = await jobStore.job(id: song.videoId) {
-            switch existing.state {
-            case .queued, .resolving, .downloading, .verifying, .paused:
-                return existing
-            case .failed, .cancelled:
-                // Re-queueing a failed or cancelled job is a fresh attempt.
-                var job = existing
-                job.state = .queued
-                job.attempts = 0
-                job.progress = 0
-                job.bytesWritten = 0
-                job.lastError = nil
-                job.pausedByUser = false
-                await updateJob(job)
-                return job
-            case .completed:
-                // A completed record whose file is gone (deleted outside the
-                // app, or dropped by orphan cleanup) is a download again.
-                if store.downloadedFile(existing.videoId) == nil {
-                    var job = existing
-                    job.state = .queued
-                    job.attempts = 0
-                    job.progress = 0
-                    job.bytesWritten = 0
-                    job.lastError = nil
-                    job.pausedByUser = false
-                    await updateJob(job)
-                    return job
-                }
-                return nil
+        for song in songs {
+            guard !song.videoId.isEmpty, seen.insert(song.videoId).inserted else { continue }
+            if let job = await prepareEnqueue(song, priority: priority, batchId: assignedBatchId, batchTitle: assignedTitle) {
+                toPersist.append(job)
             }
         }
-        let job = DownloadJob(song: song)
-        await updateJob(job)
-        return job
+        guard !toPersist.isEmpty else { return 0 }
+        await jobStore.upsertAll(toPersist)
+        for job in toPersist {
+            emit(job)
+        }
+        await start()
+        return toPersist.count
     }
 
-    public func jobs() async -> [DownloadJob] { await jobStore.all() }
+    private func prepareEnqueue(
+        _ song: Song,
+        priority: DownloadPriority,
+        batchId: String?,
+        batchTitle: String?
+    ) async -> DownloadJob? {
+        guard !song.isLocalTrack, !song.videoId.isEmpty else { return nil }
+        if store.downloadedFile(song.videoId) != nil {
+            return nil
+        }
+        let now = Date()
+        if var existing = await jobStore.job(id: song.videoId) {
+            switch existing.state {
+            case .queued, .resolving, .downloading, .verifying:
+                if priority > existing.priority {
+                    existing.priority = priority
+                    existing.updatedAt = now
+                    return existing
+                }
+                return existing
+            case .paused:
+                existing.state = .queued
+                existing.pausedByUser = false
+                existing.lastError = nil
+                existing.failureCategory = nil
+                existing.priority = max(existing.priority, priority)
+                if let batchId { existing.batchId = batchId }
+                if let batchTitle { existing.batchTitle = batchTitle }
+                existing.updatedAt = now
+                return existing
+            case .failed, .cancelled, .completed:
+                existing.song = song
+                existing.state = .queued
+                existing.attempts = 0
+                existing.progress = 0
+                existing.bytesWritten = 0
+                existing.lastError = nil
+                existing.failureCategory = nil
+                existing.pausedByUser = false
+                existing.priority = priority
+                existing.batchId = batchId
+                existing.batchTitle = batchTitle
+                existing.updatedAt = now
+                return existing
+            }
+        }
+        return DownloadJob(song: song, priority: priority, batchId: batchId, batchTitle: batchTitle)
+    }
 
-    public func job(id: String) async -> DownloadJob? { await jobStore.job(id: id) }
+    public func jobs() async -> [DownloadJob] {
+        await jobStore.all()
+    }
+
+    public func job(id: String) async -> DownloadJob? {
+        await jobStore.job(id: id)
+    }
 
     public func failedJobs() async -> [DownloadJob] {
         await jobStore.all().filter { $0.state == .failed }
+    }
+
+    public func batchSummaries() async -> [DownloadBatchSummary] {
+        let allJobs = await jobStore.all()
+        let grouped = Dictionary(grouping: allJobs.filter { $0.batchId != nil }) { $0.batchId! }
+        return grouped.compactMap { batchId, items -> DownloadBatchSummary? in
+            guard !items.isEmpty else { return nil }
+            let title = items.compactMap(\.batchTitle).first ?? "Downloads"
+            var completed = 0
+            var active = 0
+            var queued = 0
+            var paused = 0
+            var failed = 0
+            var written: Int64 = 0
+            var expectedTotal: Int64 = 0
+            var allHaveExpected = true
+
+            for item in items {
+                switch item.state {
+                case .completed: completed += 1
+                case .resolving, .downloading, .verifying: active += 1
+                case .queued: queued += 1
+                case .paused: paused += 1
+                case .failed: failed += 1
+                case .cancelled: continue
+                }
+                written += item.bytesWritten
+                if let exp = item.expectedBytes, exp > 0 {
+                    expectedTotal += exp
+                } else if item.state != .completed {
+                    allHaveExpected = false
+                } else {
+                    expectedTotal += item.bytesWritten
+                }
+            }
+
+            let effectiveTotal = completed + active + queued + paused + failed
+            guard effectiveTotal > 0 else { return nil }
+            return DownloadBatchSummary(
+                id: batchId,
+                title: title,
+                totalTracks: effectiveTotal,
+                completedTracks: completed,
+                activeTracks: active,
+                queuedTracks: queued,
+                pausedTracks: paused,
+                failedTracks: failed,
+                bytesWritten: written,
+                knownExpectedBytes: (allHaveExpected && expectedTotal > 0) ? expectedTotal : nil
+            )
+        }
+        .sorted { $0.id < $1.id }
     }
 
     public func counts() async -> Counts {
@@ -227,7 +394,13 @@ public actor DownloadManager {
         return counts
     }
 
-    /** Cancels [videoId]: the job never resumes itself, and its partial file is deleted. */
+    public func prioritize(_ videoId: String) async {
+        guard var job = await jobStore.job(id: videoId), job.state == .queued else { return }
+        job.priority = .high
+        await updateJob(job, immediate: true)
+        await pump()
+    }
+
     public func cancel(_ videoId: String) async {
         guard var job = await jobStore.job(id: videoId) else { return }
         switch job.state {
@@ -236,27 +409,45 @@ public actor DownloadManager {
         case .queued, .paused:
             job.state = .cancelled
             job.lastError = nil
-            await updateJob(job)
+            job.failureCategory = nil
+            await updateJob(job, immediate: true)
             if let partial = partialURL(for: job) {
                 try? FileManager.default.removeItem(at: partial)
             }
         case .resolving, .downloading, .verifying:
+            cancellationBoxes[videoId]?.deletePartialOnCancel = true
             job.state = .cancelled
             job.lastError = nil
-            await updateJob(job)
-            // The fetch deletes the partial when its task is cancelled.
+            job.failureCategory = nil
+            await updateJob(job, immediate: true)
             activeTasks[videoId]?.cancel()
         }
     }
 
-    /** Cancels every queued, paused and running job. */
     public func cancelAll() async {
-        for job in await jobStore.all() where [.queued, .resolving, .downloading, .verifying, .paused].contains(job.state) {
+        let targets = await jobStore.all().filter { [.queued, .resolving, .downloading, .verifying, .paused].contains($0.state) }
+        for job in targets {
             await cancel(job.videoId)
         }
     }
 
-    /** Pauses [videoId], keeping its partial file so it can resume later. */
+    public func cancelAndRemove(_ videoIds: [String]) async {
+        let idSet = Set(videoIds)
+        guard !idSet.isEmpty else { return }
+        for id in idSet {
+            cancellationBoxes[id]?.deletePartialOnCancel = true
+            activeTasks[id]?.cancel()
+            activeTasks[id] = nil
+            cancellationBoxes[id] = nil
+            if let existing = await jobStore.job(id: id), let partial = partialURL(for: existing) {
+                try? FileManager.default.removeItem(at: partial)
+            }
+        }
+        await jobStore.remove(ids: idSet)
+        store.removeDownloads(videoIds: idSet)
+        await pump()
+    }
+
     public func pause(_ videoId: String) async {
         guard var job = await jobStore.job(id: videoId) else { return }
         switch job.state {
@@ -264,78 +455,136 @@ public actor DownloadManager {
             job.state = .paused
             job.pausedByUser = true
             job.lastError = nil
-            await updateJob(job)
+            await updateJob(job, immediate: true)
         case .resolving, .downloading, .verifying:
             cancellationBoxes[videoId]?.deletePartialOnCancel = false
             job.state = .paused
             job.pausedByUser = true
             job.lastError = nil
-            await updateJob(job)
+            await updateJob(job, immediate: true)
             activeTasks[videoId]?.cancel()
         default:
             return
         }
     }
 
-    /** Resumes a paused job. */
+    public func pauseAll() async {
+        let targets = await jobStore.all().filter { [.queued, .resolving, .downloading, .verifying].contains($0.state) }
+        for job in targets {
+            await pause(job.videoId)
+        }
+    }
+
     public func resume(_ videoId: String) async {
         guard var job = await jobStore.job(id: videoId), job.state == .paused else { return }
         job.state = .queued
         job.pausedByUser = false
         job.lastError = nil
-        await updateJob(job)
+        job.failureCategory = nil
+        await updateJob(job, immediate: true)
         await start()
     }
 
-    /** Retries one failed job as a fresh attempt. */
+    public func resumeAll() async {
+        let paused = await jobStore.all().filter { $0.state == .paused }
+        guard !paused.isEmpty else { return }
+        let now = Date()
+        var updated: [DownloadJob] = []
+        for var job in paused {
+            job.state = .queued
+            job.pausedByUser = false
+            job.lastError = nil
+            job.failureCategory = nil
+            job.updatedAt = now
+            updated.append(job)
+        }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+        await start()
+    }
+
     public func retry(_ videoId: String) async {
-        guard var job = await jobStore.job(id: videoId), job.state == .failed else { return }
+        guard var job = await jobStore.job(id: videoId), job.state == .failed || job.state == .cancelled else { return }
         job.state = .queued
         job.attempts = 0
         job.lastError = nil
-        await updateJob(job)
+        job.failureCategory = nil
+        job.pausedByUser = false
+        await updateJob(job, immediate: true)
         await start()
     }
 
-    /** Retries every failed job as a fresh attempt. */
     public func retryFailed() async {
         let failed = await jobStore.all().filter { $0.state == .failed }
+        guard !failed.isEmpty else { return }
+        let now = Date()
+        var updated: [DownloadJob] = []
         for var job in failed {
             job.state = .queued
             job.attempts = 0
             job.lastError = nil
-            await updateJob(job)
+            job.failureCategory = nil
+            job.pausedByUser = false
+            job.updatedAt = now
+            updated.append(job)
         }
-        if !failed.isEmpty { await start() }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+        await start()
     }
 
-    /** Forgets one job record (the audio file itself is untouched). */
     public func removeJobRecord(_ videoId: String) async {
+        cancellationBoxes[videoId]?.deletePartialOnCancel = true
+        activeTasks[videoId]?.cancel()
+        if let existing = await jobStore.job(id: videoId), let partial = partialURL(for: existing) {
+            try? FileManager.default.removeItem(at: partial)
+        }
         await jobStore.remove(id: videoId)
     }
 
-    /** Forgets completed and cancelled job records. */
     public func clearFinished() async {
         await jobStore.removeAll { $0.state == .completed || $0.state == .cancelled }
     }
 
-    // MARK: - Running
+    public func liveFileNames() async -> Set<String> {
+        let liveStates: Set<DownloadJobState> = [.queued, .resolving, .downloading, .verifying, .paused, .failed]
+        let jobs = await jobStore.all()
+        var names = Set<String>()
+        for job in jobs where liveStates.contains(job.state) {
+            if let fileName = job.fileName {
+                names.insert(fileName)
+                names.insert(fileName + ".part")
+            }
+        }
+        return names
+    }
 
     private func pump() async {
         guard resumed else { return }
-        while activeTasks.count < maxConcurrentJobs {
-            guard let next = await jobStore.all().first(where: { $0.state == .queued }) else { break }
-            #if canImport(UIKit)
-            await beginBackgroundTaskIfNeeded()
-            #endif
-            let task = Task { [weak self] in
-                guard let self else { return }
-                await self.run(job: next)
-                await self.taskFinished(id: next.videoId)
+        let conditions = await BackgroundWorkCoordinator.shared.currentConditions()
+        let allowed = DownloadScheduler.effectiveConcurrency(base: maxConcurrentJobs, conditions: conditions)
+        if allowed > 0 {
+            while activeTasks.count < allowed {
+                let allJobs = await jobStore.all()
+                guard let next = DownloadScheduler.selectNextQueuedJob(from: allJobs, excluding: Set(activeTasks.keys)) else {
+                    break
+                }
+                #if canImport(UIKit)
+                await beginBackgroundTaskIfNeeded()
+                #endif
+                let jobID = next.videoId
+                let task = Task { [weak self] in
+                    guard let self else { return }
+                    await BackgroundWorkCoordinator.shared.run(lane: .downloads, priority: .userRequested) {
+                        await self.run(jobID: jobID)
+                    }
+                    await self.taskFinished(id: jobID)
+                }
+                activeTasks[jobID] = task
             }
-            activeTasks[next.videoId] = task
         }
         if activeTasks.isEmpty {
+            await jobStore.flushNow()
             #if canImport(UIKit)
             await endBackgroundTaskIfNeeded()
             #endif
@@ -349,212 +598,242 @@ public actor DownloadManager {
     }
 
     private func taskFinished(id: String) async {
-        activeTasks[id] = nil
-        cancellationBoxes[id] = nil
+        activeTasks.removeValue(forKey: id)
+        cancellationBoxes.removeValue(forKey: id)
         await pump()
     }
 
-    /**
-     * One job's whole attempt loop: resolve a stream, check the disk,
-     * fetch with resume, verify the file, record it. Recoverable failures
-     * back off and try again; anything else fails the job with a reason.
-     */
-    private func run(job: DownloadJob) async {
-        guard var job = await jobStore.job(id: job.videoId), job.state == .queued else { return }
+    private func run(jobID: String) async {
+        guard var job = await jobStore.job(id: jobID), job.state == .queued else { return }
+        if let existingURL = store.downloadedFile(job.videoId), let size = fileSize(at: existingURL), size > 0 {
+            job.state = .completed
+            job.progress = 1
+            job.bytesWritten = size
+            job.expectedBytes = size
+            job.lastError = nil
+            job.failureCategory = nil
+            await updateJob(job, immediate: true)
+            return
+        }
+
         while job.attempts < Self.maxAttemptsPerJob {
             guard !Task.isCancelled else { return }
-            // The gates pause the job without burning an attempt.
             if UserDefaults.standard.bool(forKey: "downloads.wifiOnly"), !(await NetworkMonitor.shared.isWiFi) {
                 job.state = .paused
+                job.pausedByUser = false
+                job.failureCategory = .wifiRequired
                 job.lastError = "Waiting for Wi-Fi."
-                await updateJob(job)
+                await updateJob(job, immediate: true)
                 return
             }
             if !(await NetworkMonitor.shared.isOnline) {
                 job.state = .paused
-                job.lastError = "Waiting for a connection."
-                await updateJob(job)
+                job.pausedByUser = false
+                job.failureCategory = .networkUnavailable
+                job.lastError = "Waiting for an internet connection."
+                await updateJob(job, immediate: true)
                 return
             }
-            job.attempts += 1
+
             job.state = .resolving
+            job.lastError = nil
             await updateJob(job)
+
             let stream: Innertube.Stream
             do {
-                stream = try await Innertube.shared.stream(job.videoId)
+                stream = try await Innertube.shared.stream(job.videoId, preferDirectFile: true)
+            } catch is CancellationError {
+                return
             } catch {
-                if shouldPauseForConnectivity(error) {
+                guard let latest = await jobStore.job(id: jobID),
+                      latest.state != .paused && latest.state != .cancelled else { return }
+                let info = DownloadRecoveryManager.classify(error)
+                if info.shouldPauseForConnectivity {
                     job.state = .paused
-                    job.lastError = "Waiting for a connection."
-                    await updateJob(job)
+                    job.pausedByUser = false
+                    job.failureCategory = info.category
+                    job.lastError = info.message
+                    await updateJob(job, immediate: true)
                     return
                 }
-                job.lastError = String(describing: error)
-                if isRetryableDownloadError(error), job.attempts < Self.maxAttemptsPerJob {
+                job.attempts += 1
+                job.failureCategory = info.category
+                job.lastError = info.message
+                if info.isRetryable, job.attempts < Self.maxAttemptsPerJob {
                     await updateJob(job)
-                    await backoff(forAttempt: job.attempts, retryAfter: retryAfterSeconds(from: error))
+                    await backoff(forAttempt: job.attempts, retryAfter: info.retryAfter)
                     continue
                 }
                 job.state = .failed
-                await updateJob(job)
+                await updateJob(job, immediate: true)
                 return
             }
-            // Don't start a download the disk can't hold.
+
+            let resolvedTotal = SongDownloader.resolvedContentLength(for: stream)
             if let free = freeDiskSpace() {
-                let required: Int64
-                if let expected = stream.contentLength, expected > 0 {
-                    required = expected + Self.diskSpaceReserveBytes
-                } else {
-                    required = Self.minimumFreeSpaceBytes
-                }
+                let required = (resolvedTotal.map { $0 + Self.diskSpaceReserveBytes }) ?? Self.minimumFreeSpaceBytes
                 if free < required {
                     job.state = .failed
-                    job.lastError = "Not enough free space to save “\(job.song.title)”."
-                    await updateJob(job)
+                    job.failureCategory = .insufficientStorage
+                    job.lastError = "Not enough storage space to save “\(job.song.title)”."
+                    await updateJob(job, immediate: true)
                     return
                 }
             }
+
             job.state = .downloading
-            job.expectedBytes = stream.contentLength
+            job.expectedBytes = resolvedTotal
             if job.fileName == nil {
                 job.fileName = job.videoId + "." + SongDownloader.fileExtension(for: stream.mimeType)
             }
+            let currentPartialBytes = partialURL(for: job).flatMap(fileSize(at:)) ?? 0
+            job.bytesWritten = currentPartialBytes
+            if let resolvedTotal, resolvedTotal > 0 {
+                job.progress = min(1, max(0, Double(currentPartialBytes) / Double(resolvedTotal)))
+            } else {
+                job.progress = 0
+            }
             await updateJob(job)
-            let fileName = job.fileName!
+
+            guard let fileName = job.fileName else { return }
             let destination = store.downloadsFolder.appendingPathComponent(fileName)
             let videoId = job.videoId
             let cancellation = SongDownloader.Cancellation()
             cancellationBoxes[videoId] = cancellation
+
             do {
-                let bytes = try await SongDownloader.fetch(
-                    stream, to: destination, session: session,
-                    progress: { [weak self] fraction in
-                        Task { await self?.noteProgress(id: videoId, fraction: fraction) }
+                let verifiedBytes = try await SongDownloader.fetch(
+                    stream,
+                    to: destination,
+                    session: session,
+                    transferProgress: { [weak self] transfer in
+                        Task { await self?.noteTransferProgress(id: videoId, transfer: transfer) }
                     },
-                    resolveFreshStream: { try await Innertube.shared.stream(videoId) },
+                    resolveFreshStream: {
+                        await Innertube.shared.invalidateStream(videoId)
+                        return try await Innertube.shared.stream(videoId, forceRefresh: true, preferDirectFile: true)
+                    },
                     cancellation: cancellation
                 )
+
+                guard let currentJob = await jobStore.job(id: videoId),
+                      currentJob.state != .cancelled && currentJob.state != .paused else {
+                    try? FileManager.default.removeItem(at: destination)
+                    return
+                }
+
+                job = currentJob
                 job.state = .verifying
+                job.bytesWritten = verifiedBytes
+                job.expectedBytes = verifiedBytes
+                job.progress = 1
                 await updateJob(job)
-                // The file must be there, the size the fetch reported, and
-                // the record must save — only then is the song downloaded.
-                guard let size = fileSize(at: destination), size == bytes, size > 0 else {
+
+                guard let diskBytes = fileSize(at: destination), diskBytes == verifiedBytes, diskBytes > 0 else {
+                    try? FileManager.default.removeItem(at: destination)
+                    job.attempts += 1
                     job.state = .failed
-                    job.lastError = "The saved file didn't match the download."
-                    await updateJob(job)
+                    job.failureCategory = .corruptedAudio
+                    job.lastError = "The downloaded audio file could not be verified."
+                    await updateJob(job, immediate: true)
                     return
                 }
-                let recorded = store.addDownload(DownloadedSong(song: job.song, fileName: fileName, bytes: bytes, loudnessDb: stream.loudnessDb))
+
+                let recorded = store.addDownload(
+                    DownloadedSong(song: job.song, fileName: fileName, bytes: verifiedBytes, loudnessDb: stream.loudnessDb)
+                )
                 guard recorded else {
+                    try? FileManager.default.removeItem(at: destination)
                     job.state = .failed
-                    job.lastError = "The download finished but couldn't be recorded."
-                    await updateJob(job)
+                    job.failureCategory = .persistenceFailed
+                    job.lastError = "The download finished, but your library could not be updated."
+                    await updateJob(job, immediate: true)
                     return
                 }
+
                 job.state = .completed
                 job.progress = 1
-                job.bytesWritten = bytes
+                job.bytesWritten = verifiedBytes
+                job.expectedBytes = verifiedBytes
                 job.lastError = nil
-                await updateJob(job)
+                job.failureCategory = nil
+                await updateJob(job, immediate: true)
+                OpenTuneLog.downloads.info("Completed download (\(verifiedBytes, privacy: .public) bytes)")
                 return
             } catch is CancellationError {
-                // Cancelled or paused: cancel() / pause() already set the state.
                 return
             } catch {
-                if shouldPauseForConnectivity(error) {
+                guard let latest = await jobStore.job(id: jobID),
+                      latest.state != .paused && latest.state != .cancelled else { return }
+                job = latest
+                let info = DownloadRecoveryManager.classify(error)
+                if info.shouldPauseForConnectivity {
                     job.state = .paused
-                    job.lastError = "Waiting for a connection."
-                    await updateJob(job)
+                    job.pausedByUser = false
+                    job.failureCategory = info.category
+                    job.lastError = info.message
+                    await updateJob(job, immediate: true)
                     return
                 }
-                job.lastError = String(describing: error)
-                if isRetryableDownloadError(error), job.attempts < Self.maxAttemptsPerJob {
+                job.attempts += 1
+                job.failureCategory = info.category
+                job.lastError = info.message
+                if info.category == .expiredStream {
+                    await Innertube.shared.invalidateStream(videoId)
+                }
+                if info.isRetryable, job.attempts < Self.maxAttemptsPerJob {
                     await updateJob(job)
-                    await backoff(forAttempt: job.attempts, retryAfter: retryAfterSeconds(from: error))
+                    await backoff(forAttempt: job.attempts, retryAfter: info.retryAfter)
                     continue
                 }
                 job.state = .failed
-                await updateJob(job)
+                await updateJob(job, immediate: true)
                 return
             }
         }
-        // Attempts spent without reaching a terminal state.
+
         if let current = await jobStore.job(id: job.videoId),
            [.queued, .resolving, .downloading, .verifying].contains(current.state) {
             var failed = current
             failed.state = .failed
-            failed.lastError = failed.lastError ?? "The download didn't finish."
-            await updateJob(failed)
+            failed.lastError = failed.lastError ?? "The download didn't finish after \(Self.maxAttemptsPerJob) attempts."
+            await updateJob(failed, immediate: true)
         }
     }
 
-    private func noteProgress(id: String, fraction: Double) async {
+    private func noteTransferProgress(id: String, transfer: SongDownloader.TransferProgress) async {
         guard var job = await jobStore.job(id: id), job.state == .downloading else { return }
-        if let expected = job.expectedBytes, expected > 0 {
-            job.progress = min(1, max(0, fraction))
-            job.bytesWritten = Int64(Double(expected) * job.progress)
-        } else if let fileName = job.fileName {
-            // No known total: the fraction is meaningless, the partial size isn't.
-            job.bytesWritten = fileSize(at: partialURL(fileName: fileName)) ?? job.bytesWritten
+        job.bytesWritten = transfer.bytesWritten
+        if let expected = transfer.expectedBytes, expected > 0 {
+            job.expectedBytes = expected
+            job.progress = min(1, max(0, Double(transfer.bytesWritten) / Double(expected)))
+        } else {
+            job.expectedBytes = nil
+            job.progress = 0
         }
+        job.updatedAt = Date()
         await jobStore.updateProgress(job)
         emit(job)
     }
 
-    private func updateJob(_ job: DownloadJob) async {
-        var job = job
-        job.updatedAt = Date()
-        await jobStore.upsert(job)
-        emit(job)
+    private func updateJob(_ job: DownloadJob, immediate: Bool = false) async {
+        var copy = job
+        copy.updatedAt = Date()
+        await jobStore.upsert(copy, immediate: immediate)
+        emit(copy)
     }
 
     private func emit(_ job: DownloadJob) {
-        eventContinuation?.yield(job)
+        for continuation in subscribers.values {
+            continuation.yield(job)
+        }
     }
 
     private func backoff(forAttempt attempt: Int, retryAfter: TimeInterval? = nil) async {
-        guard let wait = RetryPolicy.download.delay(forAttempt: attempt, retryAfter: retryAfter), wait > 0 else { return }
+        guard let wait = DownloadRecoveryManager.backoffDelay(forAttempt: attempt, retryAfter: retryAfter), wait > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
     }
 
-    /** What the server asked us to wait, when a failure carries it. */
-    private func retryAfterSeconds(from error: Error) -> TimeInterval? {
-        if let failure = error as? Innertube.Failure, case .rateLimited(let seconds) = failure {
-            return seconds.map { TimeInterval($0) }
-        }
-        if let failure = error as? SongDownloader.Failure, case .rateLimited(let seconds) = failure {
-            return seconds
-        }
-        return nil
-    }
-
-    /** True for failures a later attempt can plausibly survive. */
-    private func isRetryableDownloadError(_ error: Error) -> Bool {
-        if let failure = error as? Innertube.Failure {
-            switch failure {
-            case .rateLimited: return true
-            case .badResponse(let code): return RetryPolicy.download.isRetryable(status: code)
-            case .unplayable, .noStream: return false
-            }
-        }
-        if let failure = error as? SongDownloader.Failure {
-            switch failure {
-            case .badResponse(let code): return RetryPolicy.download.isRetryable(status: code)
-            case .rateLimited: return true
-            case .incomplete: return true // The next attempt resumes from the bytes kept.
-            case .notAudio, .notAFile, .empty: return false
-            }
-        }
-        if error is CancellationError { return false }
-        return RetryPolicy.download.isRetryable(error: error)
-    }
-
-    private func shouldPauseForConnectivity(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        return urlError.code == .notConnectedToInternet
-    }
-
-    /** Free bytes on the downloads volume, nil when the system won't say. */
     private func freeDiskSpace() -> Int64? {
         guard let values = try? store.downloadsFolder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
               let free = values.volumeAvailableCapacityForImportantUsage else { return nil }
@@ -574,21 +853,13 @@ public actor DownloadManager {
         store.downloadsFolder.appendingPathComponent(fileName).appendingPathExtension("part")
     }
 
-    /** Deletes `.part` files no live job owns (failed jobs keep theirs, for retry). */
-    private func removeOrphanPartials() async {
-        let liveStates: [DownloadJobState] = [.queued, .resolving, .downloading, .verifying, .paused, .failed]
-        let live = Set(
-            await jobStore.all()
-                .filter { liveStates.contains($0.state) }
-                .compactMap { $0.fileName.map { $0 + ".part" } }
-        )
+    public func removeOrphanPartials() async {
+        let live = await liveFileNames()
         guard let items = try? FileManager.default.contentsOfDirectory(at: store.downloadsFolder, includingPropertiesForKeys: nil) else { return }
         for item in items where item.pathExtension == "part" && !live.contains(item.lastPathComponent) {
             try? FileManager.default.removeItem(at: item)
         }
     }
-
-    // MARK: - Background execution
 
     #if canImport(UIKit)
     private func beginBackgroundTaskIfNeeded() async {
@@ -608,25 +879,24 @@ public actor DownloadManager {
         await MainActor.run { UIApplication.shared.endBackgroundTask(id) }
     }
 
-    /** The system is about to suspend the app: persist running jobs as queued. */
     private func handleBackgroundExpiration() async {
-        for id in activeTasks.keys {
+        let runningIDs = Array(activeTasks.keys)
+        for id in runningIDs {
+            cancellationBoxes[id]?.deletePartialOnCancel = false
+            activeTasks[id]?.cancel()
+            activeTasks.removeValue(forKey: id)
+            cancellationBoxes.removeValue(forKey: id)
             if var job = await jobStore.job(id: id), [.resolving, .downloading, .verifying].contains(job.state) {
                 job.state = .queued
-                job.lastError = "Interrupted — will resume."
-                await updateJob(job)
+                job.lastError = "Paused in background — will resume."
+                await updateJob(job, immediate: true)
             }
         }
+        await jobStore.flushNow()
         await endBackgroundTaskIfNeeded()
     }
     #endif
 
-    /**
-     * Registers the background-processing task. The app must call this at
-     * launch (`OpenTuneApp.init`); it only registers — the system decides
-     * when the task runs. Requires the `processing` background mode and the
-     * task identifier in `BGTaskSchedulerPermittedIdentifiers`.
-     */
     public static func registerBackgroundTasks() {
         #if canImport(BackgroundTasks) && !os(macOS)
         BGTaskScheduler.shared.register(forTaskWithIdentifier: backgroundTaskIdentifier, using: nil) { task in
@@ -635,20 +905,23 @@ public actor DownloadManager {
                 return
             }
             Task {
-                let store = LibraryStore(directory: Self.defaultDirectory())
-                let manager = DownloadManager.instance(for: store)
-                await manager.runBackgroundProcessingTask(processingTask)
+                if let manager = DownloadManager.primaryInstance() {
+                    await manager.runBackgroundProcessingTask(processingTask)
+                } else {
+                    processingTask.setTaskCompleted(success: true)
+                }
             }
         }
         #endif
     }
 
-    /** Asks the system to run the download task later; best-effort, may be refused. */
     public static func scheduleBackgroundRefresh() {
         #if canImport(BackgroundTasks) && !os(macOS)
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         let request = BGProcessingTaskRequest(identifier: backgroundTaskIdentifier)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60)
         try? BGTaskScheduler.shared.submit(request)
         #endif
     }
@@ -660,17 +933,12 @@ public actor DownloadManager {
     }
 
     #if canImport(BackgroundTasks) && !os(macOS)
-    /**
-     * Runs the queue from a background launch: reconcile, drain what fits,
-     * and schedule another pass when jobs remain. The system caps how long
-     * this may run; `waitForDrain` gives up after ten minutes.
-     */
     public func runBackgroundProcessingTask(_ task: BGProcessingTask) async {
         task.expirationHandler = {
             Task { await self.cancelActiveJobsForBackgroundExpiration() }
         }
         await resumeOnLaunch()
-        await waitForDrain(timeout: 600)
+        await waitForDrain(timeout: 540)
         let remaining = await jobStore.all().filter {
             [.queued, .resolving, .downloading, .verifying].contains($0.state)
         }.count
@@ -680,16 +948,19 @@ public actor DownloadManager {
     }
 
     private func cancelActiveJobsForBackgroundExpiration() async {
-        for id in activeTasks.keys {
-            // Keep the partials: the jobs resume on the next launch.
+        let runningIDs = Array(activeTasks.keys)
+        for id in runningIDs {
             cancellationBoxes[id]?.deletePartialOnCancel = false
             activeTasks[id]?.cancel()
+            activeTasks.removeValue(forKey: id)
+            cancellationBoxes.removeValue(forKey: id)
             if var job = await jobStore.job(id: id), [.resolving, .downloading, .verifying].contains(job.state) {
                 job.state = .queued
                 job.lastError = "Interrupted — will resume."
-                await updateJob(job)
+                await updateJob(job, immediate: true)
             }
         }
+        await jobStore.flushNow()
     }
 
     private func waitForDrain(timeout: TimeInterval) async {

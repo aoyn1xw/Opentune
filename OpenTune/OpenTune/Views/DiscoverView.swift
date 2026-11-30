@@ -1,18 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * Discover, top to bottom:
- *
- * 1. Ask — a Library Intelligence prompt with quick suggestions; its answer
- *    appears directly under it.
- * 2. Made For You — personalized mixes.
- * 3. Smart Collections — collections built from the listener's own library.
- * 4. Moods & Genres — a grid of radio starters.
- *
- * Every shelf comes from real listening data or the catalogue; a section with
- * nothing to show is left out rather than padded.
- */
 struct DiscoverView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
@@ -98,7 +86,6 @@ struct DiscoverView: View {
         }
         .sheet(item: $editingSmartPlaylist) { suggested in
             SmartPlaylistEditorSheet(existing: suggested) { name, rules, matchAll in
-                // The suggestion is a proposal, never saved: saving creates it.
                 library.createSmartPlaylist(name: name, rules: rules, matchAll: matchAll)
                 savedPlaylistBanner = "Saved smart playlist “\(name)”"
                 editingSmartPlaylist = nil
@@ -119,8 +106,6 @@ struct DiscoverView: View {
             Text(moodError?.message ?? "")
         }
     }
-
-    // MARK: - Ask (Library Intelligence)
 
     private var askSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
@@ -205,7 +190,6 @@ struct DiscoverView: View {
         .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
     }
 
-    /** The intelligence answer: title and explanation, Play / Save, the first five songs, then the ready-made playlists and the smart-playlist proposal. */
     private func intelligenceResult(_ result: LibraryQueryResult) -> some View {
         let primarySongs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
         let defaultTitle = result.generatedPlaylists.first?.title
@@ -338,7 +322,6 @@ struct DiscoverView: View {
         }
     }
 
-    /** One tappable row inside the intelligence answer: a 44 pt leading tile, title, subtitle, chevron. */
     private func resultLinkRow<Leading: View>(
         title: String,
         subtitle: String,
@@ -372,8 +355,6 @@ struct DiscoverView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Personalized Mixes
-
     private var mixesSection: some View {
         ShelfSection(title: "Made For You", seeAll: {
             mixListSheet = MixListSelection(title: "Made For You", mixes: library.intelligentMixes.map(MixListEntry.init(mix:)))
@@ -393,8 +374,6 @@ struct DiscoverView: View {
             }
         }
     }
-
-    // MARK: - Automatic Collections
 
     private var collectionsSection: some View {
         ShelfSection(title: "Smart Collections", seeAll: {
@@ -446,8 +425,6 @@ struct DiscoverView: View {
         .accessibilityLabel("Personalization is paused. Open Settings to enable personalization.")
     }
 
-    // MARK: - Genre & Mood Radio Starters
-
     private var moodRadioSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
             SectionTitle(title: "Moods & Genres", strapline: "Start a radio")
@@ -473,8 +450,6 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - Actions
-
     private func runIntelligenceSearch() async {
         let prompt = intelligenceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !runningIntelligence else { return }
@@ -483,7 +458,6 @@ struct DiscoverView: View {
         savedPlaylistBanner = nil
         defer { runningIntelligence = false }
 
-        // The library's own store: no second copy decoded from disk per search.
         let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: library.intelligenceStore)
         withAnimation(.easeInOut(duration: 0.2)) { intelligenceResult = result }
     }
@@ -495,7 +469,6 @@ struct DiscoverView: View {
         let name = result.generatedPlaylists.first?.title
             ?? result.suggestedSmartPlaylist?.name
             ?? fallback.name
-        // One write for the whole list, not one save and refresh per song.
         library.createPlaylist(name, songs: songsToSave)
         Haptics.notification(.success)
         savedPlaylistBanner = "Saved “\(name)” with \(songsToSave.count) songs"
@@ -524,9 +497,6 @@ struct DiscoverView: View {
     }
 }
 
-// MARK: - Mix Cover & Card
-
-/** A mix's own artwork: a 2×2 collage of its member tracks' artwork — never one arbitrary member track's thumbnail. Built on MosaicGridLayout like PlaylistCover, so no GeometryReader per tile. */
 struct MixCover: View {
     let songs: [Song]
     var corner: CGFloat = AppRadius.sm
@@ -562,7 +532,6 @@ struct MixCover: View {
     }
 }
 
-/** A mix or collection in a shelf: collage cover with its song count, title, and one line of subtitle. */
 private struct MixCard: View {
     let title: String
     let subtitle: String
@@ -600,8 +569,6 @@ private struct MixCard: View {
     }
 }
 
-// MARK: - Helpers
-
 private struct MoodRadioError: Identifiable {
     let id = UUID()
     let mood: String
@@ -609,7 +576,6 @@ private struct MoodRadioError: Identifiable {
     let message: String
 }
 
-/** One mood radio as a tile: the first track of a lazy search supplies the artwork (the icon until it loads), with the name over a scrim. No hardcoded tint — the accent is the only colour. Only the tapped tile is busy; a failure surfaces through the moodError alert, never through another section's state. */
 private struct MoodRadioTile: View {
     let title: String
     let icon: String
@@ -665,8 +631,6 @@ private struct MoodRadioTile: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Start \(title) radio")
         .task {
-            // Lazy: only tiles the user scrolls to fetch, and the search cache
-            // dedups the tap's identical query for 3 minutes.
             guard artworkURL == nil else { return }
             guard let results = try? await catalogProvider.search(query) else { return }
             artworkURL = results.compactMap { result in
@@ -685,7 +649,7 @@ private struct MixListSelection: Identifiable {
     let mixes: [MixListEntry]
 }
 
-private struct MixListEntry: Identifiable {
+private struct MixListEntry: Identifiable, Hashable {
     let id: String
     let title: String
     let subtitle: String
@@ -706,7 +670,6 @@ private struct MixListEntry: Identifiable {
     }
 }
 
-/** A shelf's full list of mixes/collections. Rows push the detail view in this sheet's own NavigationStack — no second sheet. */
 private struct MixListView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -716,7 +679,7 @@ private struct MixListView: View {
     var body: some View {
         NavigationStack {
             List(mixes) { mix in
-                NavigationLink(destination: TrackCollectionDetailView(title: mix.title, subtitle: mix.subtitle, songs: mix.songs)) {
+                NavigationLink(value: mix) {
                     HStack(spacing: AppSpacing.sm) {
                         MixCover(songs: mix.songs)
                             .frame(width: 44, height: 44)
@@ -733,6 +696,9 @@ private struct MixListView: View {
                     }
                 }
                 .listRowBackground(Color.clear)
+            }
+            .navigationDestination(for: MixListEntry.self) { mix in
+                TrackCollectionDetailView(title: mix.title, subtitle: mix.subtitle, songs: mix.songs)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -824,7 +790,6 @@ private struct TrackCollectionDetailView: View {
     }
 
     private func saveAsPlaylist() {
-        // One write for the whole list, not one save and refresh per song.
         library.createPlaylist(title, songs: songs)
         Haptics.notification(.success)
         saved = true

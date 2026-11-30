@@ -1,7 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/** An album or playlist: artwork-tinted header, Liquid Glass action bar, and track list. */
 struct CollectionView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
@@ -11,6 +10,8 @@ struct CollectionView: View {
     var initialTitle: String?
 
     @State private var page: CollectionPage?
+    @State private var cachedDiscSections: [(disc: Int, songs: [Song])] = []
+    @State private var cachedDurationText = ""
     @State private var loading = false
     @State private var structuredError: StructuredNetworkError?
     @State private var headerTint: Color?
@@ -24,17 +25,12 @@ struct CollectionView: View {
         ScrollView {
             VStack(spacing: 0) {
                 if let page {
-                    // The same DetailHeader the local detail screens use —
-                    // the old blurred-artwork header and its glass bar are
-                    // gone, so the subtitle sits on solid background and
-                    // reads in light mode too. The Play button keeps the
-                    // artwork tint through DetailHeader's playTint.
                     DetailHeader(
                         cover: { Artwork(url: page.thumbnailUrl, size: Art.header, corner: 14) },
                         title: page.title.isEmpty ? initialTitle : page.title,
                         subtitle: page.subtitle,
                         countText: songCount(page.songs.count),
-                        durationText: collectionLengthText(page.songs),
+                        durationText: cachedDurationText,
                         isExplicit: BrowseType.of(browseId) == .album && page.songs.contains { $0.isExplicit == true },
                         showsDownload: true,
                         allDownloaded: !page.songs.isEmpty && page.songs.allSatisfy { library.isDownloaded($0) },
@@ -43,7 +39,7 @@ struct CollectionView: View {
                         onPlay: { player.play(page.songs) },
                         onShuffle: { player.play(page.songs.shuffled()) },
                         onDownload: {
-                            library.downloadAll(page.songs)
+                            library.downloadAll(page.songs, batchTitle: page.title.isEmpty ? initialTitle : page.title)
                             downloadedAllBanner = true
                         }
                     )
@@ -63,7 +59,7 @@ struct CollectionView: View {
                         )
                     } else {
                         let isAlbum = BrowseType.of(browseId) == .album
-                        let sections = Self.discSections(page.songs)
+                        let sections = cachedDiscSections
                         VStack(alignment: .leading, spacing: AppSpacing.md) {
                             ForEach(sections, id: \.disc) { section in
                                 if sections.count > 1 {
@@ -106,7 +102,6 @@ struct CollectionView: View {
                 }
             }
         }
-        // The whole page takes its colour from the cover.
         .background { ArtworkBackdrop(tint: artworkColors ? headerTint : nil) }
         .bottomScrollClearance()
         .navigationTitle(page == nil ? (initialTitle ?? "") : "")
@@ -132,10 +127,8 @@ struct CollectionView: View {
                     .accessibilityLabel(saved ? "Remove from library" : "Save to library")
 
                     Menu {
-                        // Download lives in the header action row now, not
-                        // duplicated here.
                         Button {
-                            page.songs.forEach { player.addToQueue($0) }
+                            player.addToQueue(page.songs)
                         } label: {
                             Label("Add to queue", systemImage: "text.append")
                         }
@@ -154,10 +147,7 @@ struct CollectionView: View {
                 await load()
             }
         }
-        // The "Queued N songs" banner is transient: it clears once this
-        // page's songs are all downloaded, or after a few seconds, so it
-        // never sits there for the rest of the visit.
-        .onChange(of: library.downloading) {
+        .onChange(of: library.downloads.count) {
             if downloadedAllBanner, let page, page.songs.allSatisfy({ library.isDownloaded($0) }) {
                 downloadedAllBanner = false
             }
@@ -173,54 +163,56 @@ struct CollectionView: View {
         }
     }
 
-    /** Precise total length ("42:37"), mirroring LibraryViews' totalLengthText, which is file-private there. */
+    private func applyPage(_ nextPage: CollectionPage) {
+        page = nextPage
+        cachedDiscSections = Self.discSections(nextPage.songs)
+        cachedDurationText = collectionLengthText(nextPage.songs)
+    }
+
     private func collectionLengthText(_ songs: [Song]) -> String {
         let totalMs = songs.reduce(Int64(0)) { $0 + $1.durationMs }
         guard totalMs > 0 else { return "" }
         return formatTime(Double(totalMs) / 1000)
     }
 
-    /**
-     * Groups a track list by disc, keeping catalogue order within each disc.
-     * Single-disc lists come back as one group; a group is only a "disc"
-     * when the parser inferred one (see InnertubeParser.assignDiscNumbers).
-     */
     private static func discSections(_ songs: [Song]) -> [(disc: Int, songs: [Song])] {
         let grouped = Dictionary(grouping: songs) { $0.discNumber ?? 1 }
         return grouped.keys.sorted().map { disc in (disc, grouped[disc] ?? []) }
     }
 
-    private func load() async {
+    private func load(forceRefresh: Bool = false) async {
         guard !loading else { return }
+        if !forceRefresh, page == nil, let cached = await MusicRepository.cachedCollection(browseId, allowStale: true) {
+            applyPage(cached.page)
+            structuredError = nil
+            if cached.isFresh { return }
+        }
         loading = true
         defer { loading = false }
 
         let online = await NetworkMonitor.shared.isOnline
         guard online else {
-            structuredError = .offline
+            if page == nil { structuredError = .offline }
             return
         }
 
         do {
-            page = try await MusicRepository.collection(browseId)
+            let fetched = try await MusicRepository.collection(browseId, forceRefresh: forceRefresh)
+            applyPage(fetched)
             structuredError = nil
         } catch {
-            structuredError = StructuredNetworkError.from(error)
+            if page == nil {
+                structuredError = StructuredNetworkError.from(error)
+            }
         }
     }
 
     private func extractHeaderTint(from urlString: String?) async {
-        guard artworkColors, let url = urlString.artworkAt(Art.header) else {
+        guard artworkColors else {
             headerTint = nil
             return
         }
-        if let cached = ArtworkColorExtractor.shared.cachedColor(for: url.absoluteString) {
-            headerTint = cached
-            return
-        }
-        if let image = await ArtworkImageCache.shared.image(for: url) {
-            headerTint = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: url.absoluteString)
-        }
+        headerTint = await ArtworkColorExtractor.shared.dominantColor(forArtwork: urlString)
     }
 }
 
@@ -320,9 +312,6 @@ struct ArtistView: View {
                 }
             }
         }
-        // Only the loaded header bleeds under the nav bar; loading and error
-        // states respect the safe area instead of compensating with magic
-        // top paddings that assume a nav-bar height.
         .ignoresSafeArea(edges: page == nil ? [] : .top)
         .background(AppTheme.background)
         .navigationTitle(page?.name ?? "")
@@ -338,12 +327,6 @@ struct ArtistView: View {
         .bottomScrollClearance()
     }
 
-    /**
-     * Artist pages deliberately keep their own wide banner instead of
-     * DetailHeader: an artist page is a different screen type (identity
-     * banner + Top songs + shelves), the Apple Music pattern — not a
-     * playlist-style detail with a square cover and Play/Shuffle/Download.
-     */
     private func artistHeader(_ page: ArtistPage) -> some View {
         let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
         return ZStack(alignment: .bottomLeading) {
@@ -357,9 +340,6 @@ struct ArtistView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                // Top scrim so the back button and status bar stay legible
-                // over light artwork; the nav-bar glass alone doesn't
-                // guarantee it in every appearance.
                 LinearGradient(
                     colors: [.black.opacity(0.4), .clear],
                     startPoint: .top,
@@ -432,36 +412,37 @@ struct ArtistView: View {
         .padding(.horizontal)
     }
 
-    private func load() async {
+    private func load(forceRefresh: Bool = false) async {
         guard !loading else { return }
+        if !forceRefresh, page == nil, let cached = await MusicRepository.cachedArtist(browseId, allowStale: true) {
+            page = cached.page
+            structuredError = nil
+            if cached.isFresh { return }
+        }
         loading = true
         defer { loading = false }
 
         let online = await NetworkMonitor.shared.isOnline
         guard online else {
-            structuredError = .offline
+            if page == nil { structuredError = .offline }
             return
         }
 
         do {
-            page = try await MusicRepository.artist(browseId)
+            page = try await MusicRepository.artist(browseId, forceRefresh: forceRefresh)
             structuredError = nil
         } catch {
-            structuredError = StructuredNetworkError.from(error)
+            if page == nil {
+                structuredError = StructuredNetworkError.from(error)
+            }
         }
     }
 
     private func extractHeaderTint(from urlString: String?) async {
-        guard artworkColors, let url = urlString.artworkAt(Art.header) else {
+        guard artworkColors else {
             headerTint = nil
             return
         }
-        if let cached = ArtworkColorExtractor.shared.cachedColor(for: url.absoluteString) {
-            headerTint = cached
-            return
-        }
-        if let image = await ArtworkImageCache.shared.image(for: url) {
-            headerTint = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: url.absoluteString)
-        }
+        headerTint = await ArtworkColorExtractor.shared.dominantColor(forArtwork: urlString)
     }
 }

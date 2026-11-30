@@ -3,18 +3,11 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/**
- * When a failed request is worth repeating, and how long to wait first:
- * exponential backoff with jitter, capped, and a server's `Retry-After`
- * honoured when it asks for a reasonable wait.
- */
 public struct RetryPolicy: Sendable, Equatable {
     public var maxRetries: Int
     public var baseDelay: TimeInterval
     public var maxDelay: TimeInterval
-    /** Fraction of each delay randomised, 0...1, so many clients don't retry in lockstep. */
     public var jitter: Double
-    /** A `Retry-After` longer than this isn't waited out; the error goes to the caller instead. */
     public var maxRetryAfter: TimeInterval
 
     public init(maxRetries: Int = 3, baseDelay: TimeInterval = 0.5, maxDelay: TimeInterval = 8, jitter: Double = 0.2, maxRetryAfter: TimeInterval = 10) {
@@ -26,21 +19,14 @@ public struct RetryPolicy: Sendable, Equatable {
     }
 
     public static let `default` = RetryPolicy()
-    /** For stream lookups, where another client is tried next anyway. */
     public static let quick = RetryPolicy(maxRetries: 1, baseDelay: 0.4, maxDelay: 1)
-    /**
-     * For downloads: a song is worth several attempts over tens of seconds
-     * before the job gives up and waits for an explicit retry.
-     */
     public static let download = RetryPolicy(maxRetries: 4, baseDelay: 1, maxDelay: 30, jitter: 0.2, maxRetryAfter: 60)
     public static let none = RetryPolicy(maxRetries: 0)
 
-    /** True for answers that usually pass: throttling and server trouble. */
     public func isRetryable(status: Int) -> Bool {
         status == 429 || status == 408 || (500...599).contains(status)
     }
 
-    /** True for transport failures that usually pass; being offline or cancelled doesn't. */
     public func isRetryable(error: Error) -> Bool {
         guard let urlError = error as? URLError else { return false }
         switch urlError.code {
@@ -51,10 +37,6 @@ public struct RetryPolicy: Sendable, Equatable {
         }
     }
 
-    /**
-     * The wait before retry number [attempt] (1-based), or nil when no retry
-     * should happen. [random] is in 0...1 and spreads the delay by `jitter`.
-     */
     public func delay(forAttempt attempt: Int, retryAfter: TimeInterval? = nil, random: Double = Double.random(in: 0...1)) -> TimeInterval? {
         guard attempt >= 1, attempt <= maxRetries else { return nil }
         if let retryAfter {
@@ -66,23 +48,114 @@ public struct RetryPolicy: Sendable, Equatable {
         return max(0, exponential - spread + spread * 2 * min(max(random, 0), 1))
     }
 
-    /** Seconds from a `Retry-After` header: delta-seconds or an HTTP date. */
-    public static func parseRetryAfter(_ value: String?, now: Date = Date()) -> TimeInterval? {
-        guard let raw = value?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
-        if let seconds = TimeInterval(raw) { return max(0, seconds) }
+    private static let httpDateLock = NSLock()
+    private static let httpDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        guard let date = formatter.date(from: raw) else { return nil }
+        return formatter
+    }()
+
+    public static func parseRetryAfter(_ value: String?, now: Date = Date()) -> TimeInterval? {
+        guard let raw = value?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+        if let seconds = TimeInterval(raw) { return max(0, seconds) }
+        let parsed: Date? = httpDateLock.withLock {
+            httpDateFormatter.date(from: raw)
+        }
+        guard let date = parsed else { return nil }
         return max(0, date.timeIntervalSince(now))
     }
 }
 
-/**
- * A small in-memory cache of parsed responses with a time to live and a
- * bounded size; the oldest entries go first when it's full.
- */
+public enum OpenTuneNetwork {
+    public static let apiSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.waitsForConnectivity = false
+        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 24 * 1024 * 1024)
+        return URLSession(configuration: config)
+    }()
+
+    public static let mediaSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        config.waitsForConnectivity = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    public static let artworkSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 8
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 24
+        config.waitsForConnectivity = false
+        config.urlCache = URLCache(memoryCapacity: 12 * 1024 * 1024, diskCapacity: 48 * 1024 * 1024)
+        return URLSession(configuration: config)
+    }()
+}
+
+public actor ProviderRateLimiter {
+    public static let innertube = ProviderRateLimiter(maxBurst: 8, refillPerSecond: 6)
+    public static let lrclib = ProviderRateLimiter(maxBurst: 4, refillPerSecond: 2.5)
+
+    private let maxBurst: Double
+    private let refillPerSecond: Double
+    private var tokens: Double
+    private var lastRefill: Date
+    private var penaltyUntil: Date?
+
+    public init(maxBurst: Double, refillPerSecond: Double) {
+        self.maxBurst = max(1, maxBurst)
+        self.refillPerSecond = max(0.5, refillPerSecond)
+        self.tokens = max(1, maxBurst)
+        self.lastRefill = Date()
+    }
+
+    public func noteRateLimited(retryAfter: TimeInterval?) {
+        let delay = min(max(retryAfter ?? 2.0, 0.5), 30.0)
+        penaltyUntil = Date().addingTimeInterval(delay)
+        tokens = 0
+    }
+
+    public func acquire(interactive: Bool = false) async throws {
+        try Task.checkCancellation()
+        let now = Date()
+        if let penaltyUntil, penaltyUntil > now {
+            let wait = penaltyUntil.timeIntervalSince(now)
+            if !interactive || wait <= 2.0 {
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+        }
+        refill(at: Date())
+        if interactive {
+            tokens = max(0, tokens - 1)
+            return
+        }
+        while tokens < 1 {
+            try Task.checkCancellation()
+            let deficit = 1 - tokens
+            let waitSeconds = min(1.0, max(0.05, deficit / refillPerSecond))
+            try await Task.sleep(nanoseconds: UInt64(waitSeconds * 1_000_000_000))
+            refill(at: Date())
+        }
+        tokens -= 1
+    }
+
+    private func refill(at now: Date) {
+        let elapsed = max(0, now.timeIntervalSince(lastRefill))
+        lastRefill = now
+        tokens = min(maxBurst, tokens + elapsed * refillPerSecond)
+    }
+}
+
 public actor ResponseCache<Key: Hashable & Sendable, Value: Sendable> {
     private struct Entry {
         let value: Value
@@ -129,7 +202,6 @@ public actor ResponseCache<Key: Hashable & Sendable, Value: Sendable> {
         entries.removeAll()
     }
 
-    /** A cached value, or the operation's, which is then cached. */
     public func value(for key: Key, orFetch fetch: @Sendable () async throws -> Value) async throws -> Value {
         if let hit = value(for: key) { return hit }
         let fresh = try await fetch()

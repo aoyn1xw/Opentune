@@ -5,10 +5,6 @@ import UIKit
 import WidgetKit
 #endif
 
-/// Builds `WidgetSnapshot` from the live `Player` / `Library`, writes it to the App Group and
-/// reloads only the widget timelines whose content changed. Calls are debounced so bursts of
-/// state changes (track load, buffering, play/pause, history writes) produce a single write;
-/// playback progress is never part of the snapshot.
 @MainActor
 final class WidgetSnapshotPublisher {
     static let shared = WidgetSnapshotPublisher()
@@ -28,9 +24,6 @@ final class WidgetSnapshotPublisher {
         self.player = player
         self.library = library
         lastWritten = WidgetSnapshot.load()
-        // An accent-preset change doesn't touch Player/Library, so nothing
-        // else would re-publish the snapshot — observe defaults changes and
-        // let the debounce + hasSameContent gate absorb the noise.
         if defaultsObserver == nil {
             defaultsObserver = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification,
@@ -40,7 +33,6 @@ final class WidgetSnapshotPublisher {
         scheduleUpdate()
     }
 
-    /// Requests a (debounced) snapshot write.
     func scheduleUpdate() {
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
@@ -50,7 +42,6 @@ final class WidgetSnapshotPublisher {
         }
     }
 
-    /// Builds and writes the snapshot immediately when its content changed.
     func publishNow() {
         guard let player, let library else { return }
         let current = player.current
@@ -68,8 +59,6 @@ final class WidgetSnapshotPublisher {
         lastWritten = snapshot
         artwork.prune(keeping: artworkFile)
     }
-
-    // MARK: Building
 
     static func summary(_ song: Song) -> WidgetSongSummary {
         WidgetSongSummary(videoId: song.videoId, title: song.title, artist: song.artist, thumbnailUrl: song.thumbnailUrl)
@@ -101,16 +90,12 @@ final class WidgetSnapshotPublisher {
         )
     }
 
-    /// The user's accent preset as sRGB components for the widget extension
-    /// (which can't read the app's `AppTheme`). Nil when the color can't be
-    /// resolved — widgets fall back to crimson.
     private static func accentRGB() -> WidgetAccentRGB? {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard AppTheme.currentPreset.uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
         return WidgetAccentRGB(red: Double(r), green: Double(g), blue: Double(b))
     }
 
-    /// Local playlists ranked by how many of their songs were played recently (library order breaks ties).
     static func favoritePlaylists(in library: Library, limit: Int = 4) -> [WidgetPlaylistSummary] {
         let recentIds = Set(library.recent.map(\.videoId))
         struct Ranked {
@@ -131,17 +116,12 @@ final class WidgetSnapshotPublisher {
         }
     }
 
-    // MARK: Reloading
-
     private func reloadTimelines(old: WidgetSnapshot?, new: WidgetSnapshot) {
         #if canImport(WidgetKit)
         guard let old else {
             WidgetCenter.shared.reloadAllTimelines()
             return
         }
-        // The accent tints every widget kind, so a preset change reloads all
-        // of them; hasSameContent already gated the write, so this only fires
-        // when the accent actually changed.
         if old.accentRGB != new.accentRGB {
             WidgetCenter.shared.reloadAllTimelines()
             return
@@ -163,9 +143,6 @@ final class WidgetSnapshotPublisher {
     }
 }
 
-/// Downloads (or copies, for imported tracks) the now-playing cover, downscales it, and stores
-/// it in the App Group container where the widget extension can read it (widgets can't fetch
-/// network images themselves).
 @MainActor
 final class WidgetArtworkCache {
     private var inFlight: Set<String> = []
@@ -195,7 +172,6 @@ final class WidgetArtworkCache {
         }
     }
 
-    /// Removes cached covers other than the one in use.
     func prune(keeping keep: String?) {
         guard let directory = OpenTuneAppGroup.widgetFilesURL,
               let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
@@ -205,13 +181,10 @@ final class WidgetArtworkCache {
     }
 
     nonisolated private static func store(from source: URL, to destination: URL) async -> Bool {
-        let data: Data?
-        if source.isFileURL {
-            data = try? Data(contentsOf: source)
-        } else {
-            data = try? await URLSession.shared.data(from: source).0
+        guard let data = await ArtworkCache.shared.rawData(for: source, maxPixelSize: Int(pixelSize)),
+              let image = ArtworkCache.downsampled(data: data, url: source, maxPixelSize: Int(pixelSize)) else {
+            return false
         }
-        guard let data, let image = UIImage(data: data) else { return false }
         let scale = min(1, pixelSize / max(image.size.width, image.size.height, 1))
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         let format = UIGraphicsImageRendererFormat()

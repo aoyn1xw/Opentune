@@ -1,51 +1,94 @@
 import Foundation
 
-/** What a download is doing, for the queue, the UI and the retry logic. */
 public enum DownloadJobState: String, Codable, Sendable, CaseIterable {
-    /** Waiting for a free slot. */
     case queued
-    /** Resolving a fresh stream URL. */
     case resolving
-    /** Fetching pieces. */
     case downloading
-    /** Stopped by the user, or waiting for Wi-Fi / a connection. */
     case paused
-    /** The file is fetched; its bytes are being checked before it's recorded. */
     case verifying
-    /** Saved, validated and recorded in the library. */
     case completed
-    /** Gave up after its attempts; retrying is an explicit action. */
     case failed
-    /** Cancelled by the user; never resumes itself. */
     case cancelled
+
+    public var isActiveOrQueued: Bool {
+        switch self {
+        case .queued, .resolving, .downloading, .verifying:
+            return true
+        case .paused, .completed, .failed, .cancelled:
+            return false
+        }
+    }
 }
 
-/**
- * One download job, persisted to disk so a batch survives relaunch and
- * termination. The record is the queue: there is no separate in-memory
- * queue to lose. New fields must decode tolerantly — an old jobs file
- * must still load.
- */
+public enum DownloadPriority: Int, Codable, Comparable, Hashable, Sendable {
+    case low = 0
+    case normal = 1
+    case high = 2
+
+    public static func < (lhs: DownloadPriority, rhs: DownloadPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+public enum DownloadFailureCategory: String, Codable, Hashable, Sendable {
+    case networkUnavailable
+    case wifiRequired
+    case rateLimited
+    case expiredStream
+    case insufficientStorage
+    case unsupportedStream
+    case corruptedAudio
+    case serverError
+    case persistenceFailed
+    case unknown
+
+    public var displayTitle: String {
+        switch self {
+        case .networkUnavailable: return "No Internet Connection"
+        case .wifiRequired: return "Waiting for Wi-Fi"
+        case .rateLimited: return "Temporarily Rate-Limited"
+        case .expiredStream: return "Stream Link Expired"
+        case .insufficientStorage: return "Insufficient Storage"
+        case .unsupportedStream: return "Offline Save Unavailable"
+        case .corruptedAudio: return "Audio Verification Failed"
+        case .serverError: return "Service Unavailable"
+        case .persistenceFailed: return "Disk Write Failed"
+        case .unknown: return "Download Failed"
+        }
+    }
+}
+
 public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
     public var id: String { videoId }
     public var videoId: String
     public var song: Song
     public var state: DownloadJobState
-    /** 0 to 1, where the total is known; 0 while it isn't. */
     public var progress: Double
     public var bytesWritten: Int64
     public var expectedBytes: Int64?
-    /** Whole attempts (resolve + fetch) spent so far. */
     public var attempts: Int
     public var lastError: String?
-    /** `videoId.ext` once a stream was resolved; nil before that. */
     public var fileName: String?
-    /** True when the user paused it; system pauses (Wi-Fi, offline) are false. */
     public var pausedByUser: Bool
+    public var priority: DownloadPriority
+    public var batchId: String?
+    public var batchTitle: String?
+    public var failureCategory: DownloadFailureCategory?
     public var createdAt: Date
     public var updatedAt: Date
 
-    public init(song: Song) {
+    public var hasKnownProgress: Bool {
+        if state == .completed { return true }
+        guard let expectedBytes, expectedBytes > 0 else { return false }
+        return true
+    }
+
+    public init(
+        song: Song,
+        priority: DownloadPriority = .normal,
+        batchId: String? = nil,
+        batchTitle: String? = nil
+    ) {
         self.videoId = song.videoId
         self.song = song
         self.state = .queued
@@ -56,6 +99,10 @@ public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
         self.lastError = nil
         self.fileName = nil
         self.pausedByUser = false
+        self.priority = priority
+        self.batchId = batchId
+        self.batchTitle = batchTitle
+        self.failureCategory = nil
         self.createdAt = Date()
         self.updatedAt = Date()
     }
@@ -72,72 +119,176 @@ public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
         pausedByUser = try c.decodeIfPresent(Bool.self, forKey: .pausedByUser) ?? false
+        priority = try c.decodeIfPresent(DownloadPriority.self, forKey: .priority) ?? .normal
+        batchId = try c.decodeIfPresent(String.self, forKey: .batchId)
+        batchTitle = try c.decodeIfPresent(String.self, forKey: .batchTitle)
+        failureCategory = try c.decodeIfPresent(DownloadFailureCategory.self, forKey: .failureCategory)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
-/**
- * The download jobs file (`downloads-jobs.json`, next to `library.json`),
- * written atomically. Progress is persisted at most once every two seconds
- * per job — a piece lands more often than that — while every state change
- * is written through at once.
- */
-public actor DownloadJobStore {
+public struct DownloadBatchSummary: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var totalTracks: Int
+    public var completedTracks: Int
+    public var activeTracks: Int
+    public var queuedTracks: Int
+    public var pausedTracks: Int
+    public var failedTracks: Int
+    public var bytesWritten: Int64
+    public var knownExpectedBytes: Int64?
+
+    public init(
+        id: String,
+        title: String,
+        totalTracks: Int,
+        completedTracks: Int,
+        activeTracks: Int,
+        queuedTracks: Int,
+        pausedTracks: Int,
+        failedTracks: Int,
+        bytesWritten: Int64,
+        knownExpectedBytes: Int64?
+    ) {
+        self.id = id
+        self.title = title
+        self.totalTracks = totalTracks
+        self.completedTracks = completedTracks
+        self.activeTracks = activeTracks
+        self.queuedTracks = queuedTracks
+        self.pausedTracks = pausedTracks
+        self.failedTracks = failedTracks
+        self.bytesWritten = bytesWritten
+        self.knownExpectedBytes = knownExpectedBytes
+    }
+
+    public var byteFraction: Double? {
+        guard let expected = knownExpectedBytes, expected > 0 else { return nil }
+        return min(1.0, max(0.0, Double(bytesWritten) / Double(expected)))
+    }
+
+    public var isFinished: Bool {
+        activeTracks == 0 && queuedTracks == 0 && pausedTracks == 0
+    }
+}
+
+public actor DownloadStore {
     public let file: URL
     private var jobs: [String: DownloadJob] = [:]
     private var lastProgressPersist: [String: Date] = [:]
-    /** Progress writes are throttled to one per job per this interval. */
-    private static let progressPersistInterval: TimeInterval = 2
+    private var persistTask: Task<Void, Never>?
+    private var dirty = false
+    private static let progressPersistInterval: TimeInterval = 2.0
 
     public init(directory: URL) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.file = directory.appendingPathComponent("downloads-jobs.json")
         if let data = try? Data(contentsOf: file),
            let decoded = try? JSONDecoder().decode([DownloadJob].self, from: data) {
             jobs = Dictionary(decoded.map { ($0.videoId, $0) }, uniquingKeysWith: { _, last in last })
         } else if FileManager.default.fileExists(atPath: file.path) {
-            // Unreadable jobs file: keep the bytes aside and start empty
-            // rather than silently dropping the queue.
             let backup = directory.appendingPathComponent("downloads-jobs.json.corrupt-\(Int(Date().timeIntervalSince1970))")
             try? FileManager.default.moveItem(at: file, to: backup)
         }
     }
 
-    /** Every job, oldest first. */
     public func all() -> [DownloadJob] {
-        jobs.values.sorted { $0.createdAt < $1.createdAt }
+        jobs.values.sorted {
+            if $0.priority != $1.priority { return $0.priority > $1.priority }
+            return $0.createdAt < $1.createdAt
+        }
     }
 
-    public func job(id: String) -> DownloadJob? { jobs[id] }
+    public func job(id: String) -> DownloadJob? {
+        jobs[id]
+    }
 
-    /** Inserts or replaces [job] and writes the file at once. */
-    public func upsert(_ job: DownloadJob) {
+    public func upsert(_ job: DownloadJob, immediate: Bool = false) {
         jobs[job.videoId] = job
-        persist()
+        if immediate {
+            flushNow()
+        } else {
+            schedulePersist()
+        }
     }
 
-    /** Records progress without a disk write on every piece. */
+    public func upsertAll(_ batch: [DownloadJob]) {
+        guard !batch.isEmpty else { return }
+        for job in batch {
+            jobs[job.videoId] = job
+        }
+        flushNow()
+    }
+
     public func updateProgress(_ job: DownloadJob) {
         jobs[job.videoId] = job
         let now = Date()
-        if let last = lastProgressPersist[job.videoId], now.timeIntervalSince(last) < Self.progressPersistInterval { return }
+        if let last = lastProgressPersist[job.videoId], now.timeIntervalSince(last) < Self.progressPersistInterval {
+            return
+        }
         lastProgressPersist[job.videoId] = now
-        persist()
+        schedulePersist()
     }
 
     public func remove(id: String) {
-        jobs[id] = nil
-        lastProgressPersist[id] = nil
-        persist()
+        guard jobs.removeValue(forKey: id) != nil else { return }
+        lastProgressPersist.removeValue(forKey: id)
+        schedulePersist()
+    }
+
+    public func remove(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for id in ids {
+            if jobs.removeValue(forKey: id) != nil {
+                changed = true
+            }
+            lastProgressPersist.removeValue(forKey: id)
+        }
+        if changed {
+            flushNow()
+        }
     }
 
     public func removeAll(matching predicate: (DownloadJob) -> Bool) {
+        let before = jobs.count
         jobs = jobs.filter { !predicate($0.value) }
-        persist()
+        if jobs.count != before {
+            flushNow()
+        }
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(all()) else { return }
+    public func flushNow() {
+        persistTask?.cancel()
+        persistTask = nil
+        dirty = false
+        writeSnapshotNow()
+    }
+
+    private func schedulePersist() {
+        dirty = true
+        guard persistTask == nil else { return }
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self else { return }
+            await self.commitScheduledPersist()
+        }
+    }
+
+    private func commitScheduledPersist() {
+        persistTask = nil
+        guard dirty else { return }
+        dirty = false
+        writeSnapshotNow()
+    }
+
+    private func writeSnapshotNow() {
+        let ordered = jobs.values.sorted { $0.createdAt < $1.createdAt }
+        guard let data = try? JSONEncoder().encode(ordered) else { return }
         try? data.write(to: file, options: [.atomic])
     }
 }
+
+public typealias DownloadJobStore = DownloadStore

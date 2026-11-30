@@ -6,35 +6,19 @@ import NaturalLanguage
 import Translation
 #endif
 
-// MARK: - Public API (slice W2b calls this)
-
-/// How translated lyrics are shown alongside the original.
 public enum LyricsTranslationMode: String, Codable, Sendable, CaseIterable {
-    /// Show only the original lyrics.
     case original
-    /// Show the original with its translation underneath.
     case originalAndTranslated
-    /// Show only the translation.
     case translatedOnly
 }
 
-/**
- * One song's lyrics translated line by line, in the original line order.
- *
- * Timings are line-level only: a line keeps the start/end of the lyric line
- * it came from (synced lyrics), or `nil` for plain lyrics. Word-level
- * timestamps are never fabricated — a translation has no word timings of
- * its own.
- */
 public struct TranslatedLyrics: Sendable {
     public let lines: [TranslatedLine]
 
     public struct TranslatedLine: Sendable {
         public let original: String
         public let translated: String
-        /// Seconds into the track the line starts, for synced lyrics; `nil` for plain lyrics.
         public let startTime: TimeInterval?
-        /// Seconds into the track the line ends, for synced lyrics; `nil` for plain lyrics.
         public let endTime: TimeInterval?
 
         public init(original: String, translated: String, startTime: TimeInterval? = nil, endTime: TimeInterval? = nil) {
@@ -50,100 +34,38 @@ public struct TranslatedLyrics: Sendable {
     }
 }
 
-/** Whether a language pair can be translated on this device. */
 public enum LyricsTranslationAvailability: String, Sendable {
-    /// The pair translates (models present or downloadable by the system).
     case supported
-    /// The pair is not supported by on-device Translation.
     case unsupported
-    /// Translation itself is unavailable here (no Translation framework, or the
-    /// simulator — Apple Translation does not work in the simulator).
     case unavailable
 }
 
-/** Priority of a background translation job. Lower raw value runs first. */
 public enum LyricsTranslationPriority: Int, Sendable, CaseIterable {
-    /// The song playing right now.
     case nowPlaying = 0
-    /// A song coming up in the queue.
     case upcoming = 1
-    /// A downloaded song (its lyrics are already local).
     case downloaded = 2
-    /// A recently played song.
     case recent = 3
-    /// A frequently played song.
     case frequent = 4
 }
 
-/**
- * Translates lyrics on-device with Apple's Translation framework and keeps
- * the results in a persistent cache, so a translation is done once and then
- * available offline.
- *
- * Lifecycle: when lyrics become available, call
- * `requestTranslation(for:lyrics:priority:)` — the manager identifies the
- * source language, checks the cache, checks pair availability, translates
- * with controlled concurrency (at most two jobs at once, never the whole
- * library), validates the result, persists it, and posts
- * `didUpdateTranslationNotification`. `translatedLyrics(for:target:)`
- * answers the same question synchronously from the caller's point of view:
- * cached translation when valid, otherwise translate now (or `nil` when
- * translation is off or unavailable).
- *
- * The stable recording identifier is `Song.videoId` — the same identifier
- * the lyrics cache and the rest of the app use for a track (local tracks
- * included).
- *
- * Storage: translations live only on this device, in
- * `Application Support/OpenTune/TranslationCache`, next to the lyrics cache.
- * Nothing is ever uploaded or shared, and the original lyric text stored
- * alongside a translation gets the same local-only treatment as the
- * lyrics cache itself. The Settings slice can clear the cache with
- * `clearCache()`; `cacheSizeBytes()` / `cacheEntryCount()` report it.
- *
- * Nothing here is a mock: without the Translation framework (Linux, or a
- * platform below iOS 18 / macOS 15) the manager is cache-only and reports
- * `.unavailable`; it never invents translations.
- */
 public final class LyricsTranslationManager: @unchecked Sendable {
     public static let shared = LyricsTranslationManager()
 
-    // MARK: Settings keys (the Settings slice surfaces these; no UI here)
-
-    /// `Bool`. Master switch for automatic translation. Default `true`.
     public static let automaticTranslationDefaultsKey = "lyrics.translation.automatic"
-    /// `String` raw value of `LyricsTranslationMode`. Default `originalAndTranslated`.
     public static let translationModeDefaultsKey = "lyrics.translation.mode"
-    /// `String` BCP 47 identifier of the preferred target language, or absent for the system language.
     public static let preferredTargetLanguageDefaultsKey = "lyrics.translation.targetLanguage"
 
-    /// Posted (on the main actor) when a new translation is persisted.
-    /// `userInfo`: `notificationRecordingIdKey`, `notificationSourceLanguageKey`,
-    /// `notificationTargetLanguageKey`.
     public static let didUpdateTranslationNotification = Notification.Name("com.opentune.lyrics-translation.didUpdate")
     public static let notificationRecordingIdKey = "recordingId"
     public static let notificationSourceLanguageKey = "sourceLanguageIdentifier"
     public static let notificationTargetLanguageKey = "targetLanguageIdentifier"
 
-    /**
-     * Background-task identifier a translation refresh would use. A constant
-     * only: no task is registered here, and the principal must add this
-     * identifier to `BGTaskSchedulerPermittedIdentifiers` in `project.yml`
-     * before any registration. The durable guarantee today is the persisted
-     * cache plus resume-on-launch: translations are re-requested when lyrics
-     * load, and valid cached translations are never discarded on restart.
-     */
     public static let backgroundTaskIdentifier = "com.opentune.lyrics.refresh"
 
-    /// The provider string recorded in cache entries (Apple on-device Translation).
     public static let providerIdentifier = "apple-translation"
-    /// Bumped when the translation pipeline changes enough to invalidate old entries.
     public static let providerRevision = 1
     static let cacheFormatVersion = 1
 
-    // MARK: Settings (UserDefaults-backed)
-
-    /// Display mode for translated lyrics. Persisted.
     public var translationMode: LyricsTranslationMode {
         get {
             guard let raw = userDefaults.string(forKey: Self.translationModeDefaultsKey),
@@ -155,21 +77,14 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         set { userDefaults.set(newValue.rawValue, forKey: Self.translationModeDefaultsKey) }
     }
 
-    /// Master switch for automatic translation. Persisted. When `false`,
-    /// `translatedLyrics(for:target:)` returns `nil` and `requestTranslation`
-    /// is a no-op (cached translations are still kept, and reappear when
-    /// automatic translation is turned back on).
     public var isAutomaticTranslationEnabled: Bool {
         get {
-            // `bool(forKey:)` cannot tell "absent" from "false", so the
-            // default-true is kept in a separate sentinel: absent means on.
             if userDefaults.object(forKey: Self.automaticTranslationDefaultsKey) == nil { return true }
             return userDefaults.bool(forKey: Self.automaticTranslationDefaultsKey)
         }
         set { userDefaults.set(newValue, forKey: Self.automaticTranslationDefaultsKey) }
     }
 
-    /// The target language the listener picked, or `nil` for the system language.
     public var preferredTargetLanguage: Locale.Language? {
         get {
             guard let identifier = userDefaults.string(forKey: Self.preferredTargetLanguageDefaultsKey),
@@ -185,13 +100,10 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
     }
 
-    /// The language translations target: the listener's pick, else the system language.
     public func effectiveTargetLanguage() -> Locale.Language {
         if let preferred = preferredTargetLanguage { return preferred }
         return Locale.Language(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
     }
-
-    // MARK: State
 
     private let userDefaults: UserDefaults
     private let translator: any LyricsTranslator
@@ -203,25 +115,19 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [QueuedJob] = []
     private var inFlight: [JobKey: Task<TranslatedLyrics?, Never>] = [:]
+    private var memoryCache: [JobKey: CachedLyricsTranslation] = [:]
+    private var memoryOrder: [JobKey] = []
+    private var availabilityCache: [String: LyricsTranslationAvailability] = [:]
+    private var hits: Int64 = 0
+    private var misses: Int64 = 0
+    private var evictions: Int64 = 0
     private var activeCount = 0
     private var sequence = 0
 
-    private static let maxCacheEntries = 500
-    private static let maxCacheBytes: Int64 = 10 * 1024 * 1024
+    private static let maxMemoryEntries = CachePolicy.translation.maxMemoryEntries
+    private static let maxCacheEntries = CachePolicy.translation.maxDiskEntries
+    private static let maxCacheBytes: Int64 = CachePolicy.translation.maxDiskBytes
 
-    /**
-     * - Parameter baseDirectory: Parent of `TranslationCache/` (and of the
-     *   lyrics cache). Defaults to `Application Support/OpenTune`.
-     * - Parameter translator: The engine used for real translation. Defaults
-     *   to Apple on-device Translation where the framework exists, and to a
-     *   never-translates engine elsewhere (cache-only).
-     * - Parameter languageDetector: Source-language identification. Defaults
-     *   to Natural Language where available, else "unknown" (Translation
-     *   auto-detects instead).
-     * - Parameter lyricsCache: Where source lyrics are read from / stored.
-     *   Defaults to a `LyricsCache` under `baseDirectory`.
-     * - Parameter maxConcurrentTranslations: Test seam; production uses 2.
-     */
     public init(
         baseDirectory: URL? = nil,
         translator: (any LyricsTranslator)? = nil,
@@ -230,51 +136,60 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         userDefaults: UserDefaults = .standard,
         maxConcurrentTranslations: Int = 2
     ) {
-        let base = baseDirectory ?? FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OpenTune", isDirectory: true)
-        self.cacheDirectory = base.appendingPathComponent("TranslationCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        if let baseDirectory {
+            self.cacheDirectory = baseDirectory.appendingPathComponent("TranslationCache", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            self.lyricsCache = lyricsCache ?? LyricsCache(directory: baseDirectory)
+        } else {
+            let disposable = OpenTuneCacheLocations.directory(for: .translation)
+            Self.migrateLegacyTranslationsIfNeeded(to: disposable)
+            self.cacheDirectory = disposable
+            self.lyricsCache = lyricsCache ?? LyricsCache.shared
+        }
         self.translator = translator ?? Self.makeDefaultTranslator()
         self.languageDetector = languageDetector ?? Self.makeDefaultDetector()
-        self.lyricsCache = lyricsCache ?? LyricsCache(directory: base)
         self.userDefaults = userDefaults
         self.maxConcurrentTranslations = max(1, maxConcurrentTranslations)
     }
 
-    // MARK: The fixed API
+    private static func migrateLegacyTranslationsIfNeeded(to destination: URL) {
+        let legacy = OpenTuneCacheLocations.authoritativeRoot.appendingPathComponent("TranslationCache", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: legacy.path),
+              let files = try? FileManager.default.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else {
+            return
+        }
+        for file in files {
+            let target = destination.appendingPathComponent(file.lastPathComponent)
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try? FileManager.default.moveItem(at: file, to: target)
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        try? FileManager.default.removeItem(at: legacy)
+    }
 
-    /**
-     * The translation for [song] in [target]: the cached translation when
-     * valid, otherwise translated now. Returns `nil` when automatic
-     * translation is off, when the song has no lyrics, when the lyrics are
-     * already in [target], or when translation is unavailable (unsupported
-     * pair, missing language resources, simulator, no framework).
-     *
-     * Source lyrics come from the lyrics cache (disk first, LRCLIB over the
-     * network only when nothing is cached). Never blocks playback: the
-     * caller decides the task context; the work itself runs off the main
-     * thread.
-     */
     public func translatedLyrics(for song: Song, target: Locale.Language) async -> TranslatedLyrics? {
         guard isAutomaticTranslationEnabled else { return nil }
+        if let cached = await cachedTranslation(for: song, target: target) {
+            return cached
+        }
         let key = JobKey(recordingId: song.videoId, target: target.minimalIdentifier)
 
-        // A queued or in-flight job for the same song + target wins: one
-        // translation per key, however many callers ask. The task is
-        // registered before it starts so two concurrent callers share it.
         let task = lock.withLock { () -> Task<TranslatedLyrics?, Never> in
             if let existing = inFlight[key] {
                 return existing
             }
             let newTask = Task<TranslatedLyrics?, Never> { [weak self] in
                 guard let self else { return nil }
-                guard let lyrics = await self.lyrics(for: song) else { return nil }
-                let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
-                self.lock.withLock {
-                    self.inFlight[key] = nil
+                return await BackgroundWorkCoordinator.shared.run(lane: .lyrics, priority: .userRequested) {
+                    guard let lyrics = await self.lyrics(for: song) else { return nil }
+                    let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
+                    self.lock.withLock {
+                        self.inFlight[key] = nil
+                    }
+                    return result
                 }
-                return result
             }
             inFlight[key] = newTask
             return newTask
@@ -282,20 +197,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         return await task.value
     }
 
-    // MARK: Automatic lifecycle
-
-    /**
-     * Enqueue a background translation for lyrics that just became
-     * available (currently playing, upcoming, downloaded, recent, or
-     * frequent — the caller picks the priority). No-op when automatic
-     * translation is off, when a job for the same song + target is already
-     * pending or in flight, or when the pending queue is full (the queue is
-     * bounded: the whole library is never translated at once). The lyrics
-     * are also stored in the lyrics cache, so a later `translatedLyrics`
-     * call can validate the translation cache offline.
-     *
-     * Posts `didUpdateTranslationNotification` when a new translation lands.
-     */
     public func requestTranslation(
         for song: Song,
         lyrics: Lyrics,
@@ -303,8 +204,16 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         priority: LyricsTranslationPriority = .recent
     ) async {
         guard isAutomaticTranslationEnabled else { return }
+        if priority != .nowPlaying {
+            guard await BackgroundWorkCoordinator.shared.shouldAllowHeavyBackgroundAI() else { return }
+        }
         let resolvedTarget = target ?? effectiveTargetLanguage()
         await lyricsCache.set(lyrics, for: song.videoId)
+        let hash = Self.lyricsHash(for: lyrics.fullText)
+        if let existing = readEntry(recordingId: song.videoId, target: resolvedTarget.minimalIdentifier),
+           existing.lyricsHash == hash {
+            return
+        }
         let key = JobKey(recordingId: song.videoId, target: resolvedTarget.minimalIdentifier)
 
         let shouldDrain = lock.withLock { () -> Bool in
@@ -326,22 +235,23 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
     }
 
-    /**
-     * Enqueue a background translation, fetching the lyrics first (lyrics
-     * cache, then LRCLIB). Same no-op rules as
-     * `requestTranslation(for:lyrics:target:priority:)`.
-     */
     public func requestTranslation(
         for song: Song,
         target: Locale.Language? = nil,
         priority: LyricsTranslationPriority = .recent
     ) async {
         guard isAutomaticTranslationEnabled else { return }
+        if priority != .nowPlaying {
+            guard await BackgroundWorkCoordinator.shared.shouldAllowHeavyBackgroundAI() else { return }
+        }
+        let resolvedTarget = target ?? effectiveTargetLanguage()
+        if await cachedTranslation(for: song, target: resolvedTarget) != nil {
+            return
+        }
         guard let lyrics = await lyrics(for: song) else { return }
-        await requestTranslation(for: song, lyrics: lyrics, target: target, priority: priority)
+        await requestTranslation(for: song, lyrics: lyrics, target: resolvedTarget, priority: priority)
     }
 
-    /** Cancels a pending or in-flight translation for [song] + [target]. */
     public func cancelTranslation(for song: Song, target: Locale.Language? = nil) {
         let resolvedTarget = target ?? effectiveTargetLanguage()
         let key = JobKey(recordingId: song.videoId, target: resolvedTarget.minimalIdentifier)
@@ -352,7 +262,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         task?.cancel()
     }
 
-    /** Cancels every pending and in-flight translation. */
     public func cancelAllTranslations() {
         lock.lock()
         pending.removeAll()
@@ -361,7 +270,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         for task in tasks { task.cancel() }
     }
 
-    /** `true` while a translation for [song] + [target] is pending or in flight. */
     public func hasPendingTranslation(for song: Song, target: Locale.Language) -> Bool {
         let key = JobKey(recordingId: song.videoId, target: target.minimalIdentifier)
         lock.lock()
@@ -369,31 +277,25 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         return pending.contains { $0.key == key } || inFlight[key] != nil
     }
 
-    // MARK: Availability
-
-    /**
-     * Whether [source] → [target] translates on this device. Pass `nil`
-     * source to let Translation auto-detect (a [sample] is still needed for
-     * the availability probe). This is the API the Settings slice drives
-     * into the native language-setup flow: `.unsupported` means the pair
-     * cannot translate at all; `.unavailable` means Translation itself is
-     * missing here (simulator, or a platform without the framework).
-     */
     public func availability(
         for source: Locale.Language?,
         target: Locale.Language,
         sample: String? = nil
     ) async -> LyricsTranslationAvailability {
-        await translator.availability(sample: sample ?? "", from: source, to: target)
+        let pairKey = "\(source?.minimalIdentifier ?? "auto")->\(target.minimalIdentifier)"
+        if let cached = lock.withLock({ availabilityCache[pairKey] }) {
+            return cached
+        }
+        let status = await translator.availability(sample: sample ?? "", from: source, to: target)
+        if status != .unavailable {
+            lock.withLock {
+                if availabilityCache.count >= 128 { availabilityCache.removeAll(keepingCapacity: true) }
+                availabilityCache[pairKey] = status
+            }
+        }
+        return status
     }
 
-    // MARK: Cache access (Settings reporting + UI fast path)
-
-    /// The cached translation for [song] + [target], if one is stored and
-    /// still matches the locally cached lyrics. No network, no translation.
-    /// When no lyrics are cached locally the stored entry is returned as-is
-    /// (it was validated against the lyrics current when it was written);
-    /// the next `requestTranslation` with fresh lyrics re-validates it.
     public func cachedTranslation(for song: Song, target: Locale.Language) async -> TranslatedLyrics? {
         guard let entry = readEntry(recordingId: song.videoId, target: target.minimalIdentifier) else { return nil }
         if let lyrics = await lyricsCache.get(videoId: song.videoId) {
@@ -402,12 +304,10 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         return entry.translatedLyrics
     }
 
-    /// `true` when a valid cached translation exists for [song] + [target].
     public func isTranslated(for song: Song, target: Locale.Language) async -> Bool {
         await cachedTranslation(for: song, target: target) != nil
     }
 
-    /// Total bytes of stored translations, for Settings storage reporting.
     public func cacheSizeBytes() async -> Int64 {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles
@@ -417,14 +317,21 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
     }
 
-    /// Number of stored translations, for Settings storage reporting.
     public func cacheEntryCount() async -> Int {
         (try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.count ?? 0
     }
 
-    /// Deletes every stored translation. Cached translations are never
-    /// discarded on restart — only this explicit action clears them.
+    public func purgeMemory() {
+        lock.withLock {
+            evictions += Int64(memoryCache.count)
+            memoryCache.removeAll()
+            memoryOrder.removeAll()
+            availabilityCache.removeAll()
+        }
+    }
+
     public func clearCache() async {
+        purgeMemory()
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: cacheDirectory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
         )) ?? []
@@ -433,7 +340,26 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
     }
 
-    // MARK: Internals
+    public func metrics() async -> CacheCategoryMetrics {
+        let diskBytes = await cacheSizeBytes()
+        let diskCount = await cacheEntryCount()
+        let (memCount, memBytes, h, m, ev) = lock.withLock {
+            let approx = memoryCache.values.reduce(Int64(0)) { sum, item in
+                sum + Int64(item.lines.count * 96)
+            }
+            return (memoryCache.count, approx, hits, misses, evictions)
+        }
+        return CacheCategoryMetrics(
+            category: .translation,
+            memoryEntries: memCount,
+            memoryBytes: memBytes,
+            diskEntries: diskCount,
+            diskBytes: diskBytes,
+            hits: h,
+            misses: m,
+            evictions: ev
+        )
+    }
 
     private struct JobKey: Hashable {
         var recordingId: String
@@ -461,9 +387,12 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         let song = next.song
         let lyrics = next.lyrics
         let target = next.target
+        let jobPriority: BackgroundWorkPriority = next.priority == .nowPlaying ? .userRequested : .aiAndTranslation
         let task = Task<TranslatedLyrics?, Never> { [weak self] in
             guard let self else { return nil }
-            let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
+            let result = await BackgroundWorkCoordinator.shared.run(lane: .lyrics, priority: jobPriority) {
+                await self.performTranslation(song: song, lyrics: lyrics, target: target)
+            }
             self.lock.withLock {
                 self.activeCount -= 1
                 self.inFlight[key] = nil
@@ -484,11 +413,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         )
     }
 
-    /**
-     * Detect → cache-check → availability → translate → validate → persist.
-     * Returns `nil` without caching when the lyrics are already in [target],
-     * when the pair is unsupported/unavailable, or when validation fails.
-     */
     private func performTranslation(
         song: Song,
         lyrics: Lyrics,
@@ -510,7 +434,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
 
         let sample = lyrics.lineTexts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(8).joined(separator: "\n")
-        guard await translator.availability(sample: sample, from: source, to: target) == .supported else {
+        guard await availability(for: source, target: target, sample: sample) == .supported else {
             return nil
         }
 
@@ -525,8 +449,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         } catch {
             return nil
         }
-        // Validation: every sent line must come back, non-empty, in order.
-        // A partial or empty result is never cached and never shown.
         guard translatedTexts.count == nonEmpty.count,
               translatedTexts.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             return nil
@@ -575,9 +497,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         String(lyrics.fullText.prefix(4000))
     }
 
-    /// FNV-1a 64-bit over the UTF-8 bytes, as hex. Deterministic on every
-    /// platform (CryptoKit is not available on Linux); a collision would
-    /// only ever serve a stale translation, never corrupt data.
     static func lyricsHash(for text: String) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {
@@ -588,7 +507,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     }
 
     private func postUpdate(recordingId: String, source: Locale.Language?, target: Locale.Language) {
-        // Observers are UI; post on the main actor so `.onReceive` runs there.
         Task { @MainActor in
             NotificationCenter.default.post(
                 name: Self.didUpdateTranslationNotification,
@@ -601,8 +519,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             )
         }
     }
-
-    // MARK: Cache files
 
     private struct CachedLyricsTranslation: Codable {
         struct CachedLine: Codable {
@@ -628,8 +544,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             })
         }
 
-        // Explicit memberwise init: the custom `init(from:)` below
-        // suppresses the synthesized one.
         init(
             formatVersion: Int, recordingId: String, lyricsHash: String,
             sourceLanguage: String, targetLanguage: String, provider: String,
@@ -646,7 +560,6 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             self.cachedAt = cachedAt
         }
 
-        // Additive decoding: older entries without new fields still load.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             formatVersion = try c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 0
@@ -670,7 +583,25 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         return cacheDirectory.appendingPathComponent("\(safe)__\(target)__\(keyHash.prefix(8)).json")
     }
 
+    private func insertMemory(_ entry: CachedLyricsTranslation, for key: JobKey) {
+        lock.withLock {
+            memoryCache[key] = entry
+            memoryOrder.removeAll { $0 == key }
+            memoryOrder.append(key)
+            while memoryOrder.count > Self.maxMemoryEntries {
+                let evicted = memoryOrder.removeFirst()
+                memoryCache.removeValue(forKey: evicted)
+                evictions += 1
+            }
+        }
+    }
+
     private func readEntry(recordingId: String, target: String) -> CachedLyricsTranslation? {
+        let key = JobKey(recordingId: recordingId, target: target)
+        if let hit = lock.withLock({ memoryCache[key] }) {
+            lock.withLock { hits += 1 }
+            return hit
+        }
         let url = fileURL(recordingId: recordingId, target: target)
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(CachedLyricsTranslation.self, from: data),
@@ -679,21 +610,22 @@ public final class LyricsTranslationManager: @unchecked Sendable {
               entry.targetLanguage == target,
               entry.provider == Self.providerIdentifier,
               !entry.lines.isEmpty else {
+            lock.withLock { misses += 1 }
             return nil
         }
+        insertMemory(entry, for: key)
+        lock.withLock { hits += 1 }
         return entry
     }
 
     private func writeEntry(_ entry: CachedLyricsTranslation) {
+        let key = JobKey(recordingId: entry.recordingId, target: entry.targetLanguage)
+        insertMemory(entry, for: key)
         let url = fileURL(recordingId: entry.recordingId, target: entry.targetLanguage)
         guard let data = try? JSONEncoder().encode(entry) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
-    /// Oldest-first pruning when the cache is over its entry or byte cap.
-    /// Only whole entries are dropped, and only after a successful write —
-    /// an interrupted job can never leave a partial entry behind (writes
-    /// are atomic, and nothing is written until validation passed).
     private func pruneIfNeeded() {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: cacheDirectory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: .skipsHiddenFiles
@@ -737,22 +669,11 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     }
 }
 
-// MARK: - Translation engine seam
-
-/// The real translation engine. The production implementation is Apple
-/// on-device Translation; tests inject a stub. There is no network
-/// translation service anywhere in this file.
 public protocol LyricsTranslator: Sendable {
-    /// Translates [lines] from [source] (`nil` = auto-detect) to [target],
-    /// returning one translation per line, in order.
     func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String]
-    /// Whether [source] → [target] translates here, probed with [sample].
     func availability(sample: String, from source: Locale.Language?, to target: Locale.Language) async -> LyricsTranslationAvailability
 }
 
-/// Source-language identification. The production implementation is
-/// Natural Language; without it the source stays unknown and Translation
-/// auto-detects.
 public protocol LyricsLanguageDetector: Sendable {
     func dominantLanguage(for text: String) -> Locale.Language?
 }
@@ -788,16 +709,6 @@ public enum LyricsTranslationError: Error, Sendable {
 }
 
 #if canImport(Translation)
-/// Apple on-device Translation, via a programmatic `TranslationSession`
-/// (same request/response shape the lyrics view already uses through
-/// `.translationTask`). Requires iOS 18+ / macOS 15+; the manager only
-/// constructs this behind a `#available` check.
-///
-/// Mac-gate note: confirm on device that a programmatic session downloads
-/// its language models without UI. If the system needs the view-driven
-/// flow for first-time downloads, the Settings slice must drive the pair
-/// through `LanguageAvailability` / the native setup flow before the
-/// manager is asked to translate it.
 @available(iOS 26.0, macOS 26.0, *)
 private final class AppleLyricsTranslator: LyricsTranslator, @unchecked Sendable {
     func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String] {
@@ -812,8 +723,6 @@ private final class AppleLyricsTranslator: LyricsTranslator, @unchecked Sendable
             guard let id = response.clientIdentifier, let index = Int(id) else { continue }
             byIndex[index] = response.targetText
         }
-        // Every line must come back, in order; a gap fails the whole job
-        // rather than caching a half-translated lyric.
         guard byIndex.count == lines.count else { throw LyricsTranslationError.invalidResult }
         return lines.indices.map { byIndex[$0] ?? "" }
     }

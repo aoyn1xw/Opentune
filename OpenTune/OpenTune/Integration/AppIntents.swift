@@ -6,16 +6,11 @@ import OpenTuneCore
 extension Notification.Name {
     static let openTuneShowNowPlaying = Notification.Name("com.opentune.ios.showNowPlaying")
     static let openTuneShowLyrics = Notification.Name("com.opentune.ios.showLyrics")
-    /// userInfo may carry `"query": String` to prefill the search field.
     static let openTuneFocusSearch = Notification.Name("com.opentune.ios.focusSearch")
-    /// userInfo carries `"playlistId": String`.
     static let openTuneOpenPlaylist = Notification.Name("com.opentune.ios.openPlaylist")
-    /** Opens the OpenShare transfer interface; `userInfo["destination"]` is a `TransferDestination` raw value, kept for older links — every destination opens OpenShare. */
     static let openTuneOpenTransfer = Notification.Name("com.opentune.ios.openTransfer")
 }
 
-/// Bridges Siri / Shortcuts AppIntents, widget buttons, deep links and UI navigation requests
-/// to the live `Player` and `Library`.
 @MainActor
 final class AppPlaybackBridge: PlaybackControlling {
     static let shared = AppPlaybackBridge()
@@ -32,7 +27,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         PlaybackControlRegistry.controller = self
         WidgetSnapshotPublisher.shared.attach(player: player, library: library)
 
-        // Keep Siri's playlist parameter vocabulary in sync with the real library.
         cancellables.removeAll()
         library.$playlists
             .map { $0.map { "\($0.id)|\($0.name)" } }
@@ -44,12 +38,9 @@ final class AppPlaybackBridge: PlaybackControlling {
             .store(in: &cancellables)
     }
 
-    /// Called by `Player` and `Library` on meaningful changes; writes are debounced.
     func syncWidgetSnapshot() {
         WidgetSnapshotPublisher.shared.scheduleUpdate()
     }
-
-    // MARK: PlaybackControlling
 
     func togglePlayback() -> Bool {
         guard let player, player.current != nil else { return false }
@@ -83,8 +74,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return true
     }
 
-    // MARK: Library playback
-
     func playFavorites() -> Bool {
         guard let player, let library, !library.liked.isEmpty else { return false }
         player.play(library.liked)
@@ -114,7 +103,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return true
     }
 
-    /// Plays one of the intelligent mixes the library computed from listening history.
     func playMix(id: String) -> Bool {
         guard let player, let mix = library?.intelligentMixes.first(where: { $0.id == id }), !mix.songs.isEmpty else {
             return false
@@ -123,7 +111,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return true
     }
 
-    /// Plays a single song; `Player` follows a lone song with YouTube Music radio.
     func playSong(videoId: String, fallbackTitle: String? = nil, fallbackArtist: String? = nil) -> Bool {
         guard let player else { return false }
         if player.current?.videoId == videoId {
@@ -141,7 +128,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return false
     }
 
-    /// Replaces what's coming up after the current song with YouTube Music radio for it.
     func startRadioFromCurrent() async -> Bool {
         guard let player, let seed = player.current else { return false }
         guard let more = try? await MusicRepository.radio(after: seed) else { return false }
@@ -159,9 +145,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return true
     }
 
-    // MARK: Lookup
-
-    /// Every song the app knows locally: library, history, computed mixes and collections.
     var knownSongs: [Song] {
         guard let library else { return [] }
         var seen = Set<String>()
@@ -181,8 +164,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         knownSongs.first { $0.videoId == videoId }
     }
 
-    // MARK: Navigation
-
     func openNowPlaying() {
         NotificationCenter.default.post(name: .openTuneShowNowPlaying, object: nil)
     }
@@ -201,9 +182,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         NotificationCenter.default.post(name: .openTuneOpenPlaylist, object: nil, userInfo: ["playlistId": id])
     }
 
-    // MARK: Deep links
-
-    /// Routes an `opentune://` URL. Returns false for URLs it doesn't understand.
     @discardableResult
     func handle(url: URL) -> Bool {
         guard let link = OpenTuneDeepLink(url: url) else { return false }
@@ -213,7 +191,7 @@ final class AppPlaybackBridge: PlaybackControlling {
         case .lyrics:
             openLyrics()
         case .library:
-            break // Opening the app is the whole action.
+            break
         case .search(let query):
             openSearch(query: query)
         case .playlist(let id):
@@ -234,8 +212,6 @@ final class AppPlaybackBridge: PlaybackControlling {
         return true
     }
 }
-
-// MARK: - Entities
 
 @available(iOS 16.0, *)
 struct PlaylistEntity: AppEntity, Identifiable {
@@ -340,8 +316,6 @@ struct SongEntityQuery: EntityStringQuery {
     }
 }
 
-// MARK: - App Intents (app-only; playback controls live in Shared/PlaybackControlIntents.swift)
-
 @available(iOS 16.0, *)
 struct PlayFavoritesIntent: AppIntent {
     static let title: LocalizedStringResource = "Play Favorites"
@@ -440,7 +414,6 @@ struct StartRadioIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let bridge = AppPlaybackBridge.shared
         if let song {
-            // A lone song is followed by YouTube Music radio for it.
             if bridge.playSong(videoId: song.id, fallbackTitle: song.title, fallbackArtist: song.artist) {
                 return .result(dialog: "Starting radio from \(song.title).")
             }
@@ -522,10 +495,6 @@ struct OpenLyricsIntent: AppIntent {
         return .result()
     }
 }
-
-// MARK: - App Shortcuts
-// The system allows at most 10 App Shortcuts. Previous Track, Pause, Resume and Open Now Playing
-// remain available as actions in the Shortcuts app.
 
 @available(iOS 16.0, *)
 struct OpenTuneShortcuts: AppShortcutsProvider {

@@ -1,21 +1,5 @@
 import Foundation
 
-/**
- * The on-disk home of separated stems: one folder per recording,
- * `Application Support/OpenTune/SingStems/<videoId>/`, holding
- * `vocals.wav`, `instrumental.wav` (16-bit PCM WAV, 44.1 kHz stereo) and
- * a `manifest.json` recording exactly which source file and model
- * produced them.
- *
- * A cache hit is only a hit when the manifest's source SHA-256 still
- * matches the current source file — a re-downloaded or edited file with
- * the same id never silently reuses stale stems. Stems are pruned
- * least-recently-used over 2 GB / 200 entries; the user can delete one
- * song's stems or all of them from the Sing screen.
- *
- * Like `LyricsCache`, this is an actor: all disk state goes through it,
- * and the engine hands it finished temp files to move into place.
- */
 public actor SingStemCache {
     public static let shared = SingStemCache()
 
@@ -24,7 +8,6 @@ public actor SingStemCache {
         var sourceSHA256Hex: String
         var sourceSizeBytes: Int64
         var modelID: SingModelID
-        /// Bumped when the separation pipeline changes enough to invalidate old stems.
         var pipelineRevision: Int
         var sampleRate: Double
         var durationSeconds: Double
@@ -32,7 +15,6 @@ public actor SingStemCache {
         var lastUsedAt: Date
     }
 
-    /// Bump when the DSP or model handling changes enough that old stems must be re-separated.
     public static let pipelineRevision = 1
 
     private static let maxTotalBytes: Int64 = 2 * 1024 * 1024 * 1024
@@ -51,15 +33,6 @@ public actor SingStemCache {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    // MARK: Lookup
-
-    /**
-     * Validated stems for [videoId] against the source file at [sourceURL],
-     * or nil when there are none, they are stale, or the source cannot be
-     * hashed. Validation hashes the source file (streamed, off the caller's
-     * thread) and compares it with the manifest — a same-id file that
-     * changed is never served stale stems.
-     */
     public func stems(for videoId: String, sourceURL: URL) async -> SingSeparatedStems? {
         let folder = directory.appendingPathComponent(videoId, isDirectory: true)
         let manifestURL = folder.appendingPathComponent(Self.manifestFileName)
@@ -79,7 +52,6 @@ public actor SingStemCache {
         guard sourceSize == manifest.sourceSizeBytes else { return nil }
         let sourceHash = await Task.detached { SingSHA256.hashFile(at: sourceURL) }.value
         guard sourceHash?.lowercased() == manifest.sourceSHA256Hex.lowercased() else { return nil }
-        // Valid hit: refresh last-used for LRU pruning.
         var updated = manifest
         updated.lastUsedAt = Date()
         if let encoded = try? JSONEncoder().encode(updated) {
@@ -92,14 +64,6 @@ public actor SingStemCache {
         )
     }
 
-    // MARK: Store
-
-    /**
-     * Moves finished stem files into the cache and records their
-     * provenance. [vocalsTempURL] / [instrumentalTempURL] are temp files
-     * the engine wrote (16-bit PCM WAV); they are moved, not copied.
-     * Throws when the source cannot be hashed.
-     */
     public func store(
         videoId: String,
         sourceURL: URL,
@@ -138,8 +102,6 @@ public actor SingStemCache {
         )
     }
 
-    // MARK: Management
-
     public func remove(videoId: String) {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(videoId, isDirectory: true))
     }
@@ -166,7 +128,6 @@ public actor SingStemCache {
         (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?.count ?? 0
     }
 
-    /** Least-recently-used pruning over the size and entry caps. */
     private func pruneIfNeeded() async {
         guard let folders = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         var manifests: [(folder: URL, manifest: Manifest)] = []

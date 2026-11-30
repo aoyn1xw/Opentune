@@ -1,7 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/** The one-time first-launch offer to bring music from another service. */
 struct TransferOnboardingSheet: View {
     @Environment(\.dismiss) private var dismiss
     let startOpenShare: () -> Void
@@ -56,7 +55,6 @@ struct TransferOnboardingSheet: View {
     }
 }
 
-/** Empty-library transfer entry point: opens Open Share transfer. Shown from Library's creation menu, not on Home. */
 struct TransferOnboardingCard: View {
     @EnvironmentObject private var openShare: OpenShareCenter
 

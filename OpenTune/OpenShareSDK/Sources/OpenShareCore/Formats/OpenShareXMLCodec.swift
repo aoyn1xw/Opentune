@@ -3,39 +3,7 @@ import Foundation
 import FoundationXML
 #endif
 
-/**
- * OpenShare's own XML vocabulary:
- *
- *     <openshare schemaVersion="1" generator="…" exportedAt="…">
- *       <playlist id="…" title="…">
- *         <description>…</description>
- *         <source provider="…" playlistID="…" url="…" storefront="…" ownerName="…"/>
- *         <artwork url="…" width="…" height="…"/>
- *         <createdAt>…</createdAt> <modifiedAt>…</modifiedAt>
- *         <tracks>
- *           <track id="…" position="0">
- *             <title>…</title>
- *             <artists><artist>…</artist></artists>
- *             <album releaseDate="…" upc="…">…</album>
- *             <durationMs/> <isrc/> <sourceID/> <sourceURL/> <releaseDate/> <explicit/>
- *             <recordingVersion>live remaster</recordingVersion>
- *             <discNumber/> <trackNumber/> <artwork url="…"/>
- *             <identifiers><identifier provider="…">…</identifier></identifiers>
- *           </track>
- *         </tracks>
- *       </playlist>
- *     </openshare>
- *
- * It carries everything except free-form metadata, the transfer record, and identifiers of artists
- * and albums. Text is written escaped (`& < > " '`, CR as a character reference); characters XML 1.0
- * cannot represent at all (C0 controls other than tab / LF / CR) are dropped.
- *
- * Reading uses `XMLParser` with external entity resolution off, and refuses any document that
- * declares entities, so neither external entities (XXE) nor expanding ones ("billion laughs") are
- * processed. A file may hold several `<playlist>` elements.
- */
 package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .xml }
@@ -55,8 +23,6 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         guard OpenShareCodecSupport.fileExtension(filename) == "xml", sample.first(where: { !$0.isWhitespace }) == "<" else { return 0 }
         return 25
     }
-
-    // MARK: - Writing
 
     package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
@@ -136,8 +102,6 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         }
         return (0, notes)
     }
-
-    // MARK: - Reading
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
@@ -377,7 +341,6 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             guard playlist != nil else { return }
             switch (parent, name) {
             case ("playlist", "title") where depth == 3:
-                // An element form of the title attribute, for hand-written files.
                 if playlist?.title.isEmpty == true { playlist?.title = trimmed }
             case ("playlist", "description") where depth == 3:
                 if !trimmed.isEmpty { playlist?.description = value }

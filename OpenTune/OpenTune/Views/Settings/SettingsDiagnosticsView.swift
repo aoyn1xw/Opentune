@@ -2,25 +2,16 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
-/**
- * Settings › Diagnostics. The single diagnostics destination: the live
- * snapshot (one vocabulary — the same words the track sheet and the EQ
- * sheet used to disagree on) plus the persisted playback event log (S4).
- *
- * Fixes over the old view: `.monospacedDigit()` is scoped to numeric
- * values only (it used to monospaced the whole list, including "Online"
- * and "AVPlayer"); the Interface row shows a friendly name instead of
- * the enum raw value; Expensive/Constrained are explained; the event log
- * is bound to the real `PlaybackDiagnosticsLog` and the player's
- * session events. No Diagnostics section was reintroduced in the EQ
- * sheet — this is the only place.
- */
 struct DiagnosticsSettingsView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var player: Player
 
     @State private var networkStatus = NetworkStatus()
     @State private var storageBytes: Int64 = 0
+    @State private var cacheMetrics = CacheMetrics()
+    @State private var workDiagnostics: BackgroundWorkDiagnostics?
+    @State private var telemetry = DiagnosticTelemetrySummary()
+    @State private var residentMemoryBytes: Int64 = 0
     @State private var persistedEvents: [PlaybackDiagnosticsEvent]?
     @State private var confirmClearLog = false
 
@@ -122,6 +113,67 @@ struct DiagnosticsSettingsView: View {
                 Text("Events are stored on this device only, newest first. The log is what a \"the music stopped by itself\" report is diagnosed from — it never contains credentials, and track identifiers are not shown here.")
             }
 
+            Section("Cache & Background Engine") {
+                LabeledContent("Overall Cache Hit Rate") {
+                    Text(String(format: "%.0f%%", cacheMetrics.overallHitRate * 100))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                LabeledContent("Disposable Disk Cache") {
+                    Text(ByteCountFormatter.string(fromByteCount: cacheMetrics.totalDiskBytes, countStyle: .file))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                LabeledContent("Cache Working Set") {
+                    Text(ByteCountFormatter.string(fromByteCount: cacheMetrics.totalMemoryBytes, countStyle: .memory))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                ForEach(cacheMetrics.categories) { cat in
+                    LabeledContent(cat.category.displayName) {
+                        Text("\(cat.hits)h/\(cat.misses)m • \(cat.evictions) evict")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                }
+                if let workDiagnostics {
+                    LabeledContent("Active Background Tasks") {
+                        Text("\(workDiagnostics.totalActiveCount) active • \(workDiagnostics.queuedCount) queued")
+                            .foregroundStyle(AppTheme.subtle)
+                            .monospacedDigit()
+                    }
+                    LabeledContent("Throttle State") {
+                        Text(workDiagnostics.conditions.shouldThrottleBackgroundWork ? "Throttled (Power/Thermal)" : "Nominal")
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                }
+            }
+
+            Section("Runtime & MetricKit") {
+                LabeledContent("Resident Memory") {
+                    Text(ByteCountFormatter.string(fromByteCount: residentMemoryBytes, countStyle: .memory))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                LabeledContent("Memory Warnings") {
+                    Text("\(GlobalCacheManager.shared.memoryWarningCount)")
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                LabeledContent("Recorded Crashes / Hangs") {
+                    Text("\(telemetry.crashCount) / \(telemetry.hangCount)")
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                if telemetry.peakMemoryBytes > 0 {
+                    LabeledContent("MetricKit Peak Memory") {
+                        Text(ByteCountFormatter.string(fromByteCount: telemetry.peakMemoryBytes, countStyle: .memory))
+                            .foregroundStyle(AppTheme.subtle)
+                            .monospacedDigit()
+                    }
+                }
+            }
+
             Section("System") {
                 LabeledContent("OS", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
                 LabeledContent("Build") {
@@ -136,6 +188,10 @@ struct DiagnosticsSettingsView: View {
         .task {
             networkStatus = await NetworkMonitor.shared.status
             storageBytes = library.storageUsageBytes
+            cacheMetrics = await GlobalCacheManager.shared.refreshMetrics()
+            workDiagnostics = await BackgroundWorkCoordinator.shared.diagnostics()
+            telemetry = MetricKitSubscriber.shared.summary()
+            residentMemoryBytes = MetricKitSubscriber.currentResidentMemoryBytes()
         }
         .confirmationDialog("Clear the persisted playback log?", isPresented: $confirmClearLog, titleVisibility: .visible) {
             Button("Clear Log", role: .destructive) {
@@ -184,7 +240,6 @@ struct DiagnosticsSettingsView: View {
         }
     }
 
-    /** Friendly titles for the persisted event kinds (display only — the stored raw values are untouched). */
     private func kindTitle(_ kind: PlaybackDiagnosticsEvent.Kind) -> String {
         switch kind {
         case .trackLoaded: return "Track loaded"

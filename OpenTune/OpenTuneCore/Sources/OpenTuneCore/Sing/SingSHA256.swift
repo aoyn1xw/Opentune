@@ -1,14 +1,5 @@
 import Foundation
 
-/**
- * SHA-256 (FIPS 180-4), pure Swift, so model and stem integrity can be
- * verified on every platform OpenTuneCore builds on — including Linux,
- * where CryptoKit does not exist. Verified against the NIST test vectors
- * in `SingTests` (`""`, `"abc"`, and the million-`"a"` message).
- *
- * `SingSHA256.hash` is the one-shot form; `Hasher` streams, so a
- * multi-hundred-megabyte model file is never held in memory to hash it.
- */
 public enum SingSHA256 {
     public static let digestLength = 32
 
@@ -28,14 +19,12 @@ public enum SingSHA256 {
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     ]
 
-    /** SHA-256 of [data], as lowercase hex. */
     public static func hash(_ data: Data) -> String {
         var hasher = Hasher()
         hasher.update(data)
         return hasher.finalizeHex()
     }
 
-    /** SHA-256 of the file at [url], streamed in 1 MiB chunks. Nil when the file cannot be read. */
     public static func hashFile(at url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }

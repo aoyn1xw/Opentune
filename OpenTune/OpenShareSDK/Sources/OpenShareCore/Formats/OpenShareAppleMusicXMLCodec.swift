@@ -1,16 +1,6 @@
 import Foundation
 
-/**
- * The Music app's "File › Library › Export Playlist… (XML)" / "Export Library…" and iTunes Library
- * XML files: a property list with a "Tracks" dictionary keyed by Track ID and a "Playlists" array
- * whose "Playlist Items" reference tracks by Track ID in playlist order. Read-only.
- *
- * Built-in library lists (the master "Library", and "Distinguished Kind" ones such as Music, Movies,
- * Podcasts) and folders are skipped, as are podcast, video and audiobook entries. Read with
- * `PropertyListSerialization`: no entities, no network, and a track's "Location" is never opened.
- */
 package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .appleMusicXML }
@@ -41,7 +31,6 @@ package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossP
         (document.playlist.tracks.count, ["Apple Music Library XML files can be read but not written."])
     }
 
-    /** Names of built-in library playlists, used when an export lacks the flags that mark them. */
     static let systemPlaylistNames: Set<String> = [
         "Library", "Music", "Movies", "TV Shows", "Podcasts", "Audiobooks", "Books", "Downloaded", "Purchased",
         "Music Videos", "Home Videos", "Genius", "iTunes U", "Tones", "Voice Memos",
@@ -92,7 +81,6 @@ package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossP
             for case let item as [String: Any] in p["Playlist Items"] as? [Any] ?? [] {
                 guard let ref = Self.string(item["Track ID"]) else { continue }
                 if var track = tracksByID[ref] {
-                    // The same library track may appear several times: each entry is its own track.
                     track.id = UUID().uuidString
                     tracks.append(track)
                 } else if nonMusic.contains(ref) {
@@ -108,7 +96,6 @@ package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossP
             ))
         }
         if playlists.isEmpty, !tracksByID.isEmpty {
-            // A library export with no user playlists: offer the library's songs, in Track ID order, named after the file.
             let ordered = tracksByID.keys.sorted { (Int($0) ?? .max, $0) < (Int($1) ?? .max, $1) }.compactMap { tracksByID[$0] }
             playlists.append(OpenSharePlaylist(
                 title: OpenShareCodecSupport.playlistTitle(fromFilename: filename), source: OpenShareSource(provider: .appleMusic),
@@ -131,7 +118,6 @@ package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossP
     static func track(_ t: [String: Any]) -> OpenShareTrack? {
         guard let title = OpenShareCodecSupport.trimmed(string(t["Name"])) else { return nil }
         var identifiers: [OpenShareIdentifier] = []
-        // Catalog ids appear in some exports for Apple Music tracks.
         for key in ["Apple Music ID", "Store ID", "Song ID"] {
             if let v = string(t[key]), !v.isEmpty, v.allSatisfy(\.isNumber), v != "0" {
                 identifiers.append(OpenShareIdentifier(provider: .appleMusic, value: v))

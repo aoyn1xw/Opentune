@@ -1,20 +1,6 @@
 import Foundation
 
-/// `opentune://` deep links built by widgets / Live Activities and routed by the app.
-///
-/// Grammar:
-/// - `opentune://nowplaying`
-/// - `opentune://lyrics`
-/// - `opentune://playlist/<id>`            plays the local playlist (opens it when empty)
-/// - `opentune://mix/<id>`                  plays an intelligent mix the app computed (e.g. `dailyMix`)
-/// - `opentune://play/<videoId>?title=&artist=`
-/// - `opentune://search?q=<query>`
-/// - `opentune://library`
-/// - `opentune://transfer`                  opens the OpenShare transfer interface
-/// - `opentune://transfer/center`           legacy destination; opens OpenShare
-/// - `opentune://transfer/unmatched`        legacy destination; opens OpenShare
 enum OpenTuneDeepLink: Equatable, Sendable {
-    /** Where an `opentune://transfer…` link lands. Legacy destinations (hub/center/unmatched) all open OpenShare now. */
     enum TransferDestination: String, Equatable, Sendable {
         case hub, center, unmatched
     }

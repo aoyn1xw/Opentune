@@ -3,8 +3,6 @@ import Foundation
 import OpenTuneCore
 import UniformTypeIdentifiers
 
-/// Indexes liked songs, local playlists, and downloaded/imported tracks into CoreSpotlight,
-/// and resolves Spotlight search selections back into playback or navigation.
 @MainActor
 final class SpotlightIndexer {
     static let shared = SpotlightIndexer()
@@ -14,12 +12,11 @@ final class SpotlightIndexer {
         case playlist(id: String)
     }
 
-    private static let songDomain = "com.opentune.ios.spotlight.song"
-    private static let playlistDomain = "com.opentune.ios.spotlight.playlist"
-    private static let songPrefix = "song:"
-    private static let playlistPrefix = "playlist:"
+    nonisolated private static let songDomain = "com.opentune.ios.spotlight.song"
+    nonisolated private static let playlistDomain = "com.opentune.ios.spotlight.playlist"
+    nonisolated private static let songPrefix = "song:"
+    nonisolated private static let playlistPrefix = "playlist:"
 
-    /// Fingerprint of each item indexed during this launch, keyed by unique identifier.
     private var indexed: [String: Int] = [:]
     private var didFullReindex = false
     private var pendingTask: Task<Void, Never>?
@@ -27,11 +24,11 @@ final class SpotlightIndexer {
 
     private init() {}
 
-    static func identifier(forSong videoId: String) -> String {
+    nonisolated static func identifier(forSong videoId: String) -> String {
         "\(songPrefix)\(videoId)"
     }
 
-    static func identifier(forPlaylist id: String) -> String {
+    nonisolated static func identifier(forPlaylist id: String) -> String {
         "\(playlistPrefix)\(id)"
     }
 
@@ -47,23 +44,33 @@ final class SpotlightIndexer {
         return nil
     }
 
-    /// Schedules a (debounced) re-index. `Library` calls this after every change, including
-    /// play-history writes, so the work is coalesced and only changed items are sent to Spotlight.
     func indexLibrary(_ library: Library) {
         pendingTask?.cancel()
-        pendingTask = Task { [weak self, weak library] in
+        pendingTask = Task(priority: .background) { [weak self, weak library] in
             try? await Task.sleep(nanoseconds: Self.debounceNanoseconds)
             guard !Task.isCancelled, let self, let library else { return }
-            self.reindexNow(library)
+            await self.reindexNow(library)
         }
     }
 
-    /// The songs that belong in the index: liked, downloaded, imported and songs in local playlists.
     static func indexableSongs(in library: Library) -> [Song] {
+        indexableSongs(
+            liked: library.liked,
+            downloads: library.downloads.map(\.song),
+            importedTracks: library.importedTracks,
+            playlists: library.playlists
+        )
+    }
+
+    nonisolated private static func indexableSongs(
+        liked: [Song],
+        downloads: [Song],
+        importedTracks: [Song],
+        playlists: [LocalPlaylist]
+    ) -> [Song] {
         var seen = Set<String>()
         var result: [Song] = []
-        let sources: [[Song]] = [library.liked, library.downloads.map(\.song), library.importedTracks]
-            + library.playlists.map(\.songs)
+        let sources: [[Song]] = [liked, downloads, importedTracks] + playlists.map(\.songs)
         for songs in sources {
             for song in songs where seen.insert(song.videoId).inserted {
                 result.append(song)
@@ -72,53 +79,93 @@ final class SpotlightIndexer {
         return result
     }
 
-    private func reindexNow(_ library: Library) {
-        var items: [String: (fingerprint: Int, item: () -> CSSearchableItem)] = [:]
-        for song in Self.indexableSongs(in: library) {
-            let id = Self.identifier(forSong: song.videoId)
-            var hasher = Hasher()
-            hasher.combine(song.title)
-            hasher.combine(song.artist)
-            hasher.combine(song.albumName)
-            hasher.combine(song.genre)
-            hasher.combine(song.thumbnailUrl)
-            items[id] = (hasher.finalize(), { Self.makeItem(for: song) })
-        }
-        for playlist in library.playlists {
-            let id = Self.identifier(forPlaylist: playlist.id)
-            var hasher = Hasher()
-            hasher.combine(playlist.name)
-            hasher.combine(playlist.description)
-            hasher.combine(playlist.songs.count)
-            for song in playlist.songs.prefix(10) { hasher.combine(song.title) }
-            items[id] = (hasher.finalize(), { Self.makeItem(for: playlist) })
+    private struct PreparedDiff: Sendable {
+        var fingerprints: [String: Int]
+        var songsToIndex: [Song]
+        var playlistsToIndex: [LocalPlaylist]
+        var toDelete: [String]
+        var fullReset: Bool
+    }
+
+    private func reindexNow(_ library: Library) async {
+        let liked = library.liked
+        let downloads = library.downloads.map(\.song)
+        let imported = library.importedTracks
+        let playlists = library.playlists
+        let previousIndexed = self.indexed
+        let isInitial = !self.didFullReindex
+
+        let prepared = await BackgroundWorkCoordinator.shared.run(lane: .maintenance, priority: .maintenance) {
+            await Task.detached(priority: .background) { () -> PreparedDiff in
+                var fingerprints: [String: Int] = [:]
+                var songById: [String: Song] = [:]
+                var playlistById: [String: LocalPlaylist] = [:]
+                let allSongs = Self.indexableSongs(liked: liked, downloads: downloads, importedTracks: imported, playlists: playlists)
+
+                for song in allSongs {
+                    let id = Self.identifier(forSong: song.videoId)
+                    var hasher = Hasher()
+                    hasher.combine(song.title)
+                    hasher.combine(song.artist)
+                    hasher.combine(song.albumName)
+                    hasher.combine(song.genre)
+                    hasher.combine(song.thumbnailUrl)
+                    fingerprints[id] = hasher.finalize()
+                    songById[id] = song
+                }
+                for playlist in playlists {
+                    let id = Self.identifier(forPlaylist: playlist.id)
+                    var hasher = Hasher()
+                    hasher.combine(playlist.name)
+                    hasher.combine(playlist.description)
+                    hasher.combine(playlist.songs.count)
+                    for song in playlist.songs.prefix(10) { hasher.combine(song.title) }
+                    fingerprints[id] = hasher.finalize()
+                    playlistById[id] = playlist
+                }
+
+                if isInitial {
+                    return PreparedDiff(
+                        fingerprints: fingerprints,
+                        songsToIndex: allSongs,
+                        playlistsToIndex: playlists,
+                        toDelete: [],
+                        fullReset: true
+                    )
+                }
+                let removed = previousIndexed.keys.filter { fingerprints[$0] == nil }
+                let changedIds = fingerprints.compactMap { previousIndexed[$0.key] != $0.value ? $0.key : nil }
+                return PreparedDiff(
+                    fingerprints: fingerprints,
+                    songsToIndex: changedIds.compactMap { songById[$0] },
+                    playlistsToIndex: changedIds.compactMap { playlistById[$0] },
+                    toDelete: Array(removed),
+                    fullReset: false
+                )
+            }.value
         }
 
+        guard !Task.isCancelled else { return }
+        didFullReindex = true
+        indexed = prepared.fingerprints
+        let itemsToIndex = prepared.songsToIndex.map(Self.makeItem(for:)) + prepared.playlistsToIndex.map(Self.makeItem(for:))
         let index = CSSearchableIndex.default()
-        if !didFullReindex {
-            // First pass of this launch: drop whatever a previous launch indexed and start clean.
-            didFullReindex = true
-            indexed = items.mapValues(\.fingerprint)
-            let all = items.values.map { $0.item() }
-            index.deleteSearchableItems(withDomainIdentifiers: [Self.songDomain, Self.playlistDomain]) { _ in
-                guard !all.isEmpty else { return }
-                index.indexSearchableItems(all) { _ in }
+        if prepared.fullReset {
+            try? await index.deleteSearchableItems(withDomainIdentifiers: [Self.songDomain, Self.playlistDomain])
+            if !itemsToIndex.isEmpty {
+                try? await index.indexSearchableItems(itemsToIndex)
             }
-            return
-        }
-
-        let removed = indexed.keys.filter { items[$0] == nil }
-        let changed = items.filter { indexed[$0.key] != $0.value.fingerprint }
-        indexed = items.mapValues(\.fingerprint)
-        if !removed.isEmpty {
-            index.deleteSearchableItems(withIdentifiers: Array(removed)) { _ in }
-        }
-        if !changed.isEmpty {
-            index.indexSearchableItems(changed.values.map { $0.item() }) { _ in }
+        } else {
+            if !prepared.toDelete.isEmpty {
+                try? await index.deleteSearchableItems(withIdentifiers: prepared.toDelete)
+            }
+            if !itemsToIndex.isEmpty {
+                try? await index.indexSearchableItems(itemsToIndex)
+            }
         }
     }
 
-    private static func makeItem(for song: Song) -> CSSearchableItem {
+    nonisolated private static func makeItem(for song: Song) -> CSSearchableItem {
         let attributes = CSSearchableItemAttributeSet(contentType: UTType.audio)
         attributes.title = song.title
         attributes.artist = song.artist
@@ -135,7 +182,7 @@ final class SpotlightIndexer {
         )
     }
 
-    private static func makeItem(for playlist: LocalPlaylist) -> CSSearchableItem {
+    nonisolated private static func makeItem(for playlist: LocalPlaylist) -> CSSearchableItem {
         let attributes = CSSearchableItemAttributeSet(contentType: UTType.playlist)
         attributes.title = playlist.name
         let count = playlist.songs.count

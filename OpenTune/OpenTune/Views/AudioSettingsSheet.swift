@@ -2,14 +2,6 @@ import OpenTuneCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Equalizer & Audio sheet as a native Form: 10-band graphic EQ, preamp,
-/// presets (built-in + custom JSON import/export), stereo balance, and mono
-/// audio. Playback controls — crossfade, gapless, playback speed, loudness
-/// normalization, and streaming quality — live in Settings › Playback, not
-/// here, so the same control never exists in two places with different
-/// rules. Controls that only apply to one pipeline are disabled with a
-/// concise explanation instead of a banner, and the old Diagnostics section
-/// is gone — that data lives in Settings > Diagnostics.
 struct AudioSettingsSheet: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
@@ -79,13 +71,6 @@ struct AudioSettingsSheet: View {
         }
     }
 
-    // MARK: - Equalizer
-
-    /** The EQ curve is real DSP on the audio engine, which only processes
-     downloaded and local tracks. While a remote stream plays the sliders are
-     disabled — adjustable sliders would be tuning an EQ that does nothing —
-     but the toggle and presets stay available, since they shape the curve
-     that applies when a local track plays. */
     private var equalizerSection: some View {
         Section {
             Toggle("Enable Equalizer", isOn: $player.eqEnabled)
@@ -157,8 +142,6 @@ struct AudioSettingsSheet: View {
         }
     }
 
-    // MARK: - Presets
-
     private var presetsSection: some View {
         Section {
             Button {
@@ -195,9 +178,6 @@ struct AudioSettingsSheet: View {
                         .padding(.horizontal, AppSpacing.xs)
                         .padding(.vertical, AppSpacing.xs)
                         .background(
-                            // Selected: primary fill with system-background
-                            // text — the shared selected-pill treatment, also
-                            // used by the player pane buttons and speed menu.
                             isSelected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(AppTheme.elevatedSurface.opacity(0.7)),
                             in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
                         )
@@ -218,8 +198,6 @@ struct AudioSettingsSheet: View {
             Text("Presets")
         }
     }
-
-    // MARK: - Output
 
     private var outputSection: some View {
         Section {
@@ -269,8 +247,6 @@ struct AudioSettingsSheet: View {
             Text("Stereo balance and mono audio apply to downloaded and local tracks.")
         }
     }
-
-    // MARK: - Preset Helpers
 
     private var currentPresetFilename: String {
         let activeName = library.equalizerPresets.first { $0.id == player.selectedPresetId }?.name ?? "OpenTune-EQ"
@@ -341,9 +317,6 @@ struct AudioSettingsSheet: View {
     }
 }
 
-/** One EQ band row: label, slider, and dB readout. The binding carries the
- out-of-range guard, so the sheet's band list is a single `ForEach` instead
- of ten copies of the same Slider + binding + accessibility pattern. */
 private struct BandSlider: View {
     let label: String
     @Binding var value: Float
@@ -373,8 +346,6 @@ private struct BandSlider: View {
         }
     }
 }
-
-// MARK: - JSON Document for Preset Export
 
 struct EqualizerPresetDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }

@@ -3,36 +3,20 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/** What the SDK makes of a pasted string, without I/O. */
 public enum OpenShareLinkDetection: Hashable, Sendable {
-    /** Nothing but whitespace. */
     case empty
-    /** A playlist link; `reference.provider` says which provider reads it. */
     case playlist(OpenSharePlaylistReference)
-    /** A provider's short link, which `OpenSharePlaylistResolver.resolve` must expand first. */
     case shortLink(provider: OpenShareProviderID, url: URL)
-    /** Not usable: `.invalidURL`, `.unsupportedProvider(host:)` or `.notAPlaylist(reason:)`. */
     case invalid(OpenShareError)
 }
 
-/**
- * Turns pasted text into an `OpenSharePlaylistReference` using the registered providers.
- *
- * `detect` is purely syntactic. `resolve` additionally expands short links, following
- * redirects by hand so that every hop is checked: https, default port, no credentials, and a
- * host the provider that claimed the short link advertises in its `urlPatterns`.
- * No page content is ever parsed; only `Location` headers are read.
- */
 public struct OpenSharePlaylistResolver: Sendable {
     private let registry: OpenShareProviderRegistry
     private let session: URLSession
 
-    /** Seconds a single short-link request may take. */
     static let requestTimeout: TimeInterval = 15
-    /** Most body bytes read when a short link has to be requested with GET. */
     static let maxProbeBytes = 4 * 1024
 
-    /** No cookies, no cache, no stored credentials, 15-second timeouts. */
     private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -46,20 +30,11 @@ public struct OpenSharePlaylistResolver: Sendable {
         return URLSession(configuration: configuration)
     }()
 
-    /** [session] nil uses an ephemeral session without cookies or cache and with 15-second timeouts. */
     public init(registry: OpenShareProviderRegistry, session: URLSession? = nil) {
         self.registry = registry
         self.session = session ?? Self.defaultSession
     }
 
-    // MARK: Detection
-
-    /**
-     * Classifies [input] without I/O. Whitespace is trimmed; then the input must be a single
-     * https link (or a URI form a provider recognizes, such as `spotify:playlist:…`) no longer
-     * than `OpenShareLimits.maxURLLength`, without credentials, a non-default port or an
-     * IP-literal host. A bare "host/path" is accepted for hosts a registered provider lists.
-     */
     public func detect(_ input: String) -> OpenShareLinkDetection {
         let text = OpenShareLinkSyntax.trimmed(input)
         guard !text.isEmpty else { return .empty }
@@ -67,7 +42,6 @@ public struct OpenSharePlaylistResolver: Sendable {
         let hint = Self.hint(for: providers)
         if let problem = OpenShareLinkSyntax.precheck(text, hint: hint) { return .invalid(problem) }
 
-        // Provider URI schemes ("spotify:playlist:…"): never anything that could be opened as a web or file URL.
         if let scheme = OpenShareLinkSyntax.scheme(of: text), !OpenShareLinkSyntax.neverProviderSchemes.contains(scheme),
            !text.contains("//"), let detection = Self.ask(providers, text, fallbackURL: nil) {
             return detection
@@ -100,13 +74,6 @@ public struct OpenSharePlaylistResolver: Sendable {
         return nil
     }
 
-    // MARK: Resolution
-
-    /**
-     * `detect`, plus safe expansion of short links. At most `OpenShareLimits.maxRedirects`
-     * redirects are followed, each validated before it is requested; the link the chain ends
-     * on must be a playlist. Throws `OpenShareError`, or `CancellationError` when the task is cancelled.
-     */
     public func resolve(_ input: String) async throws -> OpenSharePlaylistReference {
         switch detect(input) {
         case .empty:
@@ -174,7 +141,6 @@ public struct OpenSharePlaylistResolver: Sendable {
         }
     }
 
-    /** The response headers for [url] without following redirects: HEAD, or GET when HEAD isn't allowed. */
     private func probe(_ url: URL) async throws -> HTTPURLResponse {
         let head = try await request(url, method: "HEAD")
         guard head.statusCode == 405 || head.statusCode == 501 else { return head }
@@ -195,14 +161,11 @@ public struct OpenSharePlaylistResolver: Sendable {
         }
     }
 
-    // MARK: Helpers
-
     static let trackingParameters: Set<String> = [
         "si", "feature", "pt", "nd", "context", "dl_branch", "_branch_match_id", "_branch_referrer", "ls", "app",
         "itsct", "itscg", "at", "ct", "mt", "uo", "pp", "go", "fbclid", "gclid", "igshid", "mc_cid", "mc_eid",
     ]
 
-    /** [url] without tracking parameters (`si`, `utm_*`, `feature`, `itsct`, …) and without its fragment. */
     public static func strippingTracking(_ url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url }
         components.fragment = nil
@@ -216,7 +179,6 @@ public struct OpenSharePlaylistResolver: Sendable {
         return components.url ?? url
     }
 
-    /** The registered providers as a phrase for UI, e.g. "Spotify and Apple Music playlist links". */
     public var supportedProvidersDescription: String {
         Self.describe(registry.providers)
     }

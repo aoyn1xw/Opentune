@@ -1,11 +1,5 @@
 import Foundation
 
-/**
- * Spotify playlist links, read syntactically:
- * `https://open.spotify.com/[intl-xx/][embed/]playlist/{id}`, the legacy
- * `/user/{user}/playlist/{id}`, `spotify:playlist:{id}`, `spotify:user:{user}:playlist:{id}`,
- * and short links on `spotify.link` / `spotify.app.link` (which must be expanded first).
- */
 enum SpotifyLinkParser {
     static let webHosts = ["open.spotify.com", "play.spotify.com"]
     static let shortLinkHosts = ["spotify.link", "spotify.app.link"]
@@ -38,7 +32,6 @@ enum SpotifyLinkParser {
         return .notRecognized
     }
 
-    /** `spotify:playlist:{id}`, `spotify:user:{user}:playlist:{id}`; other types are rejected. */
     private static func recognizeURI(_ uri: String) -> OpenShareLinkRecognition {
         var parts = uri.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         parts.removeFirst()
@@ -79,7 +72,6 @@ enum SpotifyLinkParser {
         }
     }
 
-    /** Spotify ids are 22 base-62 characters. */
     static func isPlaylistID(_ id: String) -> Bool {
         id.utf8.count == 22 && OpenShareLinkSyntax.isAlphanumeric(id)
     }

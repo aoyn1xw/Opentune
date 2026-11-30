@@ -3,9 +3,6 @@ import MediaPlayer
 import OpenTuneCore
 import SwiftUI
 
-/// Full-screen Now Playing experience with adaptive artwork-derived Liquid Glass,
-/// Lyrics / Queue panes, full transport & utility controls, and an advanced
-/// QueuePane with manual vs. autoplay separation, undo, and history.
 struct PlayerView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
@@ -21,12 +18,8 @@ struct PlayerView: View {
     @State private var pane: Pane
     @State private var scrub: Double?
     @State private var artworkTint: Color?
-    /** The single sheet router for this view: one sheet at a time, no races
-     between competing `.sheet` modifiers. */
     @State private var activeSheet: PlayerSheet?
 
-    /** Every sheet the player can present. The route case carries the
-     destination directly — no wrapper struct needed. */
     private enum PlayerSheet: Identifiable {
         case audioSettings
         case trackInfo
@@ -95,13 +88,11 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
             pane = .lyrics
         }
-        // The player is a sheet outside the tabs' stacks, so album / artist links open here.
         .environment(\.openRoute) { route in
             activeSheet = .route(route)
         }
     }
 
-    /** The current pane, in a frame that flexes to whatever space is left. */
     private var paneContent: some View {
         Group {
             switch pane {
@@ -117,9 +108,6 @@ struct PlayerView: View {
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
     }
 
-    /** Portrait: header, pane, title, transport, volume, utility bar. The pane is
-     the only flexible child, so it absorbs the artwork space on tall screens and
-     shrinks toward zero on short ones instead of pushing fixed controls offscreen. */
     private var portraitBody: some View {
         VStack(spacing: AppSpacing.md) {
             headerBar
@@ -168,8 +156,6 @@ struct PlayerView: View {
         .padding(.bottom, AppSpacing.sm)
     }
 
-    /** Landscape / compact height: the pane takes the left half and the controls
-     scroll on the right, so nothing is clipped when the screen is ~390 pt tall. */
     private var compactBody: some View {
         VStack(spacing: AppSpacing.xs) {
             headerBar
@@ -212,8 +198,6 @@ struct PlayerView: View {
         setArtworkTint(extracted)
     }
 
-    /** One place for the reduce-motion rule on artwork-tint changes: animate
-     unless Reduce Motion is on. */
     private func setArtworkTint(_ color: Color) {
         if reduceMotion {
             artworkTint = color
@@ -222,13 +206,11 @@ struct PlayerView: View {
         }
     }
 
-    /** The share URL for a streamed track, or nil for local tracks. */
     private func shareURL(for song: Song) -> URL? {
         guard !song.isLocalTrack else { return nil }
         return URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")
     }
 
-    /** The current pane's name, shown in the header so the player always says where you are. */
     private var paneTitle: String {
         switch pane {
         case .cover: return String(localized: "Now Playing")
@@ -237,11 +219,6 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Header
-
-    /** Dismiss + pane title + options. Lyrics and Queue live in the bottom bar,
-     so there is no second pane switcher here — the old fixed-size segmented
-     capsule is what overflowed 320 pt screens. */
     private var headerBar: some View {
         VStack(spacing: AppSpacing.sm) {
             Capsule()
@@ -326,8 +303,6 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Cover Pane
-
     private var coverPane: some View {
         GeometryReader { geo in
             let side = max(0, min(geo.size.width, geo.size.height))
@@ -338,8 +313,6 @@ struct PlayerView: View {
                         .stroke(Color.primary.opacity(0.12), lineWidth: 1)
                 )
                 .scaleEffect(player.isPlaying ? 1.0 : 0.88)
-                // One shadow: two large-radius shadows were re-rendered offscreen on
-                // every frame of the play/pause spring.
                 .shadow(color: .black.opacity(0.35), radius: 22, y: 14)
                 .adaptiveAnimation(.spring(response: 0.5, dampingFraction: 0.72), value: player.isPlaying, reduceMotion: reduceMotion)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -353,8 +326,6 @@ struct PlayerView: View {
                 .accessibilityHint("Double tap to like or unlike")
         }
     }
-
-    // MARK: - Title & Metadata Row
 
     @ViewBuilder
     private var titleRow: some View {
@@ -388,16 +359,6 @@ struct PlayerView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
 
-                        if let shareURL = shareURL(for: song) {
-                            ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.title3.weight(.medium))
-                                    .foregroundStyle(AppTheme.primaryText)
-                                    .frame(width: 36, height: 36)
-                            }
-                            .accessibilityLabel(Text("Share \(song.title)"))
-                        }
-
                         SongMenu(song: song)
                             .font(.title3)
                             .foregroundStyle(AppTheme.primaryText)
@@ -415,8 +376,6 @@ struct PlayerView: View {
             }
         }
     }
-
-    // MARK: - Seek Bar
 
     private var seekBar: some View {
         ProgressReader { progress in
@@ -470,8 +429,6 @@ struct PlayerView: View {
             .font(.caption.monospacedDigit())
         }
     }
-
-    // MARK: - Transport Controls
 
     private var controls: some View {
         HStack(spacing: 0) {
@@ -574,12 +531,6 @@ struct PlayerView: View {
         .font(.title3)
     }
 
-    /** Lyrics / Sleep / AirPlay / Speed / Queue as five equal cells, each an
-     icon over a caption, in one glass bar. Every control sits on the same
-     grid and says what it is, instead of five unlabelled glyphs of different
-     widths floating between spacers. At accessibility text sizes the captions
-     are dropped (the cells keep their accessibility labels), so the row never
-     clips and Dynamic Type is never capped. */
     private var bottomBar: some View {
         let showsCaptions = !dynamicTypeSize.isAccessibilitySize
         return HStack(spacing: 0) {
@@ -618,7 +569,6 @@ struct PlayerView: View {
     }
 }
 
-/** One cell of the player's utility bar: an icon over a caption, filling an equal share of the row. */
 struct PlayerUtilityCell<Icon: View>: View {
     let caption: String
     var isOn = false
@@ -643,35 +593,24 @@ struct PlayerUtilityCell<Icon: View>: View {
     }
 }
 
-/**
- * The player's backdrop: a blurred copy of the artwork under a readability
- * scrim.
- *
- * The blur is baked into a small bitmap once per track
- * (`BlurredArtworkCache`). The old backdrop applied a live 75 pt blur to a
- * full-screen image that was also scaling and rotating forever, so the blur
- * was recomputed for every frame the player was on screen — the main reason
- * the player stuttered. Drifting an already-blurred bitmap is a plain layer
- * transform. The animated radial glow is gone for the same reason: its blend
- * mode forced an extra offscreen pass per frame.
- */
 private struct PlayerBackdrop: View {
     let artworkURL: String?
     let tint: Color
-    /** "artwork", "gradient" or "amoled" (Settings › Playback). */
     let style: String
     let animated: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var image: UIImage?
     @State private var drifting = false
 
-    private var moves: Bool { animated && !reduceMotion }
+    private var moves: Bool {
+        animated && !reduceMotion && scenePhase == .active && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
 
-    /** The scrim grades toward the current appearance's canvas — white in light mode, black in dark — so text stays readable without pinning the player dark. */
     private var scrim: Color { colorScheme == .dark ? .black : .white }
 
     var body: some View {
@@ -679,7 +618,6 @@ private struct PlayerBackdrop: View {
             if style == "amoled" {
                 Color.black
             } else if reduceTransparency {
-                // Reduce Transparency: a flat surface, same as the amoled path.
                 AppTheme.background
             } else {
                 AppTheme.background
@@ -712,7 +650,6 @@ private struct PlayerBackdrop: View {
         }
         .ignoresSafeArea()
         .task(id: [style, artworkURL ?? ""]) {
-            // Only the artwork style draws the image; the others never load it.
             guard style == "artwork", !reduceTransparency else {
                 image = nil
                 return
@@ -738,19 +675,10 @@ private struct PlayerBackdrop: View {
     }
 }
 
-// MARK: - Advanced Queue Pane
-
-/** The queue: Manually Queued first, then Up Next / Autoplay. The current
- song is not re-listed here — it is already the title row directly above
- the pane switcher. Rows are not in edit mode by default — delete is a
- swipe action, reorder and the delete affordances appear only in explicit
- edit mode. */
 struct QueuePane: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
 
-    /** The history sheet is routed through PlayerView's single sheet router,
-     not a second `.sheet` on this struct. */
     var onShowHistory: (() -> Void)?
 
     @State private var editMode: EditMode = .inactive
@@ -770,8 +698,6 @@ struct QueuePane: View {
     }
 
     var body: some View {
-        // Split once per body: the computed properties re-ran the whole
-        // partition every time a section, header or handler read them.
         let manuallyQueued = self.manuallyQueued
         let autoplayUpcoming = self.autoplayUpcoming
         VStack(spacing: AppSpacing.xs) {
@@ -780,8 +706,6 @@ struct QueuePane: View {
             List {
                 if !manuallyQueued.isEmpty {
                     Section {
-                        // Identified by queue position: the same song can be queued twice,
-                        // and a List with duplicate row ids is undefined (it has crashed on reorder).
                         ForEach(manuallyQueued, id: \.offset) { item in
                             SongRow(song: item.song) {
                                 player.jump(to: player.index + 1 + item.offset)
@@ -861,9 +785,6 @@ struct QueuePane: View {
         }
     }
 
-    /** Undo when there is something to undo, an explicit Edit/Done toggle, and
-     one menu for History, Save Playlist, and Clear — no permanent action
-     buttons above the queue. */
     private var queueToolbar: some View {
         HStack(spacing: AppSpacing.xs) {
             if player.canUndoQueue {
@@ -953,13 +874,10 @@ struct QueuePane: View {
         if let current = player.current { tracks.append(current) }
         tracks.append(contentsOf: player.upNext)
         guard !tracks.isEmpty else { return }
-        // One write for the whole queue, not one save and refresh per song.
         library.createPlaylist(name, songs: tracks)
         Haptics.notification(.success)
     }
 }
-
-// MARK: - Queue History Sheet
 
 private struct QueueHistorySheet: View {
     @EnvironmentObject private var player: Player
@@ -997,8 +915,6 @@ private struct QueueHistorySheet: View {
         .presentationDetents([.medium, .large])
     }
 }
-
-// MARK: - Track Info & Audio Quality Diagnostics Sheet
 
 private struct TrackDiagnosticsSheet: View {
     @EnvironmentObject private var player: Player
@@ -1082,9 +998,6 @@ private struct TrackDiagnosticsSheet: View {
     }
 }
 
-// MARK: - Speed & Sleep Menus & AirPlay
-
-/// Playback speed and pitch preservation menu, as a cell of the player's utility bar.
 struct SpeedMenu: View {
     @EnvironmentObject private var player: Player
     var accentTint: Color = AppTheme.accent
@@ -1121,7 +1034,6 @@ struct SpeedMenu: View {
     }
 }
 
-/// Stops playback after a selected duration or at the end of the current song; a cell of the player's utility bar.
 struct SleepMenu: View {
     @EnvironmentObject private var player: Player
     var accentTint: Color = AppTheme.accent
@@ -1155,7 +1067,6 @@ struct SleepMenu: View {
                 if showsCaption {
                     Group {
                         if let at = player.sleepAt {
-                            // The countdown replaces the caption while a timer runs.
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 Text(formatTime(max(0, at.timeIntervalSince(context.date))))
                                     .monospacedDigit()
@@ -1181,8 +1092,6 @@ struct SleepMenu: View {
     }
 }
 
-/// System AirPlay route picker wrapped for SwiftUI. The default tint is the
-/// user's accent preset, not a hardcoded color.
 struct AirPlayButton: UIViewRepresentable {
     var activeTint: UIColor = AppTheme.currentPreset.uiColor
 
@@ -1219,9 +1128,6 @@ final class AVRoutePickerViewWrapper: UIView {
     }
 }
 
-// MARK: - System Volume
-
-/** The system volume slider (MPVolumeView), flanked by speaker glyphs, styled for the player. */
 struct VolumeBar: View {
     var tint: Color
 
@@ -1242,7 +1148,6 @@ struct VolumeBar: View {
     }
 }
 
-/** Wraps `MPVolumeView`, which drives the device's real output volume and also exposes hardware-button changes. */
 struct SystemVolumeSlider: UIViewRepresentable {
     var tint: UIColor
 
@@ -1260,13 +1165,10 @@ final class SystemVolumeContainer: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // The volume row already sits next to the AirPlay button in the bottom
-        // bar; the route button MPVolumeView would inject here is a duplicate.
-        volumeView.showsRouteButton = false
         addSubview(volumeView)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     func apply(tint: UIColor) {
         volumeView.tintColor = tint
@@ -1278,9 +1180,6 @@ final class SystemVolumeContainer: UIView {
     }
 }
 
-// MARK: - Album / Artist From the Player
-
-/** Album and artist pages opened from Now Playing, with their own navigation stack. */
 private struct PlayerRouteSheet: View {
     @Environment(\.dismiss) private var dismiss
     let route: Route

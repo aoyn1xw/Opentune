@@ -1,6 +1,5 @@
 import Foundation
 
-/** Capabilities that a music or lyrics provider can advertise. */
 public struct ProviderCapability: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: Int
 
@@ -21,7 +20,6 @@ public struct ProviderCapability: OptionSet, Codable, Hashable, Sendable {
     ]
 }
 
-/** User-friendly, structured network and provider errors. */
 public enum StructuredNetworkError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable {
     case offline
     case timeout
@@ -111,7 +109,6 @@ public enum StructuredNetworkError: Error, LocalizedError, CustomStringConvertib
     }
 }
 
-/** Abstraction for a music catalog & streaming backend (e.g. InnerTube). */
 public protocol MusicCatalogProvider: Sendable {
     var id: String { get }
     var displayName: String { get }
@@ -131,7 +128,6 @@ public extension MusicCatalogProvider {
     }
 }
 
-/** Abstraction for a lyrics backend (e.g. LRCLIB). */
 public protocol LyricsProvider: Sendable {
     var id: String { get }
     var displayName: String { get }
@@ -139,7 +135,6 @@ public protocol LyricsProvider: Sendable {
     func lyrics(title: String, artist: String, durationMs: Int64) async throws -> Lyrics?
 }
 
-/** Default YouTube Music InnerTube catalog provider with in-flight request deduplication. */
 public actor InnertubeCatalogProvider: MusicCatalogProvider {
     public nonisolated let id = "innertube"
     public nonisolated let displayName = "YouTube Music"
@@ -224,7 +219,6 @@ public actor InnertubeCatalogProvider: MusicCatalogProvider {
     }
 }
 
-/** Default LRCLIB-backed lyrics provider. */
 public struct LrclibLyricsProvider: LyricsProvider {
     public let id = "lrclib"
     public let displayName = "LRCLIB"

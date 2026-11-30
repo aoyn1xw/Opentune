@@ -2,9 +2,6 @@ import OpenTuneCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Lyrics Font Size Preference
-
-/// User-selectable lyrics text size persisted via `@AppStorage("lyrics.fontSize")`.
 enum LyricsFontSize: String, CaseIterable, Identifiable, Sendable {
     case small
     case medium
@@ -37,14 +34,8 @@ enum LyricsFontSize: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - LyricsPane
-
-/// Interactive lyrics view supporting line-synced and genuine word-synced lyrics,
-/// tap-to-seek, manual scroll detection, instrumental break indicators, search,
-/// per-track sync offset adjustment, and custom `.lrc` import.
 struct LyricsPane: View {
     @EnvironmentObject private var player: Player
-    @EnvironmentObject private var progress: PlaybackProgress
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
@@ -54,6 +45,7 @@ struct LyricsPane: View {
     @State private var isUserScrolling = false
     @State private var isSearching = false
     @State private var searchQuery = ""
+    @State private var cachedMatchingIndices: Set<Int> = []
     @State private var showOffsetControls = false
     @State private var isImportingLRC = false
     @State private var importErrorMessage: String?
@@ -62,25 +54,18 @@ struct LyricsPane: View {
     @State private var reportMessage = ""
     @State private var showSingSheet = false
 
-    // Translation, owned by LyricsTranslationManager (OpenTuneCore): on-device
-    // Apple Translation with a persistent cache in Application Support. This
-    // view only displays what the manager returns — it never translates here.
     @State private var translated: TranslatedLyrics?
     @State private var translationStatus: TranslationStatus = .idle
     @State private var translationTask: Task<Void, Never>?
 
     private var manager: LyricsTranslationManager { LyricsTranslationManager.shared }
 
-    /** The manager's display mode (.original / .originalAndTranslated / .translatedOnly). */
     private var translationDisplayMode: LyricsTranslationMode { manager.translationMode }
 
-    /** True when a translation should be shown for the current lyrics. */
     private var translationActive: Bool {
         translationDisplayMode != .original && player.lyrics != nil
     }
 
-    /** The translation for one lyric line, or nil when there is none (or the
-     line already reads the same in the target language). */
     private func translationText(at index: Int) -> String? {
         guard let translated, translated.lines.indices.contains(index) else { return nil }
         let line = translated.lines[index]
@@ -92,7 +77,6 @@ struct LyricsPane: View {
         return line.translated
     }
 
-    /** BCP-47 codes offered for lyric translation; "" is the system language. */
     private static let translationLanguageCodes = [
         "", "en", "es", "fr", "de", "it", "pt", "nl", "ja", "ko",
         "zh", "ru", "ar", "hi", "sv", "pl", "tr", "uk"
@@ -111,9 +95,6 @@ struct LyricsPane: View {
         }
     }
 
-    /** (Re)loads the translation for the current song through the manager:
-     cache first, translate now when uncached. A stale result for a song that
-     has since changed is discarded. */
     private func loadTranslation() async {
         guard let song = player.current, let lyrics = player.lyrics else {
             translated = nil
@@ -141,8 +122,6 @@ struct LyricsPane: View {
         }
         guard !Task.isCancelled, player.current?.videoId == song.videoId else { return }
         translated = nil
-        // Nil means "no translation", not "failed" — distinguish "already in
-        // this language" from "cannot translate" so the footer says something true.
         let sample = lyrics.lineTexts.prefix(8).joined(separator: "\n")
         switch await manager.availability(for: nil, target: target, sample: sample) {
         case .unsupported:
@@ -154,13 +133,11 @@ struct LyricsPane: View {
         }
     }
 
-    /** Cancels any in-flight load and starts a fresh one for the current song. */
     private func refreshTranslation() {
         translationTask?.cancel()
         translationTask = Task { await loadTranslation() }
     }
 
-    // Alternate versions from LRCLIB.
     @State private var showVersionPicker = false
     @State private var candidates: [LyricsCandidate] = []
     @State private var loadingCandidates = false
@@ -219,6 +196,9 @@ struct LyricsPane: View {
             lyricsContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: searchQuery) { recomputeSearchMatches() }
+        .onChange(of: isSearching) { recomputeSearchMatches() }
+        .onChange(of: player.lyrics) { recomputeSearchMatches() }
         .overlay(alignment: .top) {
             if showReportConfirmation {
                 reportConfirmationBanner
@@ -294,12 +274,6 @@ struct LyricsPane: View {
         }
     }
 
-    // MARK: - Controls Header
-
-    /** One ellipsis menu holds every lyric tool — search, sync offset,
-     translation, version picker, refresh, import, report — so the content
-     area shows lyrics, not utility buttons. An active sync offset still
-     shows as a small chip on the left, since it changes what you hear. */
     private var controlsHeader: some View {
         HStack(spacing: AppSpacing.xs) {
             if case .synced = player.lyrics, player.lyricOffsetMs != 0 {
@@ -382,8 +356,6 @@ struct LyricsPane: View {
                 }
 
                 if translationStatus == .translating && translationActive {
-                    // Status only, not a control: the footer already reports
-                    // translation state, and a disabled button implies an action.
                     Label("Translating…", systemImage: "hourglass")
                         .foregroundStyle(.secondary)
                 }
@@ -420,15 +392,6 @@ struct LyricsPane: View {
         .padding(.vertical, AppSpacing.xs)
     }
 
-    // MARK: - Sing
-
-    /**
-     * True when the Sing row belongs in the pane: stems active, a
-     * separation running or failed, stems ready but bypassed, or this song
-     * can be separated. A stream-only song shows nothing here — the Sing
-     * screen (from Settings › Sing) explains why it is ineligible,
-     * instead of a permanent banner on every streamed song.
-     */
     private var showSingRow: Bool {
         switch player.singState {
         case .notSeparated:
@@ -438,7 +401,6 @@ struct LyricsPane: View {
         }
     }
 
-    /** The vocal-level control plus a button to the full Sing screen. */
     private var singRow: some View {
         HStack(spacing: AppSpacing.sm) {
             SingVocalLevelControl(onOpenSingSettings: { showSingSheet = true })
@@ -457,8 +419,6 @@ struct LyricsPane: View {
         .padding(.horizontal, AppSpacing.md)
         .padding(.bottom, AppSpacing.xs)
     }
-
-    // MARK: - Search Bar
 
     private var searchBar: some View {
         HStack(spacing: AppSpacing.xs) {
@@ -499,8 +459,6 @@ struct LyricsPane: View {
         .padding(.vertical, AppSpacing.xs)
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
     }
-
-    // MARK: - Sync Offset Controls
 
     private var offsetAdjustmentBar: some View {
         let currentOffset = player.lyricOffsetMs
@@ -560,8 +518,6 @@ struct LyricsPane: View {
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
     }
 
-    // MARK: - Main Lyrics Content
-
     @ViewBuilder
     private var lyricsContent: some View {
         switch player.lyrics {
@@ -578,17 +534,24 @@ struct LyricsPane: View {
         }
     }
 
-    private func syncedLyricsView(lines: [LyricLine], source: String) -> some View {
-        let positionMs = Int64(progress.position * 1000)
-        let active = lines.activeIndex(positionMs)
-        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchingIndices: Set<Int> = {
-            guard isSearching, !trimmedQuery.isEmpty, let lyrics = player.lyrics else { return [] }
-            return Set(lyrics.search(trimmedQuery))
-        }()
-        let hasActiveFilter = isSearching && !trimmedQuery.isEmpty
+    private func recomputeSearchMatches() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSearching, !trimmed.isEmpty, let lyrics = player.lyrics else {
+            if !cachedMatchingIndices.isEmpty { cachedMatchingIndices = [] }
+            return
+        }
+        cachedMatchingIndices = Set(lyrics.search(trimmed))
+    }
 
-        return ZStack(alignment: .bottom) {
+    private func syncedLyricsView(lines: [LyricLine], source: String) -> some View {
+        ProgressReader { progress in
+            let positionMs = Int64(progress.position * 1000)
+            let active = lines.activeIndex(positionMs)
+            let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchingIndices = cachedMatchingIndices
+            let hasActiveFilter = isSearching && !trimmedQuery.isEmpty
+
+            ZStack(alignment: .bottom) {
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: AppSpacing.lg) {
@@ -691,6 +654,7 @@ struct LyricsPane: View {
                     endPoint: .bottom
                 )
             )
+            }
         }
     }
 
@@ -715,8 +679,6 @@ struct LyricsPane: View {
             return isPast ? 0.45 : 0.34
         }()
 
-        // In translation-only mode the translation is the line; word timing
-        // belongs to the original, so word-synced colouring is skipped there.
         let mainText = translationDisplayMode == .translatedOnly ? (translationText(at: index) ?? line.text) : line.text
         let showWordSync = isActive && mainText == line.text
 
@@ -725,7 +687,6 @@ struct LyricsPane: View {
                 highlightedText(mainText, query: searchQuery)
                     .font(syncedFont)
             } else if showWordSync, let words = line.words, !words.isEmpty {
-                // Genuine word-synchronized rendering (only when LRC <mm:ss.xx> word tags exist).
                 wordSyncedText(words: words, positionMs: positionMs)
                     .font(syncedFont)
             } else {
@@ -744,8 +705,6 @@ struct LyricsPane: View {
         .contentShape(Rectangle())
         .opacity(baseOpacity)
         .scaleEffect(isActive || (hasActiveFilter && isSearchMatch) ? 1.0 : 0.96, anchor: .leading)
-        // No per-line blur: every blurred line was its own offscreen pass,
-        // redrawn on each frame of a scroll. Opacity and scale carry the focus.
         .adaptiveAnimation(.spring(response: 0.42, dampingFraction: 0.92), value: isActive, reduceMotion: reduceMotion)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: [mainText, translationDisplayMode == .originalAndTranslated ? translationText(at: index) : nil].compactMap { $0 }.joined(separator: ". ")))
@@ -769,11 +728,6 @@ struct LyricsPane: View {
         }
     }
 
-    // MARK: - Plain Lyrics Fallback
-
-    /** One row builder for the three per-line plain-lyrics branches (search,
-     translation-only, original + translation) — same stack, same spacing,
-     only the row content differs. */
     private func plainLyricsRows(_ lines: [String], row: @escaping (String, Int) -> some View) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.xs) {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
@@ -831,8 +785,6 @@ struct LyricsPane: View {
         }
     }
 
-    // MARK: - Loading & Empty States
-
     private var loadingView: some View {
         VStack(spacing: AppSpacing.sm) {
             ProgressView()
@@ -872,8 +824,6 @@ struct LyricsPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-
-    // MARK: - Footer & Feedback
 
     private func attributionFooter(source: String) -> some View {
         HStack(spacing: AppSpacing.sm) {
@@ -918,12 +868,9 @@ struct LyricsPane: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
-        // Static text, not a control: a plain card background, not glass.
         .background(AppTheme.card, in: Capsule())
         .accessibilityAddTraits(.isStaticText)
     }
-
-    // MARK: - Helpers
 
     private func openVersionPicker() {
         showVersionPicker = true
@@ -1125,8 +1072,6 @@ struct LyricsPane: View {
     }
 }
 
-// MARK: - Instrumental Break Indicator
-
 private struct InstrumentalBreakView: View {
     let isActive: Bool
     let reduceMotion: Bool
@@ -1154,9 +1099,6 @@ private struct InstrumentalBreakView: View {
     }
 }
 
-// MARK: - Translation
-
-/** Shows a translated line under the original, in a lighter, smaller style. */
 private struct TranslatedLineModifier: ViewModifier {
     let translation: String?
     let font: Font

@@ -1,21 +1,6 @@
 import Foundation
 
-/**
- * Spotify's official "Download your data" account export, as the JSON files inside it. Read-only.
- *
- * - `Playlist1.json`, `Playlist2.json`, … — `{"playlists": [{"name", "lastModifiedDate", "description",
- *   "items": [{"track": {"trackName", "artistName", "albumName", "trackUri"}, "episode", "localTrack"}]}]}`.
- *   Podcast episodes, audiobooks and local files aren't music Spotify can identify; they are skipped
- *   and counted in a warning.
- * - `YourLibrary.json` — `{"tracks": [{"artist", "album", "track", "uri"}], "albums": […], …}`. Saved
- *   tracks become a "Liked Songs" playlist (Spotify's name for that list); saved albums list no songs
- *   and are skipped with a warning.
- * - Streaming history files are listening history, not playlists, and are refused.
- *
- * The export arrives as a zip; extract it first — this codec reads the JSON files only.
- */
 package struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .spotifyExport }
@@ -32,7 +17,6 @@ package struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossP
         ]
     }
 
-    /** The title given to the saved-tracks list of `YourLibrary.json`. */
     package static let likedSongsTitle = "Liked Songs"
 
     package func detectionScore(data: Data, filename: String?) -> Int {
@@ -62,7 +46,6 @@ package struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossP
 
     enum FileKind: Equatable { case playlists, library }
 
-    /** Playlist.json / PlaylistN.json / YourLibrary.json, case-insensitively. */
     static func kind(ofFileNamed name: String) -> FileKind? {
         let lower = name.lowercased()
         if lower == "yourlibrary.json" { return .library }

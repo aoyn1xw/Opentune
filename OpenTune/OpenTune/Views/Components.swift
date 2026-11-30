@@ -2,7 +2,6 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
-/// Legacy alias bridged to `AppTheme` so existing views stay compatible.
 enum Theme {
     static var accent: Color { AppTheme.accent }
     static var background: Color { AppTheme.background }
@@ -10,11 +9,9 @@ enum Theme {
     static var subtle: Color { AppTheme.subtle }
 }
 
-/** Where a tap on a card or row goes. */
 enum Route: Hashable {
     case collection(browseId: String, title: String?)
     case artist(browseId: String)
-    /** A playlist made on the phone. */
     case playlist(id: String)
 
     static func of(browseId: String, title: String? = nil) -> Route {
@@ -22,100 +19,14 @@ enum Route: Hashable {
     }
 }
 
-// MARK: - Artwork Cache & View
+enum ArtworkImageCache {
+    static let shared = ArtworkCache.shared
 
-/// Bounded `NSCache`-backed image store that prevents repeated network fetches and image decoding.
-actor ArtworkImageCache {
-    static let shared = ArtworkImageCache()
-
-    nonisolated(unsafe) private let cache: NSCache<NSURL, UIImage> = {
-        let c = NSCache<NSURL, UIImage>()
-        c.countLimit = 200
-        c.totalCostLimit = 40 * 1024 * 1024
-        return c
-    }()
-
-    private var inFlight: [NSURL: Task<UIImage?, Never>] = [:]
-
-    nonisolated func cachedImage(for url: URL, maxPixelSize: Int? = nil) -> UIImage? {
-        cache.object(forKey: Self.cacheKey(for: url, maxPixelSize: maxPixelSize))
-    }
-
-    /** Cache entries are keyed by URL *and* requested size: a local file URL carries no size, so the same photo at row size and header size are different entries — otherwise the first (small) decode would be served everywhere, blurry. */
-    private static func cacheKey(for url: URL, maxPixelSize: Int?) -> NSURL {
-        NSURL(string: "\(url.absoluteString)#\(maxPixelSize ?? 0)") ?? url as NSURL
-    }
-
-    /**
-     * A thumbnail of [data] at the pixel size the YouTube image URL asks for
-     * (`w…-h…`), or at [maxPixelSize] when the URL carries no size (local
-     * files, picked photos) — never a full decode when the caller knows the
-     * display size. When both are known, the smaller wins. Thumbnailing at
-     * decode time is what keeps a 160px row from holding a 1200px bitmap.
-     */
-    nonisolated static func downsampled(data: Data, url: URL, maxPixelSize: Int? = nil) -> UIImage? {
-        // The size YouTube's URL asks for (`w…-h…`); a plain string search,
-        // not a max over every digit run in the URL (ids carry big numbers).
-        let urlPixels: Int? = {
-            let string = url.absoluteString
-            guard let range = string.range(of: #"w(\d+)-h(\d+)"#, options: .regularExpression) else { return nil }
-            let sizePart = String(string[range]).dropFirst()
-            let numbers = sizePart.split(separator: "-").compactMap { Int($0.dropFirst()) }
-            return numbers.max()
-        }()
-        let maxPixels = [urlPixels, maxPixelSize].compactMap { $0 }.min()
-        guard let maxPixels, maxPixels > 0 else { return UIImage(data: data) }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return UIImage(data: data)
-        }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels
-        ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return UIImage(data: data)
-        }
-        return UIImage(cgImage: thumbnail)
-    }
-
-    func image(for url: URL, maxPixelSize: Int? = nil) async -> UIImage? {
-        let key = Self.cacheKey(for: url, maxPixelSize: maxPixelSize)
-        if let hit = cache.object(forKey: key) {
-            return hit
-        }
-        if let existing = inFlight[key] {
-            return await existing.value
-        }
-
-        let task = Task<UIImage?, Never> {
-            do {
-                let (data, response) = try await URLSession.shared.data(from: url)
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    return nil
-                }
-                // Decode at the size the URL asks for, never full resolution: a
-                // 160px row and a 1200px player image of the same art are
-                // different URLs, and each must cost only the pixels it draws.
-                // Local files carry no size in the URL, so the caller's display
-                // size is the bound instead (see downsampled).
-                guard let image = Self.downsampled(data: data, url: url, maxPixelSize: maxPixelSize) else { return nil }
-                let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-                cache.setObject(image, forKey: key, cost: max(1, cost))
-                return image
-            } catch {
-                return nil
-            }
-        }
-
-        inFlight[key] = task
-        let result = await task.value
-        inFlight[key] = nil
-        return result
+    static func downsampled(data: Data, url: URL, maxPixelSize: Int? = nil) -> UIImage? {
+        ArtworkCache.downsampled(data: data, url: url, maxPixelSize: maxPixelSize)
     }
 }
 
-/** A cover, fetched at the size it's drawn, with bounded caching and smooth fade-in. */
 struct Artwork: View {
     let url: String?
     var size: Int = Art.row
@@ -178,9 +89,6 @@ struct Artwork: View {
     }
 }
 
-// MARK: - Typography & Badges
-
-/** YouTube Music's explicit mark, a small square E in front of a subtitle. */
 struct ExplicitBadge: View {
     @ScaledMetric(relativeTo: .caption2) private var badgeSize: CGFloat = 14
 
@@ -210,14 +118,6 @@ struct SubtitleLine: View {
     }
 }
 
-// MARK: - Song Row & Menu
-
-/**
- * A song with its position in a list and an id that stays unique when the
- * same song appears twice (a playlist with a duplicate, a queue with a
- * repeat). `List` requires unique row ids — two rows sharing a video id is
- * undefined behaviour there and has crashed on reorder and delete.
- */
 struct IndexedSong: Identifiable {
     let id: String
     let index: Int
@@ -225,7 +125,6 @@ struct IndexedSong: Identifiable {
 }
 
 extension Array where Element == Song {
-    /** Each song with its index and a per-occurrence unique id. */
     var indexed: [IndexedSong] {
         var seen: [String: Int] = [:]
         seen.reserveCapacity(count)
@@ -237,10 +136,7 @@ extension Array where Element == Song {
     }
 }
 
-/** One track in a list: tap plays (or toggles selection), the menu queues it, likes it or opens its pages. */
 struct SongRow: View {
-    // Rows observe only the current-song id and play state, never the whole
-    // player: a long list must not re-evaluate on every player publish.
     @EnvironmentObject private var status: NowPlayingStatus
     @EnvironmentObject private var library: Library
     @ScaledMetric(relativeTo: .body) private var artworkSize: CGFloat = 50
@@ -324,17 +220,7 @@ struct SongRow: View {
 
                     Spacer(minLength: 0)
 
-                    if let fraction = library.downloading[song.videoId] {
-                        ZStack {
-                            Circle().stroke(AppTheme.separator, lineWidth: 2.5)
-                            Circle().trim(from: 0, to: max(0.03, fraction))
-                                .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(.easeOut(duration: 0.3), value: fraction)
-                        }
-                        .frame(width: 18, height: 18)
-                        .accessibilityLabel("Downloading, \(Int(fraction * 100)) percent")
-                    }
+                    SongDownloadStatusBadge(videoId: song.videoId)
                 }
                 .padding(.vertical, 2)
                 .contentShape(Rectangle())
@@ -345,8 +231,6 @@ struct SongRow: View {
             .accessibilityHint(isSelected != nil ? "Double tap to toggle selection" : "Double tap to play")
             .accessibilityAddTraits(isSelected == true ? [.isSelected] : [])
 
-            // The menu is a sibling of the play button, not inside it: the old
-            // combined element swallowed it, so VoiceOver could never reach it.
             if isSelected == nil {
                 SongMenu(song: song, inPlaylist: inPlaylist)
                     .foregroundStyle(AppTheme.subtle)
@@ -364,13 +248,60 @@ struct SongRow: View {
     }
 }
 
-/** The "…" menu for a song. */
+struct SongDownloadStatusBadge: View {
+    @ObservedObject private var observer = DownloadProgressObserver.shared
+    let videoId: String
+
+    var body: some View {
+        if let job = observer.job(for: videoId) {
+            switch job.state {
+            case .queued:
+                Image(systemName: "clock")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+                    .accessibilityLabel("Queued for download")
+            case .resolving, .verifying:
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel("Preparing download")
+            case .downloading:
+                if let expected = job.expectedBytes, expected > 0 {
+                    ZStack {
+                        Circle().stroke(AppTheme.separator, lineWidth: 2.2)
+                        Circle().trim(from: 0, to: max(0.04, job.progress))
+                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 18, height: 18)
+                    .accessibilityLabel("Downloading, \(Int(job.progress * 100)) percent")
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Downloading")
+                }
+            case .paused:
+                Image(systemName: "pause.circle")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+                    .accessibilityLabel("Download paused")
+            case .failed:
+                Image(systemName: "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.destructive)
+                    .accessibilityLabel("Download failed")
+            case .completed, .cancelled:
+                EmptyView()
+            }
+        }
+    }
+}
+
 struct SongMenu: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
+    @ObservedObject private var downloadObserver = DownloadProgressObserver.shared
     @Environment(\.openRoute) private var openRoute
     let song: Song
-    /** The playlist this row is in, for a "Remove from playlist" item. */
     var inPlaylist: String?
     @State private var choosingPlaylist = false
     @State private var editingInfo = false
@@ -403,8 +334,6 @@ struct SongMenu: View {
                     if song.isLocalTrack {
                         Label("Play", systemImage: "play")
                     } else {
-                        // Labelled radio because Player.play(_:from:) appends a
-                        // radio queue after a lone song; if that changes, so must this.
                         Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
@@ -454,7 +383,6 @@ struct SongMenu: View {
 
             Section("Offline") {
                 if song.isLocalTrack {
-                    // Imported files are already on the device: no download, but their tags can be edited.
                     Button { editingInfo = true } label: {
                         Label("Edit Info", systemImage: "pencil")
                     }
@@ -462,13 +390,36 @@ struct SongMenu: View {
                     Button(role: .destructive) {
                         library.removeDownload(song.videoId)
                     } label: {
-                        Label("Remove download", systemImage: "trash")
+                        Label("Remove Download", systemImage: "trash")
                     }
-                } else if library.downloading[song.videoId] != nil {
+                } else if let state = downloadObserver.state(for: song.videoId),
+                          [.queued, .resolving, .downloading, .verifying].contains(state) {
                     Button {
+                        library.pauseDownload(song.videoId)
+                    } label: {
+                        Label("Pause Download", systemImage: "pause.circle")
+                    }
+                    Button(role: .destructive) {
                         library.cancelDownload(song.videoId)
                     } label: {
-                        Label("Stop downloading", systemImage: "xmark.circle")
+                        Label("Cancel Download", systemImage: "xmark.circle")
+                    }
+                } else if downloadObserver.state(for: song.videoId) == .paused {
+                    Button {
+                        library.resumeDownload(song.videoId)
+                    } label: {
+                        Label("Resume Download", systemImage: "play.circle")
+                    }
+                    Button(role: .destructive) {
+                        library.cancelDownload(song.videoId)
+                    } label: {
+                        Label("Cancel Download", systemImage: "xmark.circle")
+                    }
+                } else if downloadObserver.state(for: song.videoId) == .failed {
+                    Button {
+                        library.retryDownload(song.videoId)
+                    } label: {
+                        Label("Retry Download", systemImage: "arrow.clockwise.circle")
                     }
                 } else {
                     Button {
@@ -494,7 +445,6 @@ struct SongMenu: View {
             }
 
             if !song.isLocalTrack {
-                // A local file has no public link to share.
                 Section("Share") {
                     ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
                         Label("Share", systemImage: "square.and.arrow.up")
@@ -512,9 +462,6 @@ struct SongMenu: View {
     }
 }
 
-// MARK: - Playlists & Covers
-
-/** Picks a playlist for a song, or makes a new one with it in. */
 struct PlaylistPicker: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
@@ -548,8 +495,6 @@ struct PlaylistPicker: View {
             .navigationTitle("Add to playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            // The full creation sheet, not a name-only alert: the pending song
-            // rides along as the initial selection, so nothing is dropped.
             .sheet(isPresented: $naming) {
                 CreatePlaylistView(initialSongs: [song]) { _ in dismiss() }
             }
@@ -558,15 +503,11 @@ struct PlaylistPicker: View {
     }
 }
 
-/** A playlist's tile: four covers in a square, one when there's one, a note when there are none. */
-/** The shared no-artwork cover fallback for PlaylistCover and MixCover: a tinted gradient with a dark scrim behind the glyph, so the white glyph reads on a light canvas too (without the scrim the gradient's bottom half is near-white in light mode and the glyph washes out). */
 struct EmptyCoverFallback: View {
     var body: some View {
         ZStack {
             LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
             Color.black.opacity(0.35)
-            // One oversized glyph, clipped by the tile: it reads as a
-            // large note at any tile size without measuring the tile.
             Image(systemName: "music.note.list")
                 .font(.system(size: 100, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.8))
@@ -574,7 +515,6 @@ struct EmptyCoverFallback: View {
     }
 }
 
-/** The 15-second preview button shared by CreatePlaylistView and PlaylistExpansionSection: a progress ring around a play/stop glyph. Kept in one place so the two call sites cannot drift. */
 struct PreviewButton: View {
     let song: Song
     @ObservedObject var previews: PreviewCoordinator
@@ -633,11 +573,6 @@ struct PlaylistCover: View {
     }
 }
 
-/**
- * Four square covers in a 2×2 grid, each at half the proposed size. The
- * layout pass — not a GeometryReader per tile — does the measuring, so a
- * long playlist list doesn't pay a layout pass per row.
- */
 struct MosaicGridLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -655,13 +590,6 @@ struct MosaicGridLayout: Layout {
     }
 }
 
-/**
- * One chip treatment for every filter row in the app (Library categories and
- * Search scopes were two different components with two selected states).
- * Selected is a tinted accent treatment, not a filled pill: white text on a
- * vivid accent fill fails WCAG AA 4.5:1 for every preset in light mode.
- * Unselected is the card surface.
- */
 struct FilterChip: View {
     let title: String
     var isSelected: Bool
@@ -687,11 +615,6 @@ struct FilterChip: View {
     }
 }
 
-/**
- * Normalizes any picked image to a bounded JPEG so covers stay small on disk.
- * One helper for every cover picker (TrackMetadataEditor and
- * PlaylistArtworkMenu used to carry identical copies).
- */
 func normalizedCoverJPEG(_ data: Data) -> Data? {
     guard let image = UIImage(data: data) else { return nil }
     let maxSide: CGFloat = 1200
@@ -703,9 +626,6 @@ func normalizedCoverJPEG(_ data: Data) -> Data? {
 
 func songCount(_ n: Int) -> String { String(localized: "\(n) songs", comment: "Number of songs; pluralized in the string catalog") }
 
-// MARK: - Cards & Section Headers
-
-/** A card in a horizontal shelf. The width scales with Dynamic Type (150pt at standard sizes) so titles don't truncate at accessibility sizes; explicit widths (e.g. the artist-albums grid) are left alone. */
 struct ShelfCard: View {
     let item: ShelfItem
     var width: CGFloat? = nil
@@ -723,7 +643,6 @@ struct ShelfCard: View {
     }
 }
 
-/** Reusable media card for horizontal shelves and responsive grids. */
 struct MediaCard: View {
     let title: String
     var subtitle: String = ""
@@ -763,7 +682,6 @@ struct MediaCard: View {
     }
 }
 
-/** Three bars that move while the song plays. */
 struct NowPlayingBars: View {
     let playing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -792,8 +710,6 @@ struct SectionTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             if !strapline.isEmpty {
-                // Straplines stay only where they add information, rendered as
-                // plain subheadline — never uppercased marketing copy.
                 Text(strapline)
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.subtle)
@@ -807,7 +723,6 @@ struct SectionTitle: View {
     }
 }
 
-/** One horizontal shelf: section header + horizontally scrolling cards. The single shelf renderer shared by Home and Discover — do not re-implement this pattern per tab. Pass `seeAll` and the header gains a "See All" affordance opening the shelf's full list. */
 struct ShelfSection<Content: View>: View {
     let title: String
     var strapline: String = ""
@@ -836,7 +751,6 @@ struct ShelfSection<Content: View>: View {
     }
 }
 
-/** A shelf of tappable media cards — the shared Home/Discover pattern for provider shelves and local song shelves. */
 struct ShelfItemSection: View {
     let title: String
     var strapline: String = ""
@@ -859,7 +773,6 @@ struct ShelfItemSection: View {
     }
 }
 
-/** A shelf's full list, as a sheet: every item as a row, tap routes the same way the card does. */
 struct ShelfFullListView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -906,9 +819,6 @@ struct ShelfFullListView: View {
     }
 }
 
-// MARK: - Share Sheet
-
-/// UIKit share sheet wrapper for imperative sharing flows.
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     var excludedActivityTypes: [UIActivity.ActivityType]? = nil
@@ -922,10 +832,7 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-// MARK: - Navigation from anywhere
-
 private struct OpenRouteKey: EnvironmentKey {
-    // Computed so no shared mutable non-Sendable closure is stored (Swift 6 concurrency safety).
     static var defaultValue: ((Route) -> Void)? { nil }
 }
 
@@ -938,45 +845,31 @@ private struct OpenSettingsKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /** Pushes a page onto the current tab's stack; set by each tab's NavigationStack, nil elsewhere (the player sheet). */
     var openRoute: ((Route) -> Void)? {
         get { self[OpenRouteKey.self] }
         set { self[OpenRouteKey.self] = newValue }
     }
 
-    /** Pushes a library page onto the current stack; set by `RoutedStack`. */
     var openLibraryDestination: ((LibraryDestination) -> Void)? {
         get { self[OpenLibraryDestinationKey.self] }
         set { self[OpenLibraryDestinationKey.self] = newValue }
     }
 
-    /** Pushes Settings onto the current stack; set by `RoutedStack`. */
     var openSettings: (() -> Void)? {
         get { self[OpenSettingsKey.self] }
         set { self[OpenSettingsKey.self] = newValue }
     }
 }
 
-/** Library pages that are pushed by value, so they sit in the stack's path like every other page. */
 enum LibraryDestination: Hashable {
     case collections
     case smartPlaylists
     case imported
     case automaticCollection(AutomaticCollection)
     case smartPlaylist(id: String)
-    /** An album or artist grouped from library songs that has no catalogue page. */
     case localCollection(title: String, subtitle: String, songs: [Song])
 }
 
-/**
- * A tab's navigation stack, with every pushable page wired in at the root.
- *
- * All destinations are value-based and registered here, once. Pushing a view
- * with `NavigationLink(destination:)` onto this path-bound stack and then
- * declaring `navigationDestination` inside that pushed view is what broke
- * Settings: the links inside it resolved against a path that did not contain
- * the screen they were on, so tapping a section did nothing.
- */
 struct RoutedStack<Content: View>: View {
     @State private var path = NavigationPath()
     @ViewBuilder var content: () -> Content
@@ -1012,8 +905,6 @@ struct RoutedStack<Content: View>: View {
     }
 }
 
-// MARK: - Utilities
-
 func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let s = Int(seconds)
@@ -1021,7 +912,6 @@ func formatTime(_ seconds: Double) -> String {
 }
 
 extension View {
-    /** A bounce on iOS 17's symbol effects. The floor is iOS 26, so the availability guard is dead — the effect applies unconditionally. */
     func symbolEffectBounce(_ value: Bool) -> some View {
         self.symbolEffect(.bounce, value: value)
     }

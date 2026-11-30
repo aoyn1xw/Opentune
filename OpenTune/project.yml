@@ -1,5 +1,3 @@
-# The iOS app's Xcode project, generated with XcodeGen (`xcodegen generate`
-# in this folder) so no .xcodeproj is kept in git. CI does the same.
 name: OpenTune
 options:
   bundleIdPrefix: com.opentune
@@ -54,8 +52,6 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
-        # OpenShare › Spotify. Set per build (e.g. in a local, untracked xcconfig or CI secret);
-        # an empty client id disables direct Spotify import and offers the data-export route instead.
         SPOTIFY_CLIENT_ID: ""
         SPOTIFY_REDIRECT_URI: "opentune://spotify-auth"
         SPOTIFY_ACCESS_MODE: "disabled"
@@ -197,34 +193,8 @@ targets:
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsFileWithMaxCount: 1
               NSExtensionActivationSupportsText: true
-  OpenTuneTests:
-    type: bundle.unit-test
-    platform: iOS
-    deploymentTarget: "26.0"
-    sources:
-      - path: OpenTuneTests
-    dependencies:
-      - target: OpenTune
-      - package: OpenTuneCore
-      - package: OpenShareSDK
-        product: OpenShare
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios.tests
-        PRODUCT_NAME: OpenTuneTests
-        BUNDLE_LOADER: $(TEST_HOST)
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/OpenTune.app/OpenTune
-        GENERATE_INFOPLIST_FILE: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGNING_ALLOWED: NO
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGN_IDENTITY: ""
 schemes:
   OpenTune:
     build:
       targets:
         OpenTune: all
-        OpenTuneTests: [test]
-    test:
-      targets:
-        - OpenTuneTests

@@ -1,17 +1,12 @@
 import Foundation
 
-/** Every error the SDK raises. `userMessage` is safe to show and never contains credentials. */
 public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
-    /** The input isn't a URL the SDK will open (bad scheme, credentials in the URL, too long…). */
     case invalidURL(reason: String)
-    /** A well-formed URL whose host no registered provider handles. */
     case unsupportedProvider(host: String)
-    /** A supported provider's URL that doesn't point to a playlist. */
     case notAPlaylist(reason: String)
     case authorizationRequired(provider: OpenShareProviderID)
     case authorizationDenied(provider: OpenShareProviderID)
     case authorizationCancelled
-    /** The provider can't be used in this build or on this account (not configured, restricted app access, no subscription…). */
     case providerUnavailable(provider: OpenShareProviderID, reason: String)
     case rateLimited(retryAfterSeconds: Int?)
     case network(String)
@@ -20,13 +15,10 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
     case unsupportedFormat(String)
     case malformedFile(String)
     case fileTooLarge(limitBytes: Int64)
-    /** A document failed validation; the messages name each problem. */
     case validationFailed([String])
-    /** The destination application's adapter reported a failure. */
     case destination(String)
     case storage(String)
     case transferNotFound(id: String)
-    /** The operation isn't valid in the transfer's current state (e.g. retrying while it runs). */
     case invalidState(String)
     case cancelled
 
@@ -58,15 +50,6 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
 
     public var errorDescription: String? { userMessage }
 
-    /**
-     * Maps any error to an `OpenShareError`; cancellation stays cancellation.
-     *
-     * The underlying error's text is never echoed by default: it can contain a request URL
-     * or a callback carrying a code or token. `fallback` receives a generic message unless
-     * the call site opts in with `includeUnderlyingDetail`, in which case the detail is
-     * passed through `OpenShareLogRedactor` first. `OpenShareError`s and the `URLError`
-     * mapping below are unaffected by the flag.
-     */
     public static func wrap(
         _ error: any Error, fallback: (String) -> OpenShareError = { .network($0) }, includeUnderlyingDetail: Bool = false
     ) -> OpenShareError {
@@ -88,26 +71,15 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
     }
 }
 
-/** Limits that protect against oversized or hostile inputs. */
 public enum OpenShareLimits {
-    /** Largest playlist file read into memory. */
     public static let maxFileBytes: Int64 = 50 * 1024 * 1024
-    /** Most tracks in one playlist. */
     public static let maxTracksPerPlaylist = 20_000
-    /** Most playlists read from one file. */
     public static let maxPlaylistsPerFile = 5_000
-    /** Longest URL accepted as a playlist link. */
     public static let maxURLLength = 2_048
-    /** Most redirects followed when expanding a short link. */
     public static let maxRedirects = 5
-    /** Longest edge, in pixels, of custom playlist artwork handed to a destination. */
     public static let maxArtworkDimension = 1_024
-    /** Largest custom artwork file accepted from the photo picker or Files, in bytes. */
     public static let maxCustomArtworkBytes: Int64 = 60 * 1024 * 1024
-    /** Deepest nesting a decoded document may have (JSON objects/arrays, XML elements). Deeper input is refused before parsing. */
     public static let maxNestingDepth = 64
-    /** Most finished transfers kept in history; older entries are pruned when a transfer finishes. */
     public static let maxHistoryEntries = 200
-    /** Most finished (terminal) transfer sessions kept on disk; older ones are pruned when a transfer finishes. Sessions that can still resume are never pruned. */
     public static let maxStoredTerminalSessions = 50
 }

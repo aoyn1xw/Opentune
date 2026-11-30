@@ -1,18 +1,6 @@
 import Foundation
 
-/**
- * Plain-text track lists, one track per line.
- *
- * Reading understands "Artist - Title" (also with en and em dashes), "Title by Artist",
- * tab-separated columns, numbered lines ("1. ", "02) "), bullets, a trailing clock time, and skips
- * blank lines and "#" / "//" comments. When a line reads "Title (feat. X) - Artist" the side with
- * the title cue is the title; when the order can't be told, "Artist - Title" is assumed and the
- * number of such lines is reported as a warning.
- *
- * Writing produces "Artist, Artist - Title" (or just "Title" when no artist is known).
- */
 package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .plainText }
@@ -81,13 +69,11 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
 
     static let ambiguousDashNote = "“Artist - Title” lines are split at the first dash, so an artist name containing “ - ”, or a title containing it when no artist is known, is read back differently."
 
-    /** True when the track's "Artist - Title" line would be split somewhere else on reading. */
     static func hasAmbiguousDash(_ track: OpenShareTrack) -> Bool {
         if track.artists.isEmpty { return splitOnDash(track.title) != nil }
         return track.artists.contains(where: { artist in dashSeparators.contains(where: { artist.name.contains($0) }) })
     }
 
-    /** "Artist, Artist - Title", or the title alone; always a single line. */
     static func displayLine(for track: OpenShareTrack) -> String {
         let title = OpenShareCodecSupport.singleLine(track.title)
         let artists = track.artists.map { OpenShareCodecSupport.singleLine($0.name) }.filter { !$0.isEmpty }.joined(separator: ", ")
@@ -96,7 +82,6 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
 
     static let dashSeparators = [" - ", " – ", " — ", " -- ", " ― "]
 
-    /** One line → a track, or nil for blank lines and comments. `ambiguous` is true when the artist/title order was a guess. */
     static func parseLine(_ raw: Substring) -> (track: OpenShareTrack, ambiguous: Bool)? {
         var line = raw.trimmingCharacters(in: .whitespaces)
         if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { return nil }
@@ -125,7 +110,6 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
             if let only = text.first { line = only }
         }
 
-        // A trailing clock time, e.g. "Artist - Title (3:45)" or "Artist - Title 3:45".
         var durationMs: Int64?
         (line, durationMs) = stripTrailingDuration(line)
 
@@ -146,7 +130,6 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
         return make(line, nil, durationMs: durationMs, ambiguous: false)
     }
 
-    /** "1. ", "01) ", "1: ", "3] " at the start of a line. A year like "1999 - Prince" is not numbering. */
     static func stripNumbering(_ line: String) -> String {
         let digits = line.prefix { $0.isASCII && $0.isNumber }
         guard !digits.isEmpty, digits.count <= 5 else { return line }
@@ -185,7 +168,6 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
         return (s, nil)
     }
 
-    /** Splits at the first " - " (or en/em dash) with text on both sides. */
     static func splitOnDash(_ line: String) -> (String, String)? {
         var best: Range<String.Index>?
         for sep in dashSeparators {
@@ -202,7 +184,6 @@ package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevi
 
     enum Orientation { case artistFirst, titleFirst, unknown }
 
-    /** Featured-artist credits and version tags belong to titles ("Song (feat. X)", "Song [Live]"): a side carrying them is the title. */
     static func orientation(left: String, right: String) -> Orientation {
         let leftTitle = hasTitleCue(left)
         let rightTitle = hasTitleCue(right)

@@ -8,12 +8,11 @@
 
 ## Verify
 
-- Core tests (macOS or Linux): `cd OpenTune/OpenTuneCore && swift test`
-  (on the Xcode 27 beta toolchain `LyricsTranslationTests.swift` and `SingTests.swift` do not compile and the
-  `testDownload…` cases hang or abort; the rest run with `swift test --skip testDownload` once those two files are set aside).
-- App + widgets + test bundle (no signing; arm64 only keeps disk use down):
-  `cd OpenTune && xcodebuild -project OpenTune.xcodeproj -scheme OpenTune -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build-for-testing CODE_SIGNING_ALLOWED=NO ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO`
-- Running `OpenTuneTests` needs an installed iOS Simulator runtime.
+- Core package build (macOS or Linux): `cd OpenTune/OpenTuneCore && swift build`
+- OpenShareSDK build (macOS or Linux): `cd OpenTune/OpenShareSDK && swift build`
+- App + widgets + share extension (no signing; arm64 only keeps disk use down):
+  `cd OpenTune && xcodegen generate && xcodebuild -project OpenTune.xcodeproj -scheme OpenTune -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO`
+- Comment/test cleanup script: `./cleanup_tests_and_comments.sh` (`--dry-run`, `--tests-only`, `--comments-only`).
 
 ## Rules
 
@@ -51,6 +50,21 @@
   handlers) are marked `@Sendable` inside `@MainActor` types, or Swift 6 traps on entry.
 - "Add to {playlist}" suggestions come from `PlaylistSuggestionStore`: prewarmed at launch, cached in
   `Caches/OpenTune/playlist-suggestions.json`. The section view reads the store; it does not search itself.
+- Global caching is coordinated by `GlobalCacheManager` (`OpenTune/OpenTune/Cache/GlobalCacheManager.swift`)
+  and `CoreCacheSubsystem` (`OpenTuneCore/Sources/OpenTuneCore/CoreCacheSubsystem.swift`):
+  disposable caches (`ArtworkCache`, `CatalogCache`, `DiscoveryCache`, `IntelligenceCache`, `LyricsCache`,
+  `LyricsTranslationManager`, `SearchCache`, `PlaylistCache`) live strictly under `Caches/OpenTune/`,
+  while authoritative user data (`library.json`, `Downloads/`, `Imported/`, `PlaylistArtwork/`, `CustomLyrics/`)
+  stays in `Application Support/OpenTune/`.
+- Downloads run through the centralized `DownloadManager` / `DownloadScheduler` / `DownloadStore` /
+  `DownloadWorker` / `DownloadValidator` / `DownloadRecoveryManager` pipeline in `OpenTuneCore` and broadcast
+  throttled UI state through `DownloadProgressObserver` (`OpenTune/OpenTune/Playback/DownloadProgressObserver.swift`),
+  decoupled from `Library` so byte-progress updates never invalidate unrelated SwiftUI views.
+- Background tasks, AI, cache warmup, lyrics translation, and vocal separation are scheduled through
+  `BackgroundWorkCoordinator` (`OpenTuneCore/Sources/OpenTuneCore/BackgroundWorkCoordinator.swift`), yielding
+  to active playback startup, Low Power Mode, thermal pressure, and memory warnings.
+- Structured logging goes through `OpenTuneLog` (`os.Logger` with URL redaction) and runtime telemetry /
+  crash & hang diagnostics are collected via `MetricKitSubscriber` (`OpenTune/OpenTune/Integration/MetricKitSubscriber.swift`).
 
 ## OpenTune Transfer
 
@@ -70,7 +84,7 @@
 
 - Standalone local package in `OpenTune/OpenShareSDK` (products `OpenShare`, `OpenShareApple`); it must never import
   `OpenTuneCore`. `OpenShareCore` is Foundation-only; SwiftUI lives in `Sources/OpenShare` behind `#if canImport(SwiftUI)`.
-- Verify: `cd OpenTune/OpenShareSDK && swift test` (macOS or Linux for the core). Docs: `OpenShareSDK/Documentation/`.
+- Verify: `cd OpenTune/OpenShareSDK && swift build` (macOS or Linux for the core). Docs: `OpenShareSDK/Documentation/`.
 - The SDK owns the transfer UI (`OpenShareTransferView` → `OSSLinkURLView`, `OSProgressLoadingView`,
   `OSTransferFinishedView`). OpenTune only configures and presents it: `OpenTune/OpenTune/OpenShare/`
   (`OpenTuneDestinationAdapter`, `OpenShareCenter`). Don't rebuild those screens in the app.

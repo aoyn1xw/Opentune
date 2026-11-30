@@ -1,25 +1,6 @@
 import Foundation
 
-/**
- * "Standard JSON": a simple, tool-friendly playlist shape.
- *
- *     { "name": …, "description": …, "source": "spotify",
- *       "tracks": [ { "title", "artists": […], "album", "durationMs", "isrc", "explicit", "releaseDate",
- *                     "trackNumber", "discNumber", "url", "id" } ] }
- *
- * `id` is the source provider's track identifier and `url` the track's source URL; absent values
- * are omitted, never written as placeholders.
- *
- * Reading is tolerant: that shape, a bare array of track objects (or of "Artist - Title" strings),
- * `{"playlists": […]}` or an array of playlist objects, common key variants (`name` / `title` /
- * `trackName` / `track_name`; `artist` / `artists` / `artistName` / `artist_name` as a string, an
- * array of strings or of `{name}`; `album` / `albumName`; `duration` / `duration_ms` / `durationMs`
- * / seconds; `isrc`), and Spotify Web API–style nesting (`{"track": {…}}`, `album: {name}`,
- * `external_ids: {isrc}`). A `.json` file that is really an OpenShare document is handed to the
- * OpenShare codec.
- */
 package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
-    /** Creates the codec. */
     package init() {}
 
     package var format: OpenShareFileFormat { .json }
@@ -44,8 +25,6 @@ package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPr
         if ext == "json" { return looksJSON ? 60 : 20 }
         return looksJSON ? 50 : 0
     }
-
-    // MARK: - Writing
 
     private struct PlaylistOut: Encodable {
         var name: String
@@ -101,9 +80,6 @@ package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPr
         return (0, notes)
     }
 
-    // MARK: - Reading
-
-    /** Parses JSON text in any encoding the text decoder knows; throws `malformedFile` when it isn't JSON. */
     static func parseJSON(_ data: Data) throws -> Any {
         var json = data
         if let first = data.first, first == 0xEF || first == 0xFF || first == 0xFE || first == 0x00,
@@ -120,7 +96,6 @@ package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPr
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let json = try Self.parseJSON(data)
         if let object = json as? [String: Any], object["format"] as? String == OpenShareDocument.formatName, object["playlist"] != nil {
-            // An OpenShare document saved with a .json name.
             return try OpenShareJSONDocumentCodec().decode(data, filename: filename, options: options)
         }
         let fallback = OpenShareCodecSupport.playlistTitle(fromFilename: filename)
@@ -187,17 +162,14 @@ package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPr
         return OpenShareDecodedFile(format: .json, documents: playlists.map(OpenShareCodecSupport.document), warnings: warnings)
     }
 
-    /** The track list of a playlist-shaped object. */
     static func trackArray(_ object: [String: Any]) -> [Any]? {
         for key in ["tracks", "items", "songs", "trackList", "entries"] {
             if let array = object[key] as? [Any] { return array }
-            // Spotify Web API pages: {"tracks": {"items": [...]}}.
             if let page = object[key] as? [String: Any], let array = page["items"] as? [Any] { return array }
         }
         return nil
     }
 
-    /** The first of [keys] holding a non-empty string or a number (as text). */
     static func firstString(_ object: [String: Any], _ keys: [String]) -> String? {
         for key in keys {
             guard let value = object[key] else { continue }
@@ -233,13 +205,11 @@ package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPr
         return Int(value)
     }
 
-    /** One array element → a track; nil when it has no title. Strings are read as plain-text lines. */
     static func track(_ raw: Any) -> (track: OpenShareTrack, ambiguous: Bool)? {
         if let line = raw as? String {
             return OpenSharePlainTextCodec.parseLine(Substring(line))
         }
         guard let object = raw as? [String: Any] else { return nil }
-        // {"track": {...}} wrappers (Spotify Web API playlist items, saved tracks).
         if let inner = object["track"] as? [String: Any] { return track(inner) }
 
         guard let title = firstString(object, ["title", "name", "trackName", "track_name", "track", "song", "songName", "song_name", "trackTitle"])

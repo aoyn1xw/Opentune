@@ -1,6 +1,5 @@
 import Foundation
 
-/** A playable YouTube Music or local imported track. */
 public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var videoId: String
     public var title: String
@@ -10,28 +9,12 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var artistId: String?
     public var albumId: String?
     public var albumName: String?
-    /** A music-video upload rather than the catalogue track. */
     public var isVideo: Bool
-    /** YouTube Music's "E" mark; nil where the source doesn't say. */
     public var isExplicit: Bool?
-    /** Local file name for user-imported audio tracks. */
     public var localFileName: String?
-    /** Optional genre metadata (for local tracks or enriched catalogue items). */
     public var genre: String?
-    /** Optional release year metadata. */
     public var releaseYear: Int?
-    /**
-     * The track's number on its album, from the catalogue's row index when the
-     * source carries one; nil where the source doesn't say (search results,
-     * radio, local imports). Positional numbering is not stored here — views
-     * number positionally only within a disc when this is nil.
-     */
     public var trackNumber: Int? = nil
-    /**
-     * The disc this track belongs to on a multi-disc album (1-based), inferred
-     * from track-number restarts in the album's track list; 1 (or nil) for
-     * single-disc albums and for sources without track numbers.
-     */
     public var discNumber: Int? = nil
 
     public var id: String { videoId }
@@ -60,11 +43,26 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
         self.discNumber = discNumber
     }
 
-    /** "3:20" as milliseconds, or 0. */
     public var durationMs: Int64 {
-        guard let durationText else { return 0 }
-        let parts = durationText.split(separator: ":").compactMap { Int64($0) }
-        return parts.reduce(0) { $0 * 60 + $1 } * 1000
+        guard let durationText, !durationText.isEmpty else { return 0 }
+        var total: Int64 = 0
+        var current: Int64 = 0
+        var hasDigit = false
+        for byte in durationText.utf8 {
+            if byte >= 48 && byte <= 57 {
+                current = current * 10 + Int64(byte - 48)
+                hasDigit = true
+            } else if byte == 58 {
+                guard hasDigit else { return 0 }
+                total = total * 60 + current
+                current = 0
+                hasDigit = false
+            } else {
+                return 0
+            }
+        }
+        guard hasDigit else { return 0 }
+        return (total * 60 + current) * 1000
     }
 }
 
@@ -73,7 +71,6 @@ public typealias ImportedTrack = Song
 public enum BrowseType: String, Codable, Sendable {
     case album, artist, playlist, other
 
-    /** What kind of page a browse id opens, from its prefix. */
     public static func of(_ browseId: String) -> BrowseType {
         if browseId.hasPrefix("MPRE") || browseId.hasPrefix("VLOLAK") || browseId.hasPrefix("OLAK") { return .album }
         if browseId.hasPrefix("UC") || browseId.hasPrefix("FEmusic_library_privately_owned_artist") { return .artist }
@@ -82,7 +79,6 @@ public enum BrowseType: String, Codable, Sendable {
     }
 }
 
-/** A card in a home or artist shelf: a track (videoId) or a page (browseId). */
 public struct ShelfItem: Codable, Hashable, Identifiable, Sendable {
     public var title: String
     public var subtitle: String
@@ -104,13 +100,12 @@ public struct ShelfItem: Codable, Hashable, Identifiable, Sendable {
 
     public var type: BrowseType? { browseId.map(BrowseType.of) }
 
-    /** The card as a song, when it is one. */
     public var song: Song? {
         videoId.map { Song(videoId: $0, title: title, artist: InnertubeParser.artistFromSubtitle(subtitle), thumbnailUrl: thumbnailUrl, isExplicit: explicit ? true : nil) }
     }
 }
 
-public struct HomeShelf: Hashable, Identifiable, Sendable {
+public struct HomeShelf: Codable, Hashable, Identifiable, Sendable {
     public var title: String
     public var items: [ShelfItem]
     public var strapline: String = ""
@@ -125,10 +120,18 @@ public struct HomeShelf: Hashable, Identifiable, Sendable {
         self.moreBrowseId = moreBrowseId
         self.moreParams = moreParams
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decode(String.self, forKey: .title)
+        items = try c.decodeIfPresent([ShelfItem].self, forKey: .items) ?? []
+        strapline = try c.decodeIfPresent(String.self, forKey: .strapline) ?? ""
+        moreBrowseId = try c.decodeIfPresent(String.self, forKey: .moreBrowseId)
+        moreParams = try c.decodeIfPresent(String.self, forKey: .moreParams)
+    }
 }
 
-/** An album, artist or playlist row in search. */
-public struct BrowseItem: Hashable, Identifiable, Sendable {
+public struct BrowseItem: Codable, Hashable, Identifiable, Sendable {
     public var browseId: String
     public var title: String
     public var subtitle: String
@@ -136,9 +139,18 @@ public struct BrowseItem: Hashable, Identifiable, Sendable {
     public var type: BrowseType
     public var explicit: Bool
     public var id: String { browseId }
+
+    public init(browseId: String, title: String, subtitle: String, thumbnailUrl: String?, type: BrowseType, explicit: Bool) {
+        self.browseId = browseId
+        self.title = title
+        self.subtitle = subtitle
+        self.thumbnailUrl = thumbnailUrl
+        self.type = type
+        self.explicit = explicit
+    }
 }
 
-public enum SearchResult: Hashable, Identifiable, Sendable {
+public enum SearchResult: Codable, Hashable, Identifiable, Sendable {
     case topTrack(Song)
     case track(Song)
     case browse(BrowseItem)
@@ -152,40 +164,127 @@ public enum SearchResult: Hashable, Identifiable, Sendable {
     }
 }
 
-public struct ArtistPage: Sendable {
+public struct ArtistPage: Codable, Hashable, Sendable {
     public var name: String?
     public var thumbnailUrl: String?
     public var description: String?
     public var subscriberCountText: String?
     public var monthlyListenerCount: String?
     public var songs: [Song]
-    /** The playlist with all of the artist's songs, when there is one. */
     public var moreSongsBrowseId: String?
     public var shelves: [HomeShelf]
+
+    public init(
+        name: String? = nil,
+        thumbnailUrl: String? = nil,
+        description: String? = nil,
+        subscriberCountText: String? = nil,
+        monthlyListenerCount: String? = nil,
+        songs: [Song] = [],
+        moreSongsBrowseId: String? = nil,
+        shelves: [HomeShelf] = []
+    ) {
+        self.name = name
+        self.thumbnailUrl = thumbnailUrl
+        self.description = description
+        self.subscriberCountText = subscriberCountText
+        self.monthlyListenerCount = monthlyListenerCount
+        self.songs = songs
+        self.moreSongsBrowseId = moreSongsBrowseId
+        self.shelves = shelves
+    }
 }
 
-/** An album or playlist page. */
-public struct CollectionPage: Sendable {
+public struct CollectionPage: Codable, Hashable, Sendable {
     public var title: String
     public var subtitle: String
     public var thumbnailUrl: String?
     public var description: String?
     public var songs: [Song]
+
+    public init(title: String, subtitle: String, thumbnailUrl: String?, description: String?, songs: [Song]) {
+        self.title = title
+        self.subtitle = subtitle
+        self.thumbnailUrl = thumbnailUrl
+        self.description = description
+        self.songs = songs
+    }
 }
 
-/** Sizes the app asks YouTube's image server for. */
 public enum Art {
     public static let row = 160
     public static let card = 480
     public static let header = 720
     public static let player = 1200
+
+    public static func bucket(for requestedPixels: Int?) -> Int {
+        guard let px = requestedPixels, px > 0 else { return card }
+        if px <= row { return row }
+        if px <= card { return card }
+        if px <= header { return header }
+        return player
+    }
+}
+
+public enum ArtworkURL {
+    public static func rewrite(_ raw: String, pixels px: Int) -> String {
+        let utf8 = Array(raw.utf8)
+        let count = utf8.count
+        guard count >= 5 else { return raw }
+        var i = 0
+        while i + 4 <= count {
+            if utf8[i] == 119 {
+                var j = i + 1
+                while j < count && utf8[j] >= 48 && utf8[j] <= 57 { j += 1 }
+                if j > i + 1 && j + 2 < count && utf8[j] == 45 && utf8[j + 1] == 104 {
+                    var k = j + 2
+                    while k < count && utf8[k] >= 48 && utf8[k] <= 57 { k += 1 }
+                    if k > j + 2 {
+                        let prefix = String(decoding: utf8[0..<i], as: UTF8.self)
+                        let suffix = String(decoding: utf8[k..<count], as: UTF8.self)
+                        return "\(prefix)w\(px)-h\(px)\(suffix)"
+                    }
+                }
+            }
+            i += 1
+        }
+        return raw
+    }
+
+    public static func declaredMaxPixels(in raw: String) -> Int? {
+        let utf8 = Array(raw.utf8)
+        let count = utf8.count
+        guard count >= 5 else { return nil }
+        var i = 0
+        while i + 4 <= count {
+            if utf8[i] == 119 {
+                var j = i + 1
+                var w = 0
+                while j < count && utf8[j] >= 48 && utf8[j] <= 57 {
+                    w = w * 10 + Int(utf8[j] - 48)
+                    j += 1
+                }
+                if j > i + 1 && j + 2 < count && utf8[j] == 45 && utf8[j + 1] == 104 {
+                    var k = j + 2
+                    var h = 0
+                    while k < count && utf8[k] >= 48 && utf8[k] <= 57 {
+                        h = h * 10 + Int(utf8[k] - 48)
+                        k += 1
+                    }
+                    if k > j + 2 {
+                        return max(w, h)
+                    }
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
 }
 
 public extension Optional where Wrapped == String {
-    /** The same cover at [px] square: YouTube's image URLs carry the size as `w…-h…`. */
     func artworkAt(_ px: Int) -> URL? {
-        guard let self else { return nil }
-        let resized = self.replacingOccurrences(of: #"w\d+-h\d+"#, with: "w\(px)-h\(px)", options: .regularExpression)
-        return URL(string: resized)
+        guard let self, !self.isEmpty else { return nil }
+        return URL(string: ArtworkURL.rewrite(self, pixels: px))
     }
 }

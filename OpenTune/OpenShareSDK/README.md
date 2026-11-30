@@ -153,24 +153,17 @@ OpenShareSDK/
 │   │   ├── ViewModels/            Internal coordinator and queue rows
 │   │   └── OpenShare.docc/        DocC catalog
 │   └── OpenShareApple/            MusicKit provider for Apple Music
-└── Tests/
-    ├── OpenShareTestSupport/      In-memory provider and destination used by both test targets
-    ├── OpenShareCoreTests/
-    └── OpenShareTests/
+└── Documentation/
 ```
 
 Products: `OpenShare` (re-exports `OpenShareCore`; adds the SwiftUI interface where SwiftUI is
 available) and `OpenShareApple`.
 
-## Running the tests
+## Building the package
 
 From the package directory:
 
 ```sh
 cd OpenShareSDK
-swift test
+swift build
 ```
-
-The tests use XCTest and in-memory test doubles (`Tests/OpenShareTestSupport/TestDoubles.swift`);
-they do not contact Spotify or Apple Music. Behaviour that depends on live provider credentials is
-not covered by the test suite.

@@ -6,9 +6,6 @@ import UIKit
 import ActivityKit
 #endif
 
-/// Runs the sleep-timer Live Activity: starts it when a sleep timer is set (minutes or
-/// end-of-song), updates it on track / play-state changes, and ends it when the timer is
-/// cancelled or fires. The countdown is rendered by the system with `Text(timerInterval:)`.
 @MainActor
 final class LiveActivityController {
     static let shared = LiveActivityController()
@@ -19,22 +16,27 @@ final class LiveActivityController {
     private var lastState: AnyHashable?
     private var activityStorage: Any?
     private var defaultsObserver: NSObjectProtocol?
+    private var serialTask: Task<Void, Never>?
+
+    private func enqueueActivityOperation(_ op: @Sendable @escaping () async -> Void) {
+        let previous = serialTask
+        serialTask = Task {
+            _ = await previous?.value
+            await op()
+        }
+    }
 
     private init() {}
 
     func attach(player: Player) {
         self.player = player
         cancellables.removeAll()
-        // An accent-preset change doesn't publish on Player, so nothing else
-        // would re-sync the activity — observe defaults changes and let
-        // sync()'s lastState check absorb the noise.
         if defaultsObserver == nil {
             defaultsObserver = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification,
                 object: nil, queue: .main
             ) { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
         }
-        // Adopt (or clean up) an activity left over from a previous launch.
         let existing = Activity<PlaybackActivityAttributes>.activities
         activityStorage = existing.first
         for stale in existing.dropFirst() {
@@ -42,8 +44,6 @@ final class LiveActivityController {
             Task { await Self.endActivity(id: id) }
         }
 
-        // Player publishes sleepAt / sleepAtSongEnd / isPlaying / queue / index; any of them
-        // changing triggers a debounced sync, and `sync()` skips updates whose state is unchanged.
         player.objectWillChange
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.sync() }
@@ -82,7 +82,6 @@ final class LiveActivityController {
             artworkFile: artworkFile,
             accentRGB: Self.accentRGB()
         )
-        // Stale shortly after the timer should have fired, in case the app is suspended.
         let stale = player.sleepAt?.addingTimeInterval(60)
         let content = ActivityContent(state: state, staleDate: stale)
 
@@ -90,7 +89,7 @@ final class LiveActivityController {
             guard lastState != AnyHashable(state) else { return }
             lastState = AnyHashable(state)
             let id = activity.id
-            Task { await Self.updateActivity(id: id, content: content) }
+            enqueueActivityOperation { await Self.updateActivity(id: id, content: content) }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -107,20 +106,15 @@ final class LiveActivityController {
         self.activity = nil
         lastState = nil
         let id = activity.id
-        Task { await Self.endActivity(id: id) }
+        enqueueActivityOperation { await Self.endActivity(id: id) }
     }
 
-    /// The user's accent preset as sRGB components for the activity (mirrors
-    /// `WidgetSnapshotPublisher.accentRGB()`). Nil when the color can't be
-    /// resolved — the activity falls back to crimson.
     private static func accentRGB() -> WidgetAccentRGB? {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard AppTheme.currentPreset.uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
         return WidgetAccentRGB(red: Double(r), green: Double(g), blue: Double(b))
     }
 
-    // Activities are looked up by id inside these nonisolated helpers so the non-Sendable
-    // `Activity` value never crosses an isolation boundary.
     @available(iOS 16.2, *)
     nonisolated private static func updateActivity(
         id: String,

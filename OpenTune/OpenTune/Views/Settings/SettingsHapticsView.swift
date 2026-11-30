@@ -1,18 +1,5 @@
 import SwiftUI
 
-/**
- * Settings › Haptics. Embeds the wave-3 Haptics slice's
- * `HapticsSettingsSection` (the two toggles and the live system status)
- * and adds the active-mode / coverage rows that read the same manager.
- * The manager itself is constructed in `OpenTuneApp` (as W3b's file
- * instructs) and injected as an environment object.
- *
- * The two features stay named differently on purpose: "Music Haptics" is
- * Apple's system feature (a haptic track Apple made for the recording);
- * "Audio-reactive haptics" is OpenTune's own fallback, generated
- * on-device from the audio of downloaded and imported tracks. The
- * fallback is never presented as Apple Music Haptics.
- */
 struct HapticsSettingsView: View {
     @EnvironmentObject private var haptics: MusicHapticsManager
     @EnvironmentObject private var player: Player

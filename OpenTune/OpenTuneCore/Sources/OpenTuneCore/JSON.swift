@@ -1,11 +1,5 @@
 import Foundation
 
-/**
- * A parsed JSON document, navigated without ever throwing: every lookup on
- * the wrong shape answers nil, so a renderer YouTube moved or renamed costs
- * one missing row rather than the whole page. The same helpers the Android
- * parser uses (`o`, `a`, `s`, `runs`), so the two read alike.
- */
 public indirect enum JSON: Equatable, Sendable {
     case object([String: JSON], order: [String])
     case array([JSON])
@@ -24,8 +18,6 @@ public indirect enum JSON: Equatable, Sendable {
         case let d as [String: Any]:
             var out: [String: JSON] = [:]
             for (k, v) in d { out[k] = JSON(any: v) }
-            // JSONSerialization doesn't keep key order; depth-first walks only
-            // need a stable one, and document order within arrays is what counts.
             self = .object(out, order: d.keys.sorted())
         case let a as [Any]:
             self = .array(a.map(JSON.init(any:)))
@@ -95,7 +87,6 @@ public extension Optional where Wrapped == JSON {
         return nil
     }
 
-    /** The text of a `runs` list, joined. */
     func runs() -> String {
         (a("runs") ?? []).map { Optional($0).s("text") ?? "" }.joined()
     }
@@ -109,7 +100,6 @@ public extension JSON {
     func s(_ key: String) -> String? { Optional(self).s(key) }
     func runs() -> String { Optional(self).runs() }
 
-    /** Depth-first collection of a named renderer, in document order. */
     func collect(_ name: String) -> [JSON] {
         var out: [JSON] = []
         func walk(_ node: JSON) {
@@ -127,7 +117,6 @@ public extension JSON {
         return out
     }
 
-    /** The first string under [key] anywhere below, by name rather than by path. */
     func findString(_ key: String) -> String? {
         switch self {
         case let .object(d, order):
@@ -142,7 +131,6 @@ public extension JSON {
         }
     }
 
-    /** YouTube nests the explicit badge differently across search, album and queue renderers. */
     var hasExplicitBadge: Bool {
         switch self {
         case let .string(s): return s == "MUSIC_EXPLICIT_BADGE"
@@ -154,10 +142,8 @@ public extension JSON {
 }
 
 extension Array where Element == JSON {
-    /** Last thumbnail is the largest. */
     var bestThumbnail: String? { last.s("url") }
 
-    /** Catalogue art is square; a music-video upload's is widescreen. */
     var isNotSquare: Bool {
         guard let last, let w = last["width"]?.doubleValue, let h = last["height"]?.doubleValue, w > 0, h > 0 else { return false }
         let r = w / h

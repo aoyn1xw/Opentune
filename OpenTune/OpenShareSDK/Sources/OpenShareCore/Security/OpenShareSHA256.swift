@@ -3,13 +3,7 @@ import Foundation
 import CryptoKit
 #endif
 
-/**
- * SHA-256 (FIPS 180-4) for PKCE code challenges and document integrity. CryptoKit is used where it
- * exists; elsewhere (Linux) the portable implementation below runs. The portable
- * one is always compiled so tests can check it against published vectors.
- */
 public enum OpenShareSHA256 {
-    /** The 32-byte digest of [data], via CryptoKit when available. */
     public static func hash(_ data: Data) -> [UInt8] {
         #if canImport(CryptoKit)
         return Array(SHA256.hash(data: data))
@@ -22,7 +16,6 @@ public enum OpenShareSHA256 {
         hash(Data(string.utf8))
     }
 
-    /** Lowercase hex of a digest, for tests and diagnostics. */
     public static func hex(_ digest: [UInt8]) -> String {
         digest.map { byte in
             let s = String(byte, radix: 16)
@@ -41,7 +34,6 @@ public enum OpenShareSHA256 {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]
 
-    /** Pure-Swift SHA-256; no platform crypto. */
     public static func portableHash(_ message: [UInt8]) -> [UInt8] {
         var h: [UInt32] = [
             0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,

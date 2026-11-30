@@ -1,7 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/** Settings › Playback + Audio. Keys unchanged from the old single-page Settings. */
 struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
 
@@ -34,8 +33,6 @@ struct PlaybackSettingsView: View {
                         .accessibilityLabel("Crossfade duration")
                         .accessibilityValue(player.crossfadeDuration == 0 ? "Off" : "\(Int(player.crossfadeDuration)) seconds")
                 }
-                // Crossfade is a two-player stream hand-over; a local track plays
-                // gaplessly on the engine instead.
                 .disabled(player.diagnostics.isOffline)
 
                 if player.crossfadeDuration > 0 {
@@ -134,9 +131,6 @@ struct PlaybackSettingsView: View {
         .navigationTitle("Playback")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            // The "AMOLED black" option was removed: the player follows the
-            // Theme now, so a stored black-player choice has no picker row
-            // anymore. Fall back to the artwork background once.
             if playerBackground == "amoled" {
                 playerBackground = "artwork"
             }

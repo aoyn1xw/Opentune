@@ -2,7 +2,6 @@ import FoundationModels
 import OpenTuneCore
 import SwiftUI
 
-/** Settings › Library. Keys unchanged from the old single-page Settings. */
 struct LibrarySettingsView: View {
     @EnvironmentObject private var library: Library
 
@@ -36,8 +35,6 @@ struct LibrarySettingsView: View {
                 }
             }
 
-            // Library Intelligence lives here now (it was a one-toggle top-level
-            // category); the Discover personalization card links to the hub.
             Section {
                 Toggle("Personalized mixes & collections", isOn: $personalizationEnabled)
 

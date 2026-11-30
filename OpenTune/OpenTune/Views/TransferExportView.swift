@@ -20,11 +20,9 @@ extension TransferExportFormat {
     }
 }
 
-/** Exports chosen playlists (or all) in a portable format, or the whole library as a backup. */
 struct TransferExportView: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
-    /** Playlists chosen before opening (Library › playlist › Export…). */
     var preselected: Set<String> = []
     var showsDoneButton = false
 
@@ -50,7 +48,6 @@ struct TransferExportView: View {
         searchText.isEmpty ? library.playlists : library.playlists.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
-    /** One file per playlist for formats that hold a single playlist (M3U, XSPF); otherwise one file. */
     private var exportGroups: [[LocalPlaylist]] {
         guard !chosen.isEmpty else { return [] }
         return TransferExporter.supportsMultiplePlaylists(format) ? [chosen] : chosen.map { [$0] }
@@ -169,7 +166,9 @@ struct TransferExportView: View {
             }
         }
         .task(id: exportKey) {
-            prepareShareFile()
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await prepareShareFile()
         }
         .fileExporter(
             isPresented: $showExporter,
@@ -199,34 +198,44 @@ struct TransferExportView: View {
         }
     }
 
-    /** Writes the current export to a temporary file so ShareLink can hand it to other apps. */
-    private func prepareShareFile() {
+    private func prepareShareFile() async {
+        let currentGroups = exportGroups
+        let currentFormat = format
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OpenTuneExport", isDirectory: true)
-        try? FileManager.default.removeItem(at: folder)
-        guard !chosen.isEmpty else {
+        guard !currentGroups.isEmpty else {
             shareURLs = []
+            try? FileManager.default.removeItem(at: folder)
             return
         }
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            var urls: [URL] = []
-            for (index, group) in exportGroups.enumerated() {
-                // Separate subfolders keep same-named playlists from overwriting each other.
-                let sub = folder.appendingPathComponent("\(index)", isDirectory: true)
-                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-                let url = sub.appendingPathComponent(TransferExporter.suggestedFilename(for: group, format: format))
-                try TransferExporter.export(group, format: format).write(to: url, options: .atomic)
-                urls.append(url)
+        let outcome = await Task.detached(priority: .utility) { () -> Result<[URL], Error> in
+            try? FileManager.default.removeItem(at: folder)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var urls: [URL] = []
+                for (index, group) in currentGroups.enumerated() {
+                    if Task.isCancelled { return .success([]) }
+                    let sub = folder.appendingPathComponent("\(index)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+                    let url = sub.appendingPathComponent(TransferExporter.suggestedFilename(for: group, format: currentFormat))
+                    try TransferExporter.export(group, format: currentFormat).write(to: url, options: .atomic)
+                    urls.append(url)
+                }
+                return .success(urls)
+            } catch {
+                return .failure(error)
             }
+        }.value
+        guard !Task.isCancelled else { return }
+        switch outcome {
+        case let .success(urls):
             shareURLs = urls
-        } catch {
+        case let .failure(error):
             shareURLs = []
             message = String(localized: "Couldn't prepare the playlist export for sharing. \(error.localizedDescription)")
         }
     }
 }
 
-/** Raw bytes, or a folder of named files, as a document for `fileExporter`. */
 struct TransferExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     static var writableContentTypes: [UTType] {
@@ -237,7 +246,6 @@ struct TransferExportDocument: FileDocument {
     }
 
     var data: Data
-    /** When set, the document is a folder holding these files (name → contents). */
     var files: [(name: String, data: Data)]?
 
     init(data: Data) {

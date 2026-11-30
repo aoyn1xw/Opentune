@@ -1,22 +1,13 @@
 import Foundation
 
-/** An https link that passed the generic safety checks, split into the parts providers look at. */
 struct OpenShareParsedLink: Hashable, Sendable {
-    /** The link as an absolute https URL (a scheme is added to bare "host/path" input). */
     var url: URL
-    /** Lowercase host without a trailing dot. */
     var host: String
-    /** Non-empty path segments, still percent-encoded. */
     var pathSegments: [String]
     var queryItems: [URLQueryItem]
 }
 
-/**
- * The provider-independent rules for what the SDK accepts as a link. Purely syntactic:
- * nothing is fetched. Shared by `OpenSharePlaylistResolver` and the built-in providers.
- */
 enum OpenShareLinkSyntax {
-    /** Schemes that are never handed to providers as "URI" identifiers. */
     static let neverProviderSchemes: Set<String> = [
         "http", "https", "file", "javascript", "data", "ftp", "ftps", "sftp", "blob", "about", "vbscript", "ws", "wss",
         "mailto", "tel", "sms", "ssh", "smb", "chrome", "view-source", "intent", "content",
@@ -26,7 +17,6 @@ enum OpenShareLinkSyntax {
         input.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /** Length and character checks that apply to every input, URL or URI. Nil when [input] passes. */
     static func precheck(_ input: String, hint: String) -> OpenShareError? {
         guard input.utf8.count <= OpenShareLimits.maxURLLength else {
             return .invalidURL(reason: "That link is too long to be a playlist link.")
@@ -41,7 +31,6 @@ enum OpenShareLinkSyntax {
         return nil
     }
 
-    /** The lowercase scheme when [input] starts with `scheme:` (RFC 3986 §3.1). */
     static func scheme(of input: String) -> String? {
         guard let colon = input.firstIndex(of: ":") else { return nil }
         let candidate = input[..<colon]
@@ -50,11 +39,6 @@ enum OpenShareLinkSyntax {
         return legal ? candidate.lowercased() : nil
     }
 
-    /**
-     * Parses [input] as an https link. Refuses other schemes, credentials, non-default ports,
-     * IP-literal hosts and hosts that aren't plain DNS names. A bare "host/path" is accepted
-     * when its host is one of [bareHosts].
-     */
     static func parseHTTPS(_ input: String, bareHosts: Set<String>, hint: String = "") -> Result<OpenShareParsedLink, OpenShareError> {
         let text = trimmed(input)
         guard !text.isEmpty else { return .failure(.invalidURL(reason: "Paste a playlist link first.")) }
@@ -100,10 +84,6 @@ enum OpenShareLinkSyntax {
         return .success(OpenShareParsedLink(url: url, host: host, pathSegments: segments, queryItems: components.queryItems ?? []))
     }
 
-    /**
-     * Why [url] may not be requested while expanding a short link or downloading a resource:
-     * it must be https on the default port, without credentials, to a DNS name. Nil when it may.
-     */
     static func hopProblem(_ url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "it isn't a valid URL" }
         guard components.scheme?.lowercased() == "https" else { return "it isn't a secure (https) address" }
@@ -113,17 +93,12 @@ enum OpenShareLinkSyntax {
         return nil
     }
 
-    /** Lowercase host without a trailing dot. */
     static func normalizedHost(_ url: URL) -> String? {
         guard var host = URLComponents(url: url, resolvingAgainstBaseURL: true)?.host?.lowercased(), !host.isEmpty else { return nil }
         if host.hasSuffix(".") { host.removeLast() }
         return host.isEmpty ? nil : host
     }
 
-    /**
-     * True for IPv6 literals and anything a URL parser would read as an IPv4 address:
-     * a host whose last label is a decimal or `0x` hexadecimal number ("127.0.0.1", "2130706433", "0x7f.1").
-     */
     static func isIPLiteral(_ host: String) -> Bool {
         if host.contains(":") || host.hasPrefix("[") { return true }
         guard let last = host.split(separator: ".").last else { return false }
@@ -135,7 +110,6 @@ enum OpenShareLinkSyntax {
         return false
     }
 
-    /** Dotted labels of ASCII letters, digits and hyphens (IDNs must already be punycode). */
     static func isDNSName(_ host: String) -> Bool {
         guard !host.isEmpty, host.utf8.count <= 253 else { return false }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -153,7 +127,6 @@ enum OpenShareLinkSyntax {
         ("0"..."9").contains(scalar)
     }
 
-    /** ASCII letters and digits only (base-62 identifiers). */
     static func isAlphanumeric(_ text: String) -> Bool {
         !text.isEmpty && text.unicodeScalars.allSatisfy { isASCIILetter($0) || isASCIIDigit($0) }
     }

@@ -1,19 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * The Sing screen: this song's separation state, the vocal-level control,
- * model download/management, and stem storage. The content is one shared
- * view (`SingContentView`) presented two ways: as a sheet from the lyrics
- * pane (`SingView`, below) and as a pushed destination from Settings ›
- * Sing. There is a single Sing UI — no second model manager in Settings.
- *
- * Everything here is real state from `SingModelManager`, `SingStemCache`,
- * and `Player` — no fake progress, no fake separation. A model that
- * cannot be downloaded yet (SCNet before conversion, UMX-HQ before
- * validation) says so, with the reason, instead of offering a dead
- * Download button.
- */
 struct SingView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -29,7 +16,6 @@ struct SingView: View {
     }
 }
 
-/** The single Sing destination, shared by the lyrics-pane sheet and Settings › Sing. */
 struct SingContentView: View {
     @EnvironmentObject private var player: Player
     @StateObject private var viewModel = SingViewModel()
@@ -171,15 +157,6 @@ struct SingContentView: View {
     }
 }
 
-// MARK: - View model
-
-/**
- * App-side bridge between SwiftUI and the Core Sing managers. Core is
- * Foundation-only (no Combine), so this `@MainActor ObservableObject`
- * owns the Tasks and publishes the state the view reads. Downloads keep
- * running in the manager when this view goes away; re-appearing re-reads
- * the state.
- */
 @MainActor
 final class SingViewModel: ObservableObject {
     @Published private(set) var modelStates: [SingModelID: SingModelManager.ModelState] = [:]
@@ -210,9 +187,6 @@ final class SingViewModel: ObservableObject {
     func download(_ descriptor: SingModelDescriptor) {
         guard downloadTasks[descriptor.id] == nil else { return }
         modelStates[descriptor.id] = .downloading(progress: 0)
-        // @Sendable progress: the manager reports from wherever the
-        // download runs, so the closure hops back via a weak handle
-        // instead of capturing this @MainActor view model.
         let box = WeakSingViewModelBox(self)
         let progress: @Sendable (Double) -> Void = { p in
             Task { @MainActor in box.viewModel?.setDownloadProgress(p, for: descriptor.id) }
@@ -237,7 +211,6 @@ final class SingViewModel: ObservableObject {
         }
     }
 
-    /** Progress from the manager (called on the main actor). */
     func setDownloadProgress(_ progress: Double, for id: SingModelID) {
         modelStates[id] = .downloading(progress: progress)
     }
@@ -263,11 +236,6 @@ final class SingViewModel: ObservableObject {
     }
 }
 
-/**
- * Sendable weak handle so the download manager (which reports progress
- * from wherever the download runs) can reach the @MainActor view model
- * without the progress closure capturing it.
- */
 private final class WeakSingViewModelBox: @unchecked Sendable {
     weak var viewModel: SingViewModel?
     init(_ viewModel: SingViewModel) { self.viewModel = viewModel }

@@ -3,16 +3,15 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-/** Unified music library with playlists, folders, smart playlists, local imports, collections, and statistics. */
 struct LibraryView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var openShare: OpenShareCenter
+    @ObservedObject private var downloadObserver = DownloadProgressObserver.shared
     @Environment(\.openRoute) private var openRoute
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openLibraryDestination) private var openLibraryDestination
 
-    /** The section to open once, for iPad sidebar destinations; nil keeps the persisted tab. */
     var initialSection: Tab? = nil
 
     @AppStorage("library.tab") private var tabRaw = Tab.playlists.rawValue
@@ -23,15 +22,12 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var isSelecting = false
     @State private var selectedIds: Set<String> = []
-    /** Whether the one-time initial section was applied; coming back from a pushed detail must not re-apply it. */
     @State private var appliedInitialSection = false
 
     @State private var showNewFolderAlert = false
     @State private var newFolderName = ""
     @State private var editingSmartPlaylist: SmartPlaylist?
-    /** The one presented sheet: a single enum-driven router, so two sheets can never race. */
     @State private var activeSheet: LibrarySheet?
-    /** Which section the Recents tab shows. */
     @State private var recentsSection: RecentsSection = .added
 
     @State private var showAudioImporter = false
@@ -43,24 +39,28 @@ struct LibraryView: View {
     @State private var confirmClearHistory = false
     @State private var renamingFolder: PlaylistFolder?
     @State private var folderName = ""
-    /** The persistent download queue, for the Downloads tab's job rows. */
-    @State private var downloadJobs: [DownloadJob] = []
-    /** The last filtered + sorted song list; see `memoizedSongs`. */
     @State private var songListMemo = SongListMemo()
+    @State private var groupMemo = LibraryGroupMemo()
 
-    /** One remembered song list and the inputs it was built from. A class so storing into it during `body` is not a state change. */
     private final class SongListMemo {
         var key = ""
         var songs: [Song] = []
     }
 
-    /**
-     * A filtered / sorted song list, rebuilt only when what it depends on
-     * changes: the library, the sort, or the search text. Sorting a few
-     * thousand songs with a localized comparison takes long enough to drop
-     * frames, and `body` runs for every selection tap and every download
-     * progress tick — it must not re-sort each time.
-     */
+    private final class LibraryGroupMemo {
+        var albumsKey = ""
+        var albumGroups: [String: [Song]] = [:]
+        var albumKeys: [String] = []
+        var savedAlbums: [SavedCollection] = []
+
+        var artistsKey = ""
+        var artistGroups: [String: [Song]] = [:]
+        var artistKeys: [String] = []
+
+        var historyKey = ""
+        var historyRecords: [PlayRecord] = []
+    }
+
     private func memoizedSongs(_ kind: String, _ build: () -> [Song]) -> [Song] {
         let key = "\(kind)|\(library.revision)|\(sortFieldRaw)|\(sortAscending)|\(searchText)"
         if songListMemo.key == key { return songListMemo.songs }
@@ -85,20 +85,12 @@ struct LibraryView: View {
         case artists = "Artists"
         case favorites = "Favorites"
         case downloads = "Downloads"
-        /** Recently Added + Recently Played + Most Played + History, one tab with an internal picker. */
         case recents = "Recents"
         case statistics = "Statistics"
-        /**
-         * Kept only because the iPad sidebar maps its Recently Played
-         * destination to it (`AppTab.librarySection`); on appear it is
-         * translated to `.recents` with the Played section selected, and it
-         * never appears in the chip strip.
-         */
         case recentlyPlayed = "Recently Played"
 
         var id: String { rawValue }
 
-        /** The tabs the chip strip shows; the rest live under Playlists or Recents. */
         static var displayedTabs: [Tab] {
             [.playlists, .songs, .albums, .artists, .favorites, .downloads, .recents, .statistics]
         }
@@ -113,7 +105,6 @@ struct LibraryView: View {
         }
     }
 
-    /** The internal sections of the Recents tab. */
     enum RecentsSection: String, CaseIterable, Identifiable {
         case added = "Added"
         case played = "Played"
@@ -122,7 +113,6 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
-    /** Every sheet LibraryView presents, through one router. */
     private enum LibrarySheet: Identifiable {
         case createPlaylist
         case smartPlaylistEditor
@@ -159,7 +149,6 @@ struct LibraryView: View {
     private var currentTab: Tab { Tab(rawValue: tabRaw) ?? .playlists }
     private var sortField: SortField { SortField(rawValue: sortFieldRaw) ?? .title }
 
-    /** Sorting only applies on the tabs that sort by the chosen field. */
     private var sortAppliesToCurrentTab: Bool {
         switch currentTab {
         case .songs, .favorites, .downloads: return true
@@ -182,8 +171,6 @@ struct LibraryView: View {
         }
         .background(AppTheme.background)
         .navigationTitle("Library")
-        // The search field is per-tab: Statistics never reads it, so it stays
-        // off there instead of filtering nothing with no feedback.
         .modifier(LibrarySearchModifier(text: $searchText, enabled: currentTab != .statistics))
         .toolbar { toolbarContent }
         .onChange(of: tabRaw) {
@@ -193,8 +180,6 @@ struct LibraryView: View {
         .onAppear {
             if !appliedInitialSection, let initialSection {
                 appliedInitialSection = true
-                // The sidebar's Recently Played destination is the Recents
-                // tab with the Played section selected.
                 if initialSection == .recentlyPlayed {
                     recentsSection = .played
                     tabRaw = Tab.recents.rawValue
@@ -222,10 +207,6 @@ struct LibraryView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        // Download failures surface in the Downloads tab's failed list, not
-        // as a single overwritten alert string (see downloadsView).
-        // One enum-driven sheet router: the old eight `.sheet` modifiers
-        // could silently drop a second sheet presented while one was up.
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .createPlaylist:
@@ -279,14 +260,11 @@ struct LibraryView: View {
                 statusBanner = "Library backup exported."
             }
         }
-        // The multi-select bar floats over content instead of pushing it.
         .safeAreaInset(edge: .bottom) {
             if isSelecting, currentTab.supportsSongSelection {
                 bulkActionBar
             }
         }
-        // Confirmation feedback is a transient toast over the content, not a
-        // banner pinned under the chips that occupies permanent chrome.
         .transientToast(message: $statusBanner)
         .alert("Rename Folder", isPresented: Binding(
             get: { renamingFolder != nil },
@@ -308,8 +286,6 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Toolbar & Chips
-
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -324,8 +300,6 @@ struct LibraryView: View {
                 }
             }
 
-            // The sort menu only exists on tabs where sorting applies; on
-            // Playlists, Albums, Artists and the rest it silently did nothing.
             if sortAppliesToCurrentTab {
             Menu {
                 SortBySection(sortFieldRaw: $sortFieldRaw, sortAscending: $sortAscending)
@@ -398,15 +372,9 @@ struct LibraryView: View {
                 } label: {
                     Label("Storage Usage", systemImage: "internaldrive")
                 }
-                // Clean Up used to live here too, deleting immediately with
-                // only a toast afterwards. It now lives in the Storage sheet
-                // alone, behind a confirmation, so the menu stays a set of
-                // non-destructive destinations.
 
                 Divider()
 
-                // A button, not a NavigationLink: links inside a Menu never
-                // fired, which is why Settings could not be opened from here.
                 Button {
                     openSettings?()
                 } label: {
@@ -419,9 +387,6 @@ struct LibraryView: View {
         }
     }
 
-    /** The category chips: only the 8 primary tabs — Recents and the
-     Playlists browse rows absorb the other six categories, so the strip
-     fits a 320pt screen without clipping. */
     private var tabChips: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -441,8 +406,6 @@ struct LibraryView: View {
             }
         }
     }
-
-    // MARK: - Content Router
 
     @ViewBuilder
     private var contentArea: some View {
@@ -472,13 +435,10 @@ struct LibraryView: View {
         case .recents:
             recentsView
         case .recentlyPlayed:
-            // Unreachable through the chip strip (the sidebar translates it
-            // to `.recents` on appear); kept so the switch stays exhaustive.
             recentsView
         }
     }
 
-    /** Recently Added + Recently Played + Most Played + History, one tab. */
     private var recentsView: some View {
         VStack(spacing: 0) {
             Picker("Recents", selection: $recentsSection) {
@@ -503,9 +463,6 @@ struct LibraryView: View {
                     emptyMessage: "Songs you add or download will appear here."
                 )
             case .played:
-                // The grouped album view stays put in select mode too —
-                // selection happens on its entries; it never flattens into
-                // a different list just because selection is on.
                 recentlyPlayedView
             case .mostPlayed:
                 let mostPlayed = memoizedSongs("mostPlayed") {
@@ -526,13 +483,9 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Playlists & Folders
-
     private var playlistsView: some View {
         let filteredPlaylists = self.filteredPlaylists
         return List {
-            // Shortcuts to the collections that are not chips above. Hidden
-            // while searching, so results start at the top.
             if searchText.isEmpty {
                 shortcutGrid
                     .listRowInsets(EdgeInsets(top: AppSpacing.xs, leading: AppSpacing.md, bottom: AppSpacing.sm, trailing: AppSpacing.md))
@@ -629,8 +582,6 @@ struct LibraryView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-                // The empty library's one transfer entry point, via the
-                // creation menu's destination — not a second full-width button.
                 TransferOnboardingCard()
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -641,7 +592,6 @@ struct LibraryView: View {
         .bottomScrollClearance()
     }
 
-    /** A plain section header with the section's item count on the trailing edge. */
     private func librarySectionHeader(_ title: LocalizedStringKey, count: Int) -> some View {
         HStack {
             Text(title)
@@ -656,7 +606,6 @@ struct LibraryView: View {
         .padding(.vertical, AppSpacing.xxs)
     }
 
-    /** Two columns of shortcut tiles above the playlists: one tap to the collections that have no chip. */
     private var shortcutGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: AppSpacing.sm), GridItem(.flexible())], spacing: AppSpacing.sm) {
             Button {
@@ -667,8 +616,6 @@ struct LibraryView: View {
             }
             .buttonStyle(.plain)
 
-            // Buttons that push by value, not NavigationLinks: several links
-            // sharing one List row each grow a disclosure chevron.
             Button {
                 Haptics.selection()
                 openLibraryDestination?(.collections)
@@ -759,8 +706,6 @@ struct LibraryView: View {
             }
         }
     }
-
-    // MARK: - Songs / Grid & List
 
     @ViewBuilder
     private var recentlyPlayedView: some View {
@@ -918,10 +863,6 @@ struct LibraryView: View {
                                             .foregroundStyle(.white)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2)
-                                            // Same black scrim as the grid
-                                            // checkmark: white-on-material
-                                            // washes out over bright art in
-                                            // light mode.
                                             .background(.black.opacity(0.45), in: Capsule())
                                             .padding(3)
                                     }
@@ -1005,10 +946,6 @@ struct LibraryView: View {
                                     }
                                 }
                             }
-                            // Grid mode exposes selection state to VoiceOver
-                            // (list mode already does, via SongRow); only
-                            // when selected, so the card keeps its own label
-                            // otherwise.
                             .modifier(SelectedAccessibility(selected: isSelecting && selectedIds.contains(song.videoId), title: song.title))
                             .buttonStyle(.plain)
                         }
@@ -1046,11 +983,11 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Albums & Artists
-
-    private var albumsView: some View {
-        // Grouped by albumId so two albums sharing a display name stay
-        // separate; ID-less tracks fall back to a name key.
+    private func resolvedAlbumsData() -> (grouped: [String: [Song]], keys: [String], saved: [SavedCollection]) {
+        let key = "\(library.revision)|\(searchText)"
+        if groupMemo.albumsKey == key {
+            return (groupMemo.albumGroups, groupMemo.albumKeys, groupMemo.savedAlbums)
+        }
         let grouped = Dictionary(grouping: library.allLibrarySongs.filter { ($0.albumName ?? "").isEmpty == false }) {
             $0.albumId ?? "name:\($0.albumName ?? "")"
         }
@@ -1063,6 +1000,18 @@ struct LibraryView: View {
         let savedFiltered = library.saved.filter {
             searchText.isEmpty || FuzzyMatcher.matches(query: searchText, in: [$0.title, $0.subtitle])
         }
+        groupMemo.albumsKey = key
+        groupMemo.albumGroups = grouped
+        groupMemo.albumKeys = albumKeys
+        groupMemo.savedAlbums = savedFiltered
+        return (grouped, albumKeys, savedFiltered)
+    }
+
+    private var albumsView: some View {
+        let resolved = resolvedAlbumsData()
+        let grouped = resolved.grouped
+        let albumKeys = resolved.keys
+        let savedFiltered = resolved.saved
 
         return List {
             if !savedFiltered.isEmpty {
@@ -1098,9 +1047,6 @@ struct LibraryView: View {
                     ForEach(albumKeys, id: \.self) { key in
                         let tracks = grouped[key] ?? []
                         let album = tracks.first?.albumName ?? ""
-                        // A row always navigates: to the browse page when the
-                        // album has an ID, to a local detail page otherwise —
-                        // it never plays from the row.
                         Group {
                             if let albumId = tracks.first?.albumId {
                                 NavigationLink(value: Route.collection(browseId: albumId, title: album)) {
@@ -1144,9 +1090,11 @@ struct LibraryView: View {
         }
     }
 
-    private var artistsView: some View {
-        // Grouped by artistId (name fallback for ID-less tracks) so same-name
-        // artists stay separate and spelling variants split honestly.
+    private func resolvedArtistsData() -> (grouped: [String: [Song]], keys: [String]) {
+        let key = "\(library.revision)|\(searchText)"
+        if groupMemo.artistsKey == key {
+            return (groupMemo.artistGroups, groupMemo.artistKeys)
+        }
         let grouped = Dictionary(grouping: library.allLibrarySongs.filter { !$0.artist.isEmpty }) {
             $0.artistId ?? "name:\($0.artist)"
         }
@@ -1156,6 +1104,16 @@ struct LibraryView: View {
             let name = grouped[$0]?.first?.artist ?? ""
             return searchText.isEmpty || FuzzyMatcher.matches(query: searchText, in: [name])
         }
+        groupMemo.artistsKey = key
+        groupMemo.artistGroups = grouped
+        groupMemo.artistKeys = artistKeys
+        return (grouped, artistKeys)
+    }
+
+    private var artistsView: some View {
+        let resolved = resolvedArtistsData()
+        let grouped = resolved.grouped
+        let artistKeys = resolved.keys
 
         return List {
             if !library.savedArtists.isEmpty {
@@ -1167,11 +1125,6 @@ struct LibraryView: View {
                                     .frame(width: 52, height: 52)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(artist.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
-                                    // SavedArtist carries no count; count the
-                                    // library's tracks by this artist, and
-                                    // drop the subtitle when there are none
-                                    // rather than printing the literal word
-                                    // "Artist" under every name.
                                     let trackCount = grouped[artist.browseId]?.count ?? 0
                                     if trackCount > 0 {
                                         Text(songCount(trackCount)).font(.subheadline).foregroundStyle(AppTheme.subtle)
@@ -1196,8 +1149,6 @@ struct LibraryView: View {
                 ForEach(artistKeys, id: \.self) { key in
                     let tracks = grouped[key] ?? []
                     let artist = tracks.first?.artist ?? ""
-                    // A row always navigates: to the artist page when there
-                    // is an ID, to a local detail page otherwise.
                     Group {
                         if let artistId = tracks.first?.artistId {
                             NavigationLink(value: Route.artist(browseId: artistId)) {
@@ -1229,51 +1180,113 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Downloads, History, Collections, Smart Playlists, Imported
-
     private var downloadsView: some View {
         let songs = memoizedSongs("downloads") { filteredAndSorted(library.downloads.map(\.song)) }
-        let activeJobs = downloadJobs.filter { [.queued, .resolving, .downloading, .paused, .verifying].contains($0.state) }
-        let failedJobs = downloadJobs.filter { $0.state == .failed }
+        let activeJobs = downloadObserver.activeJobs
+        let queuedJobs = downloadObserver.queuedJobs
+        let pausedJobs = downloadObserver.pausedJobs
+        let failedJobs = downloadObserver.failedJobs
+        let batches = downloadObserver.batches
+        let hasQueueItems = !activeJobs.isEmpty || !queuedJobs.isEmpty || !pausedJobs.isEmpty || !failedJobs.isEmpty
+
         return List {
-            if songs.isEmpty && activeJobs.isEmpty && failedJobs.isEmpty {
+            if songs.isEmpty && !hasQueueItems {
                 EmptyState(
                     systemImage: "arrow.down.circle",
                     title: "Nothing downloaded",
-                    message: "Choose Download in a song's menu to listen offline."
+                    message: "Choose Download in a song, album, or playlist menu to listen offline."
                 )
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } else {
+                if !batches.isEmpty {
+                    Section("Batches") {
+                        ForEach(batches) { batch in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(batch.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primaryText)
+                                    Spacer()
+                                    Text("\(batch.completedTracks) of \(batch.totalTracks)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(AppTheme.subtle)
+                                }
+                                if let fraction = batch.byteFraction {
+                                    ProgressView(value: fraction)
+                                        .tint(AppTheme.accent)
+                                } else {
+                                    ProgressView(value: Double(batch.completedTracks), total: Double(max(1, batch.totalTracks)))
+                                        .tint(AppTheme.accent)
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+
                 if !activeJobs.isEmpty {
-                    Section("Downloading") {
+                    Section {
                         ForEach(activeJobs) { job in
                             downloadJobRow(job)
                         }
-                        Button(role: .destructive) {
-                            library.cancelAllDownloads()
-                        } label: {
-                            Label("Cancel All", systemImage: "xmark.circle")
+                    } header: {
+                        HStack {
+                            Text("Downloading")
+                            Spacer()
+                            Button("Pause All") { downloadObserver.pauseAll() }
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+
+                if !queuedJobs.isEmpty {
+                    Section {
+                        ForEach(queuedJobs) { job in
+                            downloadJobRow(job)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Queued (\(queuedJobs.count))")
+                            Spacer()
+                            Button("Cancel All", role: .destructive) { downloadObserver.cancelAll() }
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+
+                if !pausedJobs.isEmpty {
+                    Section {
+                        ForEach(pausedJobs) { job in
+                            downloadJobRow(job)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Paused")
+                            Spacer()
+                            Button("Resume All") { downloadObserver.resumeAll() }
+                                .font(.caption.weight(.semibold))
                         }
                     }
                 }
 
                 if !failedJobs.isEmpty {
-                    Section("Failed") {
+                    Section {
                         ForEach(failedJobs) { job in
                             downloadJobRow(job)
                         }
                         Button {
-                            library.retryFailedDownloads()
+                            downloadObserver.retryFailed()
                         } label: {
                             Label("Retry All Failed", systemImage: "arrow.clockwise")
                         }
+                        .listRowBackground(Color.clear)
+                    } header: {
+                        Text("Failed")
                     }
                 }
 
                 if !songs.isEmpty {
-                    // The "N songs • X on device" line is metadata about the
-                    // list, not a row in it — it lives in the section footer.
                     Section {
                         playShuffleHeader(songs)
                             .listRowBackground(Color.clear)
@@ -1301,8 +1314,12 @@ struct LibraryView: View {
                                 }
                             }
                         }
+                    } header: {
+                        if hasQueueItems {
+                            Text("Downloaded")
+                        }
                     } footer: {
-                        Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on device")
+                        Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) stored offline")
                     }
                 }
             }
@@ -1311,28 +1328,17 @@ struct LibraryView: View {
         .scrollContentBackground(.hidden)
         .bottomScrollClearance()
         .task {
-            await refreshDownloadJobs()
-        }
-        .onChange(of: library.downloading) {
-            Task { await refreshDownloadJobs() }
-        }
-        .onChange(of: library.downloads) {
-            Task { await refreshDownloadJobs() }
+            await downloadObserver.reload()
         }
     }
 
-    private func refreshDownloadJobs() async {
-        downloadJobs = await library.downloadJobs()
-    }
-
-    /** One in-flight or failed download: progress, state, attempts, error, and its own retry/cancel. */
     private func downloadJobRow(_ job: DownloadJob) -> some View {
         HStack(spacing: AppSpacing.sm) {
             Artwork(url: job.song.thumbnailUrl)
                 .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(job.song.title)
-                    .font(.body.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.primaryText)
                     .lineLimit(1)
                 Text(downloadJobSubtitle(job))
@@ -1340,60 +1346,129 @@ struct LibraryView: View {
                     .foregroundStyle(job.state == .failed ? AppTheme.destructive : AppTheme.subtle)
                     .lineLimit(2)
                 if job.state == .downloading {
-                    ProgressView(value: job.progress)
-                        .tint(AppTheme.accent)
-                        .accessibilityLabel("Download progress \(Int(job.progress * 100)) percent")
+                    if let expected = job.expectedBytes, expected > 0 {
+                        ProgressView(value: job.progress)
+                            .tint(AppTheme.accent)
+                            .accessibilityLabel("Download progress \(Int(job.progress * 100)) percent")
+                    } else {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .accessibilityLabel("Downloading")
+                    }
                 }
             }
-            Spacer(minLength: 0)
-            // One treatment for the row's actions: Retry, Resume and Cancel
-            // are all small bordered buttons (Cancel used to be a lone icon).
-            if job.state == .failed {
-                Button("Retry") {
-                    // A failed job re-enqueues as a fresh attempt.
-                    library.download(job.song)
+            Spacer(minLength: 4)
+            Menu {
+                if job.state == .paused {
+                    Button { downloadObserver.resume(job.videoId) } label: {
+                        Label("Resume", systemImage: "play.fill")
+                    }
+                } else if job.state.isActiveOrQueued {
+                    Button { downloadObserver.pause(job.videoId) } label: {
+                        Label("Pause", systemImage: "pause.fill")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } else if job.state == .paused, job.pausedByUser {
-                Button("Resume") {
-                    library.download(job.song)
+                if job.state == .queued && job.priority < .high {
+                    Button { downloadObserver.prioritize(job.videoId) } label: {
+                        Label("Prioritize", systemImage: "arrow.up.to.line")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } else {
-                Button("Cancel") {
-                    library.cancelDownload(job.videoId)
+                if job.state == .failed {
+                    Button { downloadObserver.retry(job.videoId) } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityLabel("Cancel download of \(job.song.title)")
+                Button(role: .destructive) { downloadObserver.cancel(job.videoId) } label: {
+                    Label("Cancel", systemImage: "xmark.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(AppTheme.subtle)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
         }
         .listRowBackground(Color.clear)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                downloadObserver.cancel(job.videoId)
+            } label: {
+                Label("Cancel", systemImage: "xmark")
+            }
+            if job.state == .paused {
+                Button {
+                    downloadObserver.resume(job.videoId)
+                } label: {
+                    Label("Resume", systemImage: "play.fill")
+                }
+                .tint(AppTheme.accent)
+            } else if job.state == .failed {
+                Button {
+                    downloadObserver.retry(job.videoId)
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                }
+                .tint(AppTheme.accent)
+            } else if job.state.isActiveOrQueued {
+                Button {
+                    downloadObserver.pause(job.videoId)
+                } label: {
+                    Label("Pause", systemImage: "pause.fill")
+                }
+            }
+        }
     }
 
     private func downloadJobSubtitle(_ job: DownloadJob) -> String {
         let state: String = switch job.state {
-        case .queued: "Queued"
-        case .resolving: "Finding stream…"
-        case .downloading: job.expectedBytes != nil ? "Downloading — \(Int(job.progress * 100))%" : "Downloading…"
-        case .paused: job.pausedByUser ? "Paused" : "Waiting for a connection…"
-        case .verifying: "Verifying…"
-        case .failed: job.lastError ?? "Download failed"
-        case .completed: "Downloaded"
-        case .cancelled: "Cancelled"
+        case .queued:
+            job.priority == .high ? "\(job.song.artist) • High priority" : "\(job.song.artist) • Queued"
+        case .resolving:
+            "\(job.song.artist) • Resolving stream…"
+        case .downloading:
+            if let expected = job.expectedBytes, expected > 0 {
+                "\(job.song.artist) • \(Int(job.progress * 100))% (\(ByteCountFormatter.string(fromByteCount: job.bytesWritten, countStyle: .file)))"
+            } else if job.bytesWritten > 0 {
+                "\(job.song.artist) • \(ByteCountFormatter.string(fromByteCount: job.bytesWritten, countStyle: .file))"
+            } else {
+                "\(job.song.artist) • Downloading…"
+            }
+        case .paused:
+            job.pausedByUser ? "\(job.song.artist) • Paused" : (job.lastError ?? "Waiting for connection…")
+        case .verifying:
+            "\(job.song.artist) • Verifying audio…"
+        case .failed:
+            if let category = job.failureCategory {
+                job.lastError.map { "\(category.displayTitle) — \($0)" } ?? category.displayTitle
+            } else {
+                job.lastError ?? "Download failed"
+            }
+        case .completed:
+            "Downloaded"
+        case .cancelled:
+            "Cancelled"
         }
-        if job.attempts > 1, job.state != .completed {
+        if job.attempts > 1, job.state != .completed, job.state != .paused {
             return "\(state) • attempt \(job.attempts)"
         }
         return state
     }
 
-    private var historyView: some View {
+    private func resolvedHistoryRecords() -> [PlayRecord] {
+        let key = "\(library.revision)|\(library.historyCount)|\(searchText)"
+        if groupMemo.historyKey == key {
+            return groupMemo.historyRecords
+        }
         let records = library.history.filter {
             searchText.isEmpty || FuzzyMatcher.matches(query: searchText, in: [$0.song.title, $0.song.artist, $0.song.albumName ?? ""])
         }
+        groupMemo.historyKey = key
+        groupMemo.historyRecords = records
+        return records
+    }
+
+    private var historyView: some View {
+        let records = resolvedHistoryRecords()
 
         return List {
             if records.isEmpty {
@@ -1429,7 +1504,6 @@ struct LibraryView: View {
         .bottomScrollClearance()
     }
 
-/** Collections, reached from the Playlists tab's Browse section. */
 struct CollectionsListView: View {
     @EnvironmentObject private var library: Library
 
@@ -1478,7 +1552,6 @@ struct CollectionsListView: View {
     }
 }
 
-/** Smart playlists, reached from the Playlists tab's Browse section. */
 struct SmartPlaylistsListView: View {
     @EnvironmentObject private var library: Library
 
@@ -1577,7 +1650,6 @@ struct SmartPlaylistsListView: View {
     }
 }
 
-/** Imported tracks, reached from the Playlists tab's Browse section. */
 struct ImportedListView: View {
     @EnvironmentObject private var library: Library
     @PlayerHandle private var player
@@ -1592,7 +1664,6 @@ struct ImportedListView: View {
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
-    /** Every sheet this view presents, through one router. */
     private enum Sheet: Identifiable {
         case bulkPicker
         case editingTrack(String)
@@ -1604,12 +1675,22 @@ struct ImportedListView: View {
         }
     }
     @State private var activeSheet: Sheet?
+    @State private var importedMemo = ImportedSortMemo()
+
+    private final class ImportedSortMemo {
+        var key = ""
+        var songs: [Song] = []
+    }
 
     private var sortedSongs: [Song] {
+        let key = "\(library.revision)|\(sortFieldRaw)|\(sortAscending)|\(searchText)"
+        if importedMemo.key == key {
+            return importedMemo.songs
+        }
         let filtered = searchText.isEmpty ? library.importedTracks : library.importedTracks.filter {
             FuzzyMatcher.matches(query: searchText, in: [$0.title, $0.artist, $0.albumName ?? ""])
         }
-        return filtered.sorted { lhs, rhs in
+        let sorted = filtered.sorted { lhs, rhs in
             let ordered: Bool
             switch sortFieldRaw {
             case "Artist":
@@ -1625,6 +1706,9 @@ struct ImportedListView: View {
             }
             return sortAscending ? ordered : !ordered
         }
+        importedMemo.key = key
+        importedMemo.songs = sorted
+        return sorted
     }
 
     private var supportedAudioTypes: [UTType] {
@@ -1795,8 +1879,6 @@ struct ImportedListView: View {
     }
 }
 
-    // MARK: - Bulk Action Bar
-
     private var bulkActionBar: some View {
         BulkActionBar(
             selectedCount: selectedIds.count,
@@ -1810,7 +1892,6 @@ struct ImportedListView: View {
 
     private func bulkRemoveSelected() {
         let targets = selectedSongsForCurrentTab
-        // One library refresh for the whole selection, not one per song.
         switch currentTab {
         case .favorites: library.unlike(targets)
         case .downloads: library.removeDownloads(targets.map(\.videoId))
@@ -1820,8 +1901,6 @@ struct ImportedListView: View {
         selectedIds.removeAll()
         isSelecting = false
     }
-
-    // MARK: - Helpers
 
     private var filteredPlaylists: [LocalPlaylist] {
         library.playlists.filter {
@@ -1857,12 +1936,10 @@ struct ImportedListView: View {
         }
     }
 
-    /** An album entry counts as selected when every one of its songs is. */
     private func albumSongsSelected(_ collection: RecentAlbumCollection) -> Bool {
         !collection.songs.isEmpty && collection.songs.allSatisfy { selectedIds.contains($0.videoId) }
     }
 
-    /** Tapping an album entry in select mode toggles all of its songs. */
     private func toggleAlbumSelection(_ collection: RecentAlbumCollection) {
         Haptics.selection()
         let ids = collection.songs.map(\.videoId)
@@ -1875,9 +1952,6 @@ struct ImportedListView: View {
 
     private func filteredSongs(_ songs: [Song]) -> [Song] {
         guard !searchText.isEmpty else { return songs }
-        // The same typo-tolerant matcher the Search tab's offline path uses,
-        // as an order-preserving filter (not a re-rank): a "Recently Added"
-        // list stays in date order, a "Most Played" list in play order.
         return songs.filter {
             FuzzyMatcher.matches(query: searchText, in: [$0.title, $0.artist, $0.albumName ?? ""])
         }
@@ -1965,14 +2039,6 @@ struct ImportedListView: View {
     }
 }
 
-// MARK: - Shared Library Components
-
-/**
- * One bulk-action bar for every multi-select surface: count, Add to
- * Playlist, and a destructive-tinted Remove. LibraryView, ImportedListView
- * and LocalPlaylistView used to carry three near-identical copies whose
- * Remove label ("Remove" vs "Delete") and tint drifted per screen.
- */
 struct BulkActionBar: View {
     var selectedCount: Int
     var showsRemove: Bool = true
@@ -2010,11 +2076,6 @@ struct BulkActionBar: View {
     }
 }
 
-/**
- * One transient toast for confirmation feedback: a capsule over the content
- * that dismisses itself after 3.5s. LibraryView and ImportedListView used
- * to carry verbatim copies of the same ~40 lines.
- */
 struct TransientToast: ViewModifier {
     @Binding var message: String?
 
@@ -2055,17 +2116,11 @@ struct TransientToast: ViewModifier {
 }
 
 extension View {
-    /** Confirmation feedback as a transient toast over the content. */
     func transientToast(message: Binding<String?>) -> some View {
         modifier(TransientToast(message: message))
     }
 }
 
-/**
- * The shared "Sort By" section: the same five fields and direction toggle
- * LibraryView and ImportedListView used to duplicate. Both write the same
- * AppStorage keys, so the choice carries across the two surfaces.
- */
 struct SortBySection: View {
     @Binding var sortFieldRaw: String
     @Binding var sortAscending: Bool
@@ -2095,12 +2150,6 @@ struct SortBySection: View {
     }
 }
 
-/**
- * The scrimmed selection checkmark on grid cards in select mode: a black
- * 0.45 scrim behind the ring so the state reads on light art. The accent
- * stays vivid here on purpose — the checkmark sits on a dark scrim, where
- * the darkened textAccent would read worse.
- */
 private struct SelectionCheckmark: View {
     var isSelected: Bool
 
@@ -2114,7 +2163,6 @@ private struct SelectionCheckmark: View {
     }
 }
 
-/** Applies `.searchable` only when [enabled] — Statistics never reads the query, so its field stays off. */
 private struct LibrarySearchModifier: ViewModifier {
     @Binding var text: String
     var enabled: Bool
@@ -2128,11 +2176,6 @@ private struct LibrarySearchModifier: ViewModifier {
     }
 }
 
-/**
- * Marks a grid card selected for VoiceOver when it is selected, and says so
- * ("Selected, {title}"). When not selected it leaves the view's own
- * accessibility alone — MediaCard already labels itself.
- */
 private struct SelectedAccessibility: ViewModifier {
     var selected: Bool
     var title: String
@@ -2148,16 +2191,8 @@ private struct SelectedAccessibility: ViewModifier {
     }
 }
 
-/**
- * The one detail header for playlists, collections and smart playlists:
- * content-sized artwork, subtitle, count • precise duration, and
- * Play/Shuffle/Download. The name lives in the navigation title only.
- * The artwork is max-width 200 with aspect fit, so it scales down on narrow
- * screens and at large Dynamic Type instead of clipping.
- */
 struct DetailHeader<Cover: View>: View {
     @ViewBuilder var cover: () -> Cover
-    /** The collection's name, shown under the cover; nil leaves it to the navigation bar. */
     var title: String? = nil
     var subtitle: String?
     var countText: String
@@ -2166,7 +2201,6 @@ struct DetailHeader<Cover: View>: View {
     var showsDownload: Bool = true
     var allDownloaded: Bool = false
     var isEmpty: Bool = false
-    /** Artwork-derived tint for the Play button; nil keeps the app accent. */
     var playTint: Color? = nil
     var onPlay: () -> Void
     var onShuffle: () -> Void
@@ -2205,8 +2239,6 @@ struct DetailHeader<Cover: View>: View {
                 }
             }
 
-            // Symbols only: Shuffle, Play, Download. Play stays centred — when
-            // there is no download action an empty slot holds its place.
             HStack(spacing: AppSpacing.lg) {
                 IconActionButton(title: "Shuffle", systemImage: "shuffle", action: onShuffle)
 
@@ -2232,7 +2264,6 @@ struct DetailHeader<Cover: View>: View {
     }
 }
 
-/** A round, symbol-only action button on Liquid Glass. The title is the accessibility label — it is never drawn. */
 struct IconActionButton: View {
     static let regularSize: CGFloat = 50
     static let prominentSize: CGFloat = 66
@@ -2240,7 +2271,6 @@ struct IconActionButton: View {
     let title: LocalizedStringKey
     let systemImage: String
     var prominent = false
-    /** The fill of a prominent button; nil uses the app accent. */
     var tint: Color? = nil
     let action: () -> Void
 
@@ -2265,7 +2295,6 @@ struct IconActionButton: View {
     }
 }
 
-/** A shortcut tile in the Library's Playlists tab: symbol, name, and how many items are behind it. */
 struct LibraryShortcutTile: View {
     let title: LocalizedStringKey
     let systemImage: String
@@ -2299,14 +2328,12 @@ struct LibraryShortcutTile: View {
     }
 }
 
-/** Precise total length ("42:37", "1:05:22") — whole minutes made two different playlists look identical. */
 private func totalLengthText(_ songs: [Song]) -> String {
     let totalMs = songs.reduce(Int64(0)) { $0 + $1.durationMs }
     guard totalMs > 0 else { return "" }
     return formatTime(Double(totalMs) / 1000)
 }
 
-/** One Edit sheet for a local playlist: name, description, cover, folder. Replaces the split Rename + Description alerts. */
 struct PlaylistEditSheet: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
@@ -2367,7 +2394,6 @@ struct PlaylistEditSheet: View {
     }
 }
 
-/** A local album/artist page for rows with no browse ID: header + songs. */
 struct LocalCollectionDetailView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
@@ -2413,9 +2439,6 @@ struct LocalCollectionDetailView: View {
     }
 }
 
-// MARK: - Local Playlist View
-
-/** A playlist made on the phone: play it, reorder it, rename it, edit description, move to folder, download it. */
 struct LocalPlaylistView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
@@ -2426,7 +2449,6 @@ struct LocalPlaylistView: View {
     @State private var isSelecting = false
     @State private var selectedIds: Set<String> = []
 
-    /** Every sheet this view presents, through one router. */
     private enum Sheet: Identifiable {
         case export
         case edit
@@ -2460,7 +2482,7 @@ struct LocalPlaylistView: View {
                         isEmpty: p.songs.isEmpty,
                         onPlay: { player.play(p.songs) },
                         onShuffle: { player.play(p.songs.shuffled()) },
-                        onDownload: { library.downloadAll(p.songs) }
+                        onDownload: { library.downloadAll(p.songs, batchTitle: p.name) }
                     )
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -2518,9 +2540,6 @@ struct LocalPlaylistView: View {
                         library.reorder(id, songs)
                     }
 
-                    // Recommendations only make sense once the playlist has
-                    // songs; on an empty playlist they rendered above the
-                    // "Playlist is empty" state.
                     if !p.songs.isEmpty {
                         PlaylistExpansionSection(playlistId: id)
                     }
@@ -2538,12 +2557,7 @@ struct LocalPlaylistView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .bottomScrollClearance()
-                // Select mode IS edit mode here: reorder handles and delete
-                // controls come from the same toggle, so there is one
-                // selection mode instead of Select next to EditButton.
                 .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
-                // The name is in the header under the cover; the bar stays clear
-                // so the artwork colour runs to the top of the screen.
                 .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -2616,7 +2630,6 @@ struct LocalPlaylistView: View {
                 )
             }
         }
-        // The whole page takes its colour from the playlist's cover.
         .artworkBackdrop(library.playlist(id).flatMap(Self.backdropArtwork))
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -2647,14 +2660,11 @@ struct LocalPlaylistView: View {
         }
     }
 
-    /** The artwork the page's backdrop colour comes from: the custom cover when there is one, else the first song's. */
     private static func backdropArtwork(_ playlist: LocalPlaylist) -> String? {
         Library.customArtworkURL(for: playlist)?.absoluteString ?? playlist.covers.first
     }
 
 }
-
-// MARK: - Smart Playlist Editor & Detail
 
 struct SmartPlaylistEditorSheet: View {
     @EnvironmentObject private var library: Library
@@ -2818,7 +2828,6 @@ struct SmartPlaylistEditorSheet: View {
 struct SmartPlaylistDetailView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
-    /** The smart playlist's id: the page reads the live playlist, so an edit shows without re-pushing. */
     let id: String
 
     @State private var showEditor = false
@@ -2929,7 +2938,7 @@ struct AutomaticCollectionDetailView: View {
                 isEmpty: collection.songs.isEmpty,
                 onPlay: { player.play(collection.songs) },
                 onShuffle: { player.play(collection.songs.shuffled()) },
-                onDownload: { library.downloadAll(collection.songs) }
+                onDownload: { library.downloadAll(collection.songs, batchTitle: collection.title) }
             )
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -2949,8 +2958,6 @@ struct AutomaticCollectionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
-
-// MARK: - Bulk Playlist Picker & Backup Document
 
 struct BulkPlaylistPicker: View {
     @EnvironmentObject private var library: Library
@@ -3023,9 +3030,6 @@ struct LibraryBackupDocument: FileDocument {
     }
 }
 
-// MARK: - Imported Track Metadata Editor
-
-/** Edits the title, artist, album, genre, year and cover of a user-imported audio file. */
 struct TrackMetadataEditor: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
@@ -3160,7 +3164,6 @@ struct TrackMetadataEditor: View {
         year = track.releaseYear.map(String.init) ?? ""
     }
 
-    /** Normalizes any picked image to a bounded JPEG so covers stay small on disk. */
     private func setArtwork(_ data: Data) {
         guard let normalized = normalizedCoverJPEG(data) else {
             errorMessage = String(localized: "The selected file isn't an image.")
@@ -3190,9 +3193,6 @@ struct TrackMetadataEditor: View {
     }
 }
 
-// MARK: - Playlist Cover Picker
-
-/** Picks a custom playlist cover from Photos or Files, or restores the automatic mosaic. */
 struct PlaylistArtworkMenu: View {
     @EnvironmentObject private var library: Library
     let playlist: LocalPlaylist
@@ -3271,9 +3271,6 @@ struct PlaylistArtworkMenu: View {
     }
 }
 
-// MARK: - Library Duplicates
-
-/** Songs that appear in the library more than once under different ids, with ways to clean them up. */
 struct LibraryDuplicatesSheet: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
@@ -3356,9 +3353,6 @@ struct LibraryDuplicatesSheet: View {
     }
 }
 
-// MARK: - Storage Usage
-
-/** What the library keeps on the device, by kind, with clean-up. */
 struct LibraryStorageSheet: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
@@ -3379,11 +3373,6 @@ struct LibraryStorageSheet: View {
                 }
 
                 Section {
-                    // The menu's "Clean Up Storage" lived here too, as the
-                    // only cleanup action — with a sparkles icon that reads
-                    // as AI/magic, not cleanup, and no confirmation. The
-                    // trash icon says what it does, and the dialog confirms
-                    // it before anything is deleted.
                     Button {
                         confirmCleanup = true
                     } label: {

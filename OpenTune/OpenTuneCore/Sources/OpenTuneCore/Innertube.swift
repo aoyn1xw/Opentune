@@ -3,12 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/**
- * A small InnerTube (youtubei) client, the same calls the Android app makes:
- * pages and search as the music.youtube.com web client, streams from the
- * device clients that answer with plain URLs (no player JavaScript, no
- * signature to solve).
- */
 public actor Innertube {
     public static let shared = Innertube()
 
@@ -23,7 +17,6 @@ public actor Innertube {
         var deviceModel: String?
         var androidSdkVersion: Int?
 
-        /** iPhone YouTube: answered without a login, a token or a signature, and it serves AAC. */
         static let iosLegacy = PlayerClient(
             name: "IOS", version: "20.10.4", id: "5",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
@@ -39,7 +32,6 @@ public actor Innertube {
             userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
             osName: "iPhone", osVersion: "18.5.22F70", deviceMake: "Apple", deviceModel: "iPhone16,2"
         )
-        /** The Quest's YouTube app: unciphered too. Must stay at 1.65.x or older (newer ones are SABR-only). */
         static let androidVR = PlayerClient(
             name: "ANDROID_VR", version: "1.65.10", id: "28",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
@@ -52,25 +44,71 @@ public actor Innertube {
         )
     }
 
-    /** A stream ready for AVPlayer: where it is and the headers its fetch must repeat. */
     public struct Stream: Sendable {
         public let url: URL
         public let headers: [String: String]
         public let isHLS: Bool
         public let mimeType: String?
         public let bitrate: Int?
-        /** YouTube's loudness measure, for normalisation. */
         public let loudnessDb: Double?
         public let durationMs: Int64?
-        /** The file's size in bytes, where YouTube says; downloads fetch it in pieces. */
         public var contentLength: Int64? = nil
+        public let resolvedAt: Date
+
+        public init(
+            url: URL,
+            headers: [String: String],
+            isHLS: Bool,
+            mimeType: String?,
+            bitrate: Int?,
+            loudnessDb: Double?,
+            durationMs: Int64?,
+            contentLength: Int64? = nil,
+            resolvedAt: Date = Date()
+        ) {
+            self.url = url
+            self.headers = headers
+            self.isHLS = isHLS
+            self.mimeType = mimeType
+            self.bitrate = bitrate
+            self.loudnessDb = loudnessDb
+            self.durationMs = durationMs
+            self.contentLength = contentLength
+            self.resolvedAt = resolvedAt
+        }
+
+        public var expirationDate: Date? {
+            if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               let raw = items.first(where: { $0.name == "expire" })?.value,
+               let epoch = TimeInterval(raw), epoch > 0 {
+                return Date(timeIntervalSince1970: epoch)
+            }
+            let path = url.path
+            if let range = path.range(of: "/expire/") {
+                let tail = path[range.upperBound...]
+                let digits = tail.prefix { $0.isNumber }
+                if let epoch = TimeInterval(digits), epoch > 0 {
+                    return Date(timeIntervalSince1970: epoch)
+                }
+            }
+            return nil
+        }
+
+        public func isUsable(at now: Date = Date(), safetyMargin: TimeInterval = 90, maxAge: TimeInterval = 1_800) -> Bool {
+            if now.timeIntervalSince(resolvedAt) > maxAge {
+                return false
+            }
+            if let exp = expirationDate {
+                return exp.timeIntervalSince(now) > safetyMargin
+            }
+            return now.timeIntervalSince(resolvedAt) < 600
+        }
     }
 
     public enum Failure: Error, CustomStringConvertible, Sendable {
         case unplayable(String)
         case badResponse(Int)
         case noStream
-        /** HTTP 429 that didn't pass after retrying; how long the server asked to wait, if it said. */
         case rateLimited(retryAfterSeconds: Int?)
 
         public var description: String {
@@ -88,21 +126,60 @@ public actor Innertube {
     static let musicBase = "https://music.youtube.com/youtubei/v1"
     static let youtubeBase = "https://www.youtube.com/youtubei/v1"
 
+    private static let allPlayerClients: [PlayerClient] = [.iosRecent, .ios, .iosLegacy, .androidVR, .android]
+    private static let streamRequests = AsyncRequestDeduplicator<String, Stream>()
+
     private let session: URLSession
     private var visitorData: String?
+    private var preferredClientIndex = 0
+    private var streamCache: [String: Stream] = [:]
+    private var streamOrder: [String] = []
+    private static let maxCachedStreams = 48
     public var language = "en"
     public var region = "US"
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = OpenTuneNetwork.apiSession) {
         self.session = session
     }
+
+    public var localeKey: String { "\(language)-\(region)" }
 
     public func setLocale(language: String, region: String) {
         self.language = language
         self.region = region
     }
 
-    // MARK: Pages
+    public func invalidateStream(_ videoId: String) {
+        streamCache.removeValue(forKey: videoId)
+        streamOrder.removeAll { $0 == videoId }
+    }
+
+    public func clearStreamCache() {
+        streamCache.removeAll()
+        streamOrder.removeAll()
+    }
+
+    public func cachedStream(_ videoId: String, requireDownloadable: Bool = false) -> Stream? {
+        guard let cached = streamCache[videoId] else { return nil }
+        if !cached.isUsable() {
+            invalidateStream(videoId)
+            return nil
+        }
+        if requireDownloadable && cached.isHLS {
+            return nil
+        }
+        return cached
+    }
+
+    private func rememberStream(_ stream: Stream, for videoId: String) {
+        streamCache[videoId] = stream
+        streamOrder.removeAll { $0 == videoId }
+        streamOrder.append(videoId)
+        while streamOrder.count > Self.maxCachedStreams {
+            let evicted = streamOrder.removeFirst()
+            streamCache.removeValue(forKey: evicted)
+        }
+    }
 
     public func home() async throws -> JSON { try await postMusic("browse", ["browseId": "FEmusic_home"]) }
 
@@ -122,7 +199,6 @@ public actor Innertube {
         return try await postMusic("search", body, retry: retry)
     }
 
-    /** The next page of a search, from the token its previous page ended with. */
     public func searchContinuation(_ token: String, retry: RetryPolicy = .default) async throws -> JSON {
         try await postMusic("search", [:], query: ["ctoken": token, "continuation": token, "type": "next"], retry: retry)
     }
@@ -131,38 +207,54 @@ public actor Innertube {
         try await postMusic("music/get_search_suggestions", ["input": input])
     }
 
-    /** The radio mix YouTube Music would play after [videoId]. */
     public func next(_ videoId: String) async throws -> JSON {
         try await postMusic("next", ["videoId": videoId, "playlistId": "RDAMVM\(videoId)", "isAudioOnly": true])
     }
 
-    // MARK: Streams
+    public func stream(_ videoId: String, forceRefresh: Bool = false, preferDirectFile: Bool = false) async throws -> Stream {
+        if !forceRefresh, let cached = cachedStream(videoId, requireDownloadable: preferDirectFile) {
+            return cached
+        }
+        let dedupKey = "\(videoId)|\(preferDirectFile ? "file" : "any")|\(forceRefresh ? "fresh" : "std")"
+        return try await Self.streamRequests.execute(key: dedupKey) { [self] in
+            if !forceRefresh, let cached = await self.cachedStream(videoId, requireDownloadable: preferDirectFile) {
+                return cached
+            }
+            return try await self.resolveStream(videoId, preferDirectFile: preferDirectFile)
+        }
+    }
 
-    /**
-     * A stream for [videoId], walking the device clients until one answers.
-     * AVPlayer can't play WebM/Opus, so an AAC (`audio/mp4`) format is taken,
-     * the best one offered; failing that, the HLS manifest the iOS client sends.
-     *
-     * The walk is bounded: a 429 means the backend is throttling this device,
-     * so trying the next client would only deepen it — the error is thrown
-     * at once instead of walking the remaining clients. Other failures wait
-     * briefly before the next client, so a burst of resolutions doesn't
-     * arrive as one volley.
-     */
-    public func stream(_ videoId: String) async throws -> Stream {
+    private func resolveStream(_ videoId: String, preferDirectFile: Bool) async throws -> Stream {
+        let clients = Self.allPlayerClients
+        let startIdx = min(max(0, preferredClientIndex), max(0, clients.count - 1))
+        var orderedIndices = [startIdx]
+        for idx in clients.indices where idx != startIdx {
+            orderedIndices.append(idx)
+        }
+
+        var fallbackHLS: Stream?
         var lastError: Error = Failure.noStream
-        for (index, client) in [PlayerClient.iosLegacy, .ios, .androidVR, .android].enumerated() {
-            if index > 0 {
-                try await Task.sleep(nanoseconds: 250_000_000)
+        for (attemptOffset, clientIdx) in orderedIndices.enumerated() {
+            if attemptOffset > 0 {
+                try await Task.sleep(nanoseconds: 120_000_000)
                 try Task.checkCancellation()
             }
+            let client = clients[clientIdx]
             do {
                 let response = try await postPlayer(videoId, client)
                 let status = response.o("playabilityStatus").s("status")
                 if let status, status != "OK" {
                     throw Failure.unplayable(response.o("playabilityStatus").s("reason") ?? status)
                 }
-                if let stream = Self.pickStream(response, client: client) { return stream }
+                if let picked = Self.pickStream(response, client: client) {
+                    if preferDirectFile && picked.isHLS {
+                        if fallbackHLS == nil { fallbackHLS = picked }
+                        continue
+                    }
+                    preferredClientIndex = clientIdx
+                    rememberStream(picked, for: videoId)
+                    return picked
+                }
                 lastError = Failure.noStream
             } catch let error as Failure {
                 if case .rateLimited = error { throw error }
@@ -171,10 +263,13 @@ public actor Innertube {
                 lastError = error
             }
         }
+        if let fallbackHLS {
+            rememberStream(fallbackHLS, for: videoId)
+            return fallbackHLS
+        }
         throw lastError
     }
 
-    /** The best AAC audio format with a plain URL, or the HLS manifest. */
     static func pickStream(_ response: JSON, client: PlayerClient) -> Stream? {
         let data = response.o("streamingData")
         let loudness = response.o("playerConfig").o("audioConfig")?["loudnessDb"]?.doubleValue
@@ -182,9 +277,11 @@ public actor Innertube {
         let headers = ["User-Agent": client.userAgent]
         let audio = (data.a("adaptiveFormats") ?? []).filter { f in
             let mime = Optional(f).s("mimeType") ?? ""
-            return mime.hasPrefix("audio/mp4") && Optional(f).s("url") != nil
+            return (mime.hasPrefix("audio/mp4") || mime.hasPrefix("audio/webm")) && Optional(f).s("url") != nil
         }
-        if let best = audio.max(by: { ($0["bitrate"]?.doubleValue ?? 0) < ($1["bitrate"]?.doubleValue ?? 0) }),
+        let mp4Audio = audio.filter { (Optional($0).s("mimeType") ?? "").hasPrefix("audio/mp4") }
+        let pool = mp4Audio.isEmpty ? audio : mp4Audio
+        if let best = pool.max(by: { ($0["bitrate"]?.doubleValue ?? 0) < ($1["bitrate"]?.doubleValue ?? 0) }),
            let s = Optional(best).s("url"), let url = URL(string: s) {
             return Stream(url: url, headers: headers, isHLS: false, mimeType: Optional(best).s("mimeType"),
                           bitrate: best["bitrate"]?.doubleValue.map { Int($0) }, loudnessDb: loudness, durationMs: durationMs,
@@ -195,8 +292,6 @@ public actor Innertube {
         }
         return nil
     }
-
-    // MARK: Requests
 
     private func postMusic(
         _ endpoint: String, _ extras: [String: Any], query: [String: String] = [:], retry: RetryPolicy = .default
@@ -214,7 +309,7 @@ public actor Innertube {
             "X-YouTube-Client-Version": Self.webRemixVersion,
         ]
         if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
-        let json = try await post("\(Self.musicBase)/\(endpoint)", body: body, headers: headers, query: query, retry: retry)
+        let json = try await post("\(Self.musicBase)/\(endpoint)", body: body, headers: headers, query: query, interactive: false, retry: retry)
         if visitorData == nil { visitorData = json.o("responseContext").s("visitorData") }
         return json
     }
@@ -230,7 +325,7 @@ public actor Innertube {
         let body: [String: Any] = ["context": ["client": client], "videoId": videoId, "contentCheckOk": true, "racyCheckOk": true]
         var headers = ["User-Agent": c.userAgent, "X-YouTube-Client-Name": c.id, "X-YouTube-Client-Version": c.version]
         if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
-        return try await post("\(Self.youtubeBase)/player", body: body, headers: headers, query: [:], timeout: 8, retry: .quick)
+        return try await post("\(Self.youtubeBase)/player", body: body, headers: headers, query: [:], timeout: 8, interactive: true, retry: .quick)
     }
 
     private func post(
@@ -239,6 +334,7 @@ public actor Innertube {
         headers: [String: String],
         query: [String: String],
         timeout: TimeInterval = 15,
+        interactive: Bool = false,
         retry: RetryPolicy = .default
     ) async throws -> JSON {
         guard var components = URLComponents(string: url) else { throw Failure.badResponse(0) }
@@ -250,10 +346,10 @@ public actor Innertube {
         request.setValue("\(language)-\(region),\(language);q=0.9", forHTTPHeaderField: "Accept-Language")
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        // Throttling, server trouble and dropped connections usually pass: back off and try again.
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            try await ProviderRateLimiter.innertube.acquire(interactive: interactive)
             let data: Data
             let response: URLResponse
             do {
@@ -269,6 +365,9 @@ public actor Innertube {
             if retry.isRetryable(status: code) {
                 attempt += 1
                 let retryAfter = RetryPolicy.parseRetryAfter(http?.value(forHTTPHeaderField: "Retry-After"))
+                if code == 429 {
+                    await ProviderRateLimiter.innertube.noteRateLimited(retryAfter: retryAfter)
+                }
                 if let wait = retry.delay(forAttempt: attempt, retryAfter: retryAfter) {
                     try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                     continue
@@ -282,27 +381,51 @@ public actor Innertube {
     }
 }
 
-/** The calls the screens make, already parsed. */
 public enum MusicRepository {
-    private static let collectionCache = ResponseCache<String, CollectionPage>(capacity: 48, ttl: 600)
-    private static let artistCache = ResponseCache<String, ArtistPage>(capacity: 32, ttl: 600)
-    private static let searchCache = ResponseCache<String, [SearchResult]>(capacity: 40, ttl: 180)
-    private static let suggestionCache = ResponseCache<String, [String]>(capacity: 80, ttl: 300)
+    private static let homeRequests = AsyncRequestDeduplicator<String, HomeFeedPayload>()
     private static let collectionRequests = AsyncRequestDeduplicator<String, CollectionPage>()
     private static let artistRequests = AsyncRequestDeduplicator<String, ArtistPage>()
     private static let searchRequests = AsyncRequestDeduplicator<String, [SearchResult]>()
+    private static let suggestionRequests = AsyncRequestDeduplicator<String, [String]>()
+    private static let radioRequests = AsyncRequestDeduplicator<String, [Song]>()
+    private static let playlistTrackRequests = AsyncRequestDeduplicator<String, (page: CollectionPage, songs: [Song])>()
 
-    /** Forgets cached pages, e.g. after the locale changes or on memory pressure. */
     public static func clearCaches() async {
-        await collectionCache.removeAll()
-        await artistCache.removeAll()
-        await searchCache.removeAll()
-        await suggestionCache.removeAll()
+        await CatalogCache.shared.purgeMemory()
+        await SearchCache.shared.purgeMemory()
+        await PlaylistCache.shared.purgeMemory()
     }
 
-    public static func home() async throws -> (shelves: [HomeShelf], continuation: String?) {
-        let json = try await Innertube.shared.home()
-        return (InnertubeParser.parseHome(json), InnertubeParser.sectionListContinuation(json))
+    public static func cachedHome(allowStale: Bool = true) async -> (shelves: [HomeShelf], continuation: String?, isFresh: Bool)? {
+        let localeKey = await Innertube.shared.localeKey
+        guard let cached = await CatalogCache.shared.cachedHome(localeKey: localeKey, allowStale: allowStale) else { return nil }
+        return (cached.payload.shelves, cached.payload.continuation, cached.isFresh)
+    }
+
+    public static func home(forceRefresh: Bool = false) async throws -> (shelves: [HomeShelf], continuation: String?) {
+        let localeKey = await Innertube.shared.localeKey
+        if !forceRefresh, let cached = await CatalogCache.shared.cachedHome(localeKey: localeKey, allowStale: false) {
+            return (cached.payload.shelves, cached.payload.continuation)
+        }
+        do {
+            let payload = try await homeRequests.execute(key: localeKey) {
+                let json = try await Innertube.shared.home()
+                let built = HomeFeedPayload(
+                    shelves: InnertubeParser.parseHome(json),
+                    continuation: InnertubeParser.sectionListContinuation(json)
+                )
+                if !built.shelves.isEmpty {
+                    await CatalogCache.shared.storeHome(built, localeKey: localeKey)
+                }
+                return built
+            }
+            return (payload.shelves, payload.continuation)
+        } catch {
+            if !forceRefresh, let stale = await CatalogCache.shared.cachedHome(localeKey: localeKey, allowStale: true) {
+                return (stale.payload.shelves, stale.payload.continuation)
+            }
+            throw error
+        }
     }
 
     public static func moreHome(_ token: String) async throws -> (shelves: [HomeShelf], continuation: String?) {
@@ -310,81 +433,143 @@ public enum MusicRepository {
         return (InnertubeParser.parseHomeContinuation(json), InnertubeParser.sectionListContinuation(json))
     }
 
-    public static func search(_ query: String, retry: RetryPolicy = .default) async throws -> [SearchResult] {
+    public static func cachedSearch(_ query: String, allowStale: Bool = true) async -> [SearchResult]? {
+        await SearchCache.shared.cachedResults(for: query, allowStale: allowStale)?.results
+    }
+
+    public static func search(_ query: String, retry: RetryPolicy = .default, forceRefresh: Bool = false) async throws -> [SearchResult] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return try await searchCache.value(for: key) {
-            try await searchRequests.execute(key: key) {
-                InnertubeParser.parseSearch(try await Innertube.shared.search(query, retry: retry))
+        guard !key.isEmpty else { return [] }
+        if !forceRefresh, let hit = await SearchCache.shared.cachedResults(for: key, allowStale: false) {
+            return hit.results
+        }
+        do {
+            return try await searchRequests.execute(key: key) {
+                let results = InnertubeParser.parseSearch(try await Innertube.shared.search(query, retry: retry))
+                await SearchCache.shared.storeResults(results, for: key)
+                return results
             }
+        } catch {
+            if !forceRefresh, let stale = await SearchCache.shared.cachedResults(for: key, allowStale: true) {
+                return stale.results
+            }
+            throw error
         }
     }
 
-    /**
-     * A filtered search page (songs, albums, …) and the token for the page after it.
-     * Only filtered pages continue; the mixed "top results" page doesn't.
-     */
     public static func searchPage(_ query: String, params: String, retry: RetryPolicy = .default) async throws -> (results: [SearchResult], continuation: String?) {
         let json = try await Innertube.shared.search(query, params: params, retry: retry)
         return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
     }
 
-    /** The page after [token], and the token after that. */
     public static func moreSearch(_ token: String, retry: RetryPolicy = .default) async throws -> (results: [SearchResult], continuation: String?) {
         let json = try await Innertube.shared.searchContinuation(token, retry: retry)
         return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
     }
 
     public static func suggestions(_ input: String) async throws -> [String] {
-        let key = input.lowercased()
-        return try await suggestionCache.value(for: key) {
-            InnertubeParser.parseSearchSuggestions(try await Innertube.shared.searchSuggestions(input))
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return [] }
+        if let hit = await SearchCache.shared.cachedSuggestions(for: key, allowStale: false) {
+            return hit.suggestions
+        }
+        return try await suggestionRequests.execute(key: key) {
+            let list = InnertubeParser.parseSearchSuggestions(try await Innertube.shared.searchSuggestions(input))
+            await SearchCache.shared.storeSuggestions(list, for: key)
+            return list
         }
     }
 
-    public static func collection(_ browseId: String) async throws -> CollectionPage {
-        try await collectionCache.value(for: browseId) {
-            try await collectionRequests.execute(key: browseId) {
-                InnertubeParser.parseCollection(try await Innertube.shared.browse(browseId))
+    public static func cachedCollection(_ browseId: String, allowStale: Bool = true) async -> (page: CollectionPage, isFresh: Bool)? {
+        await CatalogCache.shared.cachedCollection(browseId, allowStale: allowStale)
+    }
+
+    public static func collection(_ browseId: String, forceRefresh: Bool = false) async throws -> CollectionPage {
+        if !forceRefresh, let hit = await CatalogCache.shared.cachedCollection(browseId, allowStale: false) {
+            return hit.page
+        }
+        do {
+            return try await collectionRequests.execute(key: browseId) {
+                let page = InnertubeParser.parseCollection(try await Innertube.shared.browse(browseId))
+                await CatalogCache.shared.storeCollection(page, browseId: browseId)
+                return page
             }
-        }
-    }
-
-    /**
-     * A playlist's header and every one of its own tracks, following continuations to the end
-     * (or [limit]), with repeated songs kept in place — what a transfer needs, unlike
-     * `collection`, which shows a deduplicated first page.
-     */
-    public static func playlistAllTracks(_ browseId: String, limit: Int = 20_000) async throws -> (page: CollectionPage, songs: [Song]) {
-        let first = try await Innertube.shared.browse(browseId)
-        let page = InnertubeParser.parseCollection(first)
-        let credit = InnertubeParser.pageCredit(first)
-        var (songs, token) = InnertubeParser.playlistTrackPage(first, credit: credit)
-        if songs.isEmpty { songs = page.songs }
-        var seenTokens = Set<String>()
-        while let next = token, songs.count < limit, seenTokens.insert(next).inserted {
-            try Task.checkCancellation()
-            let json = try await Innertube.shared.continuation(next)
-            let more = InnertubeParser.playlistTrackPage(json, credit: credit)
-            guard !more.songs.isEmpty else { break }
-            songs.append(contentsOf: more.songs)
-            token = more.continuation
-        }
-        return (page, Array(songs.prefix(limit)))
-    }
-
-    public static func artist(_ browseId: String) async throws -> ArtistPage {
-        try await artistCache.value(for: browseId) {
-            try await artistRequests.execute(key: browseId) {
-                InnertubeParser.parseArtist(try await Innertube.shared.browse(browseId))
+        } catch {
+            if !forceRefresh, let stale = await CatalogCache.shared.cachedCollection(browseId, allowStale: true) {
+                return stale.page
             }
+            throw error
         }
     }
 
-    /** More songs like [song], for the queue once it runs out. */
-    public static func radio(after song: Song) async throws -> [Song] {
-        let queue = InnertubeParser.parseWatchQueue(try await Innertube.shared.next(song.videoId))
-        // Catalogue tracks after a catalogue track; a mix of only uploads is still better than silence.
-        let music = queue.filter { !$0.isVideo || song.isVideo }
-        return music.isEmpty ? queue : music
+    public static func playlistAllTracks(_ browseId: String, limit: Int = 20_000, forceRefresh: Bool = false) async throws -> (page: CollectionPage, songs: [Song]) {
+        if !forceRefresh, let cached = await PlaylistCache.shared.cachedPlaylistTracks(browseId: browseId, allowStale: false) {
+            return (cached.page, Array(cached.songs.prefix(limit)))
+        }
+        let resolved = try await playlistTrackRequests.execute(key: "\(browseId)|\(limit)") {
+            let first = try await Innertube.shared.browse(browseId)
+            let page = InnertubeParser.parseCollection(first)
+            let credit = InnertubeParser.pageCredit(first)
+            var (songs, token) = InnertubeParser.playlistTrackPage(first, credit: credit)
+            if songs.isEmpty { songs = page.songs }
+            var seenTokens = Set<String>()
+            while let next = token, songs.count < limit, seenTokens.insert(next).inserted {
+                try Task.checkCancellation()
+                let json = try await Innertube.shared.continuation(next)
+                let more = InnertubeParser.playlistTrackPage(json, credit: credit)
+                guard !more.songs.isEmpty else { break }
+                songs.append(contentsOf: more.songs)
+                token = more.continuation
+            }
+            let capped = Array(songs.prefix(limit))
+            await PlaylistCache.shared.storePlaylistTracks(page: page, songs: capped, browseId: browseId)
+            return (page: page, songs: capped)
+        }
+        return resolved
+    }
+
+    public static func cachedArtist(_ browseId: String, allowStale: Bool = true) async -> (page: ArtistPage, isFresh: Bool)? {
+        await CatalogCache.shared.cachedArtist(browseId, allowStale: allowStale)
+    }
+
+    public static func artist(_ browseId: String, forceRefresh: Bool = false) async throws -> ArtistPage {
+        if !forceRefresh, let hit = await CatalogCache.shared.cachedArtist(browseId, allowStale: false) {
+            return hit.page
+        }
+        do {
+            return try await artistRequests.execute(key: browseId) {
+                let page = InnertubeParser.parseArtist(try await Innertube.shared.browse(browseId))
+                await CatalogCache.shared.storeArtist(page, browseId: browseId)
+                return page
+            }
+        } catch {
+            if !forceRefresh, let stale = await CatalogCache.shared.cachedArtist(browseId, allowStale: true) {
+                return stale.page
+            }
+            throw error
+        }
+    }
+
+    public static func radio(after song: Song, forceRefresh: Bool = false) async throws -> [Song] {
+        if !forceRefresh, let hit = await CatalogCache.shared.cachedRadio(videoId: song.videoId, allowStale: false) {
+            return hit.songs
+        }
+        return try await radioRequests.execute(key: song.videoId) {
+            let queue = InnertubeParser.parseWatchQueue(try await Innertube.shared.next(song.videoId))
+            let music = queue.filter { !$0.isVideo || song.isVideo }
+            let resolved = music.isEmpty ? queue : music
+            if !resolved.isEmpty {
+                await CatalogCache.shared.storeRadio(resolved, videoId: song.videoId)
+            }
+            return resolved
+        }
+    }
+
+    public static func prefetchStream(for song: Song) async {
+        guard !song.isLocalTrack, !song.videoId.isEmpty else { return }
+        guard await BackgroundWorkCoordinator.shared.shouldAllowAutomaticPrefetch() else { return }
+        _ = await BackgroundWorkCoordinator.shared.run(lane: .playback, priority: .upcomingPlayback) {
+            try? await Innertube.shared.stream(song.videoId)
+        }
     }
 }

@@ -19,7 +19,6 @@ public struct LyricLine: Codable, Hashable, Sendable {
     public var startMs: Int64
     public var endMs: Int64
     public var text: String
-    /** Word-level timings, populated ONLY when genuine enhanced LRC `<mm:ss.xx>` word tags exist. */
     public var words: [LyricWord]?
 
     public init(startMs: Int64, endMs: Int64, text: String, words: [LyricWord]? = nil) {
@@ -40,7 +39,6 @@ public enum Lyrics: Codable, Hashable, Sendable {
         }
     }
 
-    /** Returns a copy of the lyrics with [offsetMs] applied to all synced timestamps. */
     public func applyingOffset(_ offsetMs: Int64) -> Lyrics {
         guard offsetMs != 0 else { return self }
         switch self {
@@ -61,7 +59,6 @@ public enum Lyrics: Codable, Hashable, Sendable {
         }
     }
 
-    /** Each displayed line's text, in order: synced lines, or the plain text split at newlines. */
     public var lineTexts: [String] {
         switch self {
         case let .synced(lines, _): return lines.map(\.text)
@@ -69,10 +66,8 @@ public enum Lyrics: Codable, Hashable, Sendable {
         }
     }
 
-    /** All the words as one block of text, one lyric per line. */
     public var fullText: String { lineTexts.joined(separator: "\n") }
 
-    /** Indices of lines matching [query] (case-insensitive). */
     public func search(_ query: String) -> [Int] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
@@ -90,7 +85,6 @@ public enum Lyrics: Codable, Hashable, Sendable {
 }
 
 public extension Array where Element == LyricLine {
-    /** Index of the line playing at [positionMs], or -1 before the first one. */
     func activeIndex(_ positionMs: Int64) -> Int {
         var lo = 0, hi = count - 1, found = -1
         while lo <= hi {
@@ -101,7 +95,6 @@ public extension Array where Element == LyricLine {
     }
 }
 
-/** LRC, including the enhanced `<mm:ss.xx>` word tags some sources carry. */
 public enum LrcParser {
     static let lineTag = try! NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#)
     static let wordTag = try! NSRegularExpression(pattern: #"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>"#)
@@ -118,16 +111,11 @@ public enum LrcParser {
             let tags = leadingTags(in: l)
             guard let last = tags.last else { continue }
             let tail = l.substring(from: last.range.location + last.range.length)
-            // Stray line tags inside the text carry no meaning for display.
             let text = lineTag.stringByReplacingMatches(in: tail, range: NSRange(location: 0, length: (tail as NSString).length), withTemplate: "")
-            // `[00:01.00][00:05.00]text`: one lyric shown at every listed time.
             for t in tags { raw.append((max(0, ms(t, in: l) - offset), raw.count, text)) }
         }
-        // Stable: equal timestamps keep their order in the file.
         raw.sort { $0.start != $1.start ? $0.start < $1.start : $0.order < $1.order }
 
-        // Several lines on one timestamp (often an original plus its translation)
-        // become one multi-line lyric instead of zero-length lines nobody sees.
         var grouped: [(start: Int64, bodies: [String])] = []
         for entry in raw {
             if let lastIndex = grouped.indices.last, grouped[lastIndex].start == entry.start {
@@ -154,14 +142,12 @@ public enum LrcParser {
                     parsedWords = parseWords(wordMatches, in: bodyNs, offset: offset, lineEndMs: end)
                 }
             }
-            if texts.isEmpty { continue } // an instrumental gap
-            // Word timings only describe a single line of text; drop them once lines merge.
+            if texts.isEmpty { continue }
             out.append(LyricLine(startMs: start, endMs: end, text: texts.joined(separator: "\n"), words: texts.count == 1 ? parsedWords : nil))
         }
         return out
     }
 
-    /** The run of `[mm:ss.xx]` tags at the very start of a line, allowing spaces between them. */
     private static func leadingTags(in line: NSString) -> [NSTextCheckingResult] {
         var tags: [NSTextCheckingResult] = []
         var cursor = 0
@@ -214,11 +200,6 @@ public enum LrcParser {
     }
 }
 
-/**
- * Turns a YouTube upload's title and channel into what a lyrics database
- * matches: "The Weeknd - Blinding Lights (Official Video)" by "TheWeekndVEVO"
- * becomes "Blinding Lights" by "The Weeknd". Same rules as on Android.
- */
 public enum TrackNameCleaner {
     static let noise = try! NSRegularExpression(
         pattern: #"\s*[(\[](?:[^)\]]*\b(?:official|lyrics?|lyric video|audio|video|visuali[sz]er|mv|m/v|hd|hq|4k|remaster(?:ed)?|explicit|clean|color coded|deluxe|bonus|mono|stereo|radio edit|(?:single|album) version)\b[^)\]]*)[)\]]"#,
@@ -230,7 +211,16 @@ public enum TrackNameCleaner {
     static let channelSuffix = try! NSRegularExpression(pattern: #"\s*(?:VEVO|- Topic|Official|Music)$"#, options: [.caseInsensitive])
     static let dash = try! NSRegularExpression(pattern: #"\s+[-–—]\s+"#)
 
+    static let quotesRegex = try! NSRegularExpression(pattern: #"\s*["“”]\s*"#)
+    static let spacesRegex = try! NSRegularExpression(pattern: #"\s+"#)
+    private static let cleanCacheLock = NSLock()
+    private nonisolated(unsafe) static var cleanCache: [String: (title: String, artist: String)] = [:]
+
     public static func clean(title: String, artist: String) -> (title: String, artist: String) {
+        let cacheKey = "\(title)\u{1F}\(artist)"
+        if let hit = cleanCacheLock.withLock({ cleanCache[cacheKey] }) {
+            return hit
+        }
         var t = replace(releaseSuffix, replace(noise, title))
         var a = replace(channelSuffix, artist.trimmingCharacters(in: .whitespaces)).trimmingCharacters(in: .whitespaces)
         let tn = t as NSString
@@ -247,10 +237,17 @@ public enum TrackNameCleaner {
         t = replace(feat, t)
         a = replace(feat, a)
         a = (a.components(separatedBy: ",").first ?? a).components(separatedBy: " & ").first?.trimmingCharacters(in: .whitespaces) ?? a
-        t = t.replacingOccurrences(of: #"\s*["“”]\s*"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        t = quotesRegex.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: " ")
+        t = spacesRegex.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: " ")
             .trimmingCharacters(in: .whitespaces)
-        return (t.isEmpty ? title.trimmingCharacters(in: .whitespaces) : t, a.isEmpty ? artist.trimmingCharacters(in: .whitespaces) : a)
+        let resolved = (t.isEmpty ? title.trimmingCharacters(in: .whitespaces) : t, a.isEmpty ? artist.trimmingCharacters(in: .whitespaces) : a)
+        cleanCacheLock.withLock {
+            if cleanCache.count >= 4_096 {
+                cleanCache.removeAll(keepingCapacity: true)
+            }
+            cleanCache[cacheKey] = resolved
+        }
+        return resolved
     }
 
     static func replace(_ re: NSRegularExpression, _ s: String) -> String {
@@ -258,11 +255,6 @@ public enum TrackNameCleaner {
     }
 }
 
-/**
- * Lyrics from LRCLIB (lrclib.net): free, keyless, mostly line-synced. The
- * exact match and the search by fields go out together; then a free-text
- * search; then the title alone, taking only a hit by the same artist.
- */
 public enum Lrclib {
     static let base = "https://lrclib.net/api"
     static let userAgent = "OpenTune iOS (https://github.com/justshivv/Opentune)"
@@ -291,11 +283,6 @@ public enum Lrclib {
         return plain
     }
 
-    /**
-     * Every usable LRCLIB match for a track, best first: synced results closest in
-     * length, then plain ones, then instrumental markers. Used to let the listener
-     * pick a different version when the automatic match is wrong.
-     */
     public static func candidates(title: String, artist: String, durationMs: Int64, session: URLSession = .shared) async throws -> [LyricsCandidate] {
         let cleaned = TrackNameCleaner.clean(title: title, artist: artist)
         async let byFields: JSON? = try? request("search", ["track_name": cleaned.title, "artist_name": cleaned.artist], session)
@@ -305,7 +292,6 @@ public enum Lrclib {
         return rankCandidates(merged.compactMap { candidate(from: $0, durationMs: durationMs) }, durationMs: durationMs)
     }
 
-    /** De-duplicates by LRCLIB id and orders synced → plain → instrumental, each by closeness in length. */
     public static func rankCandidates(_ items: [LyricsCandidate], durationMs: Int64) -> [LyricsCandidate] {
         var seen = Set<Int>()
         let unique = items.filter { seen.insert($0.id).inserted }
@@ -340,7 +326,6 @@ public enum Lrclib {
         )
     }
 
-    /** The synced result closest in length (within 2 s, else within 8 s), else the closest plain one. */
     static func pick(_ results: JSON?, durationS: Double) -> JSON? {
         let all = results?.arrayValue ?? []
         func gap(_ o: JSON) -> Double { durationS <= 0 ? 0 : abs((o["duration"]?.doubleValue ?? durationS) - durationS) }
@@ -349,7 +334,6 @@ public enum Lrclib {
         return synced.first { gap($0) <= closeS } ?? synced.first ?? near.first { !($0.s("plainLyrics") ?? "").isEmpty }
     }
 
-    /** Results whose artist matches loosely: one name inside the other, ignoring case, accents and punctuation. */
     static func sameArtist(_ results: JSON?, _ artist: String) -> JSON {
         let want = loose(artist)
         guard want.count >= 2 else { return .array([]) }
@@ -376,15 +360,24 @@ public enum Lrclib {
     }
 
     static func request(_ path: String, _ params: [String: String], _ session: URLSession) async throws -> JSON? {
-        var c = URLComponents(string: "\(base)/\(path)")!
+        guard var c = URLComponents(string: "\(base)/\(path)") else { return nil }
         c.queryItems = params.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-        var request = URLRequest(url: c.url!, timeoutInterval: 10)
+        guard let targetURL = c.url else { return nil }
+        var request = URLRequest(url: targetURL, timeoutInterval: 10)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         for attempt in 0...2 {
+            try Task.checkCancellation()
+            try await ProviderRateLimiter.lrclib.acquire(interactive: attempt == 0)
             let (data, response) = try await session.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let http = response as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
             if code == 404 { return nil }
             if code == 429 || code >= 500 {
+                if code == 429 {
+                    await ProviderRateLimiter.lrclib.noteRateLimited(
+                        retryAfter: RetryPolicy.parseRetryAfter(http?.value(forHTTPHeaderField: "Retry-After"))
+                    )
+                }
                 if attempt == 2 { throw Innertube.Failure.badResponse(code) }
                 try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 900_000_000)
                 continue
@@ -395,7 +388,6 @@ public enum Lrclib {
     }
 }
 
-/** One LRCLIB result offered as an alternative version of a track's lyrics. */
 public struct LyricsCandidate: Hashable, Identifiable, Sendable {
     public var id: Int
     public var trackName: String
@@ -404,7 +396,6 @@ public struct LyricsCandidate: Hashable, Identifiable, Sendable {
     public var durationS: Double?
     public var isInstrumental: Bool
     public var lyrics: Lyrics?
-    /** The raw LRC (or plain text) as published, to apply through the custom-lyrics path. */
     public var lrcText: String?
 
     public init(
@@ -427,11 +418,9 @@ public struct LyricsCandidate: Hashable, Identifiable, Sendable {
     }
 }
 
-/**
- * Bounded memory + disk cache for lyrics, with stale request cancellation
- * when track changes occur rapidly.
- */
 public actor LyricsCache {
+    public static let shared = LyricsCache(useDisposableDefaultDirectory: true)
+
     private struct CacheEntry: Codable {
         var lyrics: Lyrics
         var cachedAt: Date
@@ -441,12 +430,17 @@ public actor LyricsCache {
     private var accessOrder: [String] = []
     private let maxMemoryEntries: Int
     private let maxDiskEntries: Int
+    private let maxDiskBytes: Int64
     private let diskDirectory: URL?
-    private var activeTask: (videoId: String, task: Task<Lyrics?, Error>)?
+    private var inFlight: [String: Task<Lyrics?, Error>] = [:]
+    private var hits: Int64 = 0
+    private var misses: Int64 = 0
+    private var evictions: Int64 = 0
 
-    public init(directory: URL? = nil, maxMemoryEntries: Int = 100, maxDiskEntries: Int = 250) {
+    public init(directory: URL? = nil, maxMemoryEntries: Int = 100, maxDiskEntries: Int = 400, maxDiskBytes: Int64 = 20 * 1024 * 1024) {
         self.maxMemoryEntries = max(1, maxMemoryEntries)
         self.maxDiskEntries = max(1, maxDiskEntries)
+        self.maxDiskBytes = max(65_536, maxDiskBytes)
         if let directory {
             let folder = directory.appendingPathComponent("LyricsCache", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -456,17 +450,55 @@ public actor LyricsCache {
         }
     }
 
+    private init(useDisposableDefaultDirectory: Bool) {
+        self.maxMemoryEntries = CachePolicy.lyrics.maxMemoryEntries
+        self.maxDiskEntries = CachePolicy.lyrics.maxDiskEntries
+        self.maxDiskBytes = CachePolicy.lyrics.maxDiskBytes
+        if useDisposableDefaultDirectory {
+            let folder = OpenTuneCacheLocations.directory(for: .lyrics)
+            Self.migrateLegacyLyricsIfNeeded(to: folder)
+            self.diskDirectory = folder
+        } else {
+            self.diskDirectory = nil
+        }
+    }
+
+    private static func migrateLegacyLyricsIfNeeded(to destination: URL) {
+        let legacy = OpenTuneCacheLocations.authoritativeRoot.appendingPathComponent("LyricsCache", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: legacy.path),
+              let files = try? FileManager.default.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else {
+            return
+        }
+        for file in files {
+            let target = destination.appendingPathComponent(file.lastPathComponent)
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try? FileManager.default.moveItem(at: file, to: target)
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        try? FileManager.default.removeItem(at: legacy)
+    }
+
     public func get(videoId: String) -> Lyrics? {
         if let entry = memory[videoId] {
             touch(videoId)
+            hits += 1
             return entry.lyrics
         }
         guard let url = diskURL(for: videoId),
               let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(CacheEntry.self, from: data) else {
+            misses += 1
+            return nil
+        }
+        if Date().timeIntervalSince(entry.cachedAt) > CachePolicy.lyrics.staleTTL {
+            try? FileManager.default.removeItem(at: url)
+            misses += 1
             return nil
         }
         insertMemory(entry, for: videoId)
+        hits += 1
         return entry.lyrics
     }
 
@@ -487,9 +519,14 @@ public actor LyricsCache {
         }
     }
 
-    public func clear() {
+    public func purgeMemory() {
+        evictions += Int64(memory.count)
         memory.removeAll()
         accessOrder.removeAll()
+    }
+
+    public func clear() {
+        purgeMemory()
         cancelActiveFetch()
         if let diskDirectory,
            let files = try? FileManager.default.contentsOfDirectory(at: diskDirectory, includingPropertiesForKeys: nil) {
@@ -500,14 +537,34 @@ public actor LyricsCache {
     }
 
     public func cancelActiveFetch() {
-        activeTask?.task.cancel()
-        activeTask = nil
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
     }
 
-    /**
-     * Fetches lyrics for [videoId], cancelling any previous in-flight request for a
-     * different track so stale responses never overwrite or delay the current track.
-     */
+    public func metrics() -> CacheCategoryMetrics {
+        let urls = diskDirectory.flatMap {
+            try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles)
+        } ?? []
+        let diskBytes = urls.reduce(Int64(0)) { sum, url in
+            sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        let approxMemoryBytes = memory.values.reduce(Int64(0)) { sum, item in
+            sum + Int64(item.lyrics.fullText.utf8.count + 64)
+        }
+        return CacheCategoryMetrics(
+            category: .lyrics,
+            memoryEntries: memory.count,
+            memoryBytes: approxMemoryBytes,
+            diskEntries: urls.count,
+            diskBytes: diskBytes,
+            hits: hits,
+            misses: misses,
+            evictions: evictions
+        )
+    }
+
     public func fetch(
         videoId: String,
         title: String,
@@ -518,11 +575,8 @@ public actor LyricsCache {
         if let cached = get(videoId: videoId) {
             return cached
         }
-        if let current = activeTask, current.videoId != videoId {
-            current.task.cancel()
-            activeTask = nil
-        } else if let current = activeTask, current.videoId == videoId {
-            return try await current.task.value
+        if let existing = inFlight[videoId] {
+            return try await existing.value
         }
 
         let task = Task<Lyrics?, Error> {
@@ -531,21 +585,17 @@ public actor LyricsCache {
             try Task.checkCancellation()
             return fetched
         }
-        activeTask = (videoId, task)
+        inFlight[videoId] = task
 
         do {
             let result = try await task.value
-            if activeTask?.videoId == videoId {
-                activeTask = nil
-            }
+            inFlight.removeValue(forKey: videoId)
             if let result {
                 set(result, for: videoId)
             }
             return result
         } catch {
-            if activeTask?.videoId == videoId {
-                activeTask = nil
-            }
+            inFlight.removeValue(forKey: videoId)
             throw error
         }
     }
@@ -556,6 +606,7 @@ public actor LyricsCache {
         while accessOrder.count > maxMemoryEntries {
             let evicted = accessOrder.removeFirst()
             memory.removeValue(forKey: evicted)
+            evictions += 1
         }
     }
 
@@ -571,22 +622,33 @@ public actor LyricsCache {
         return diskDirectory.appendingPathComponent("\(safe).json")
     }
 
-    private func pruneDiskIfNeeded() {
+    public func pruneDiskIfNeeded() {
         guard let diskDirectory,
               let urls = try? FileManager.default.contentsOfDirectory(
                   at: diskDirectory,
-                  includingPropertiesForKeys: [.contentModificationDateKey],
+                  includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
                   options: .skipsHiddenFiles
-              ),
-              urls.count > maxDiskEntries else { return }
+              ) else { return }
 
-        let sorted = urls.sorted { lhs, rhs in
-            let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return d1 < d2
+        var records: [(url: URL, date: Date, size: Int64)] = []
+        var totalBytes: Int64 = 0
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let size = Int64(values?.fileSize ?? 0)
+            totalBytes += size
+            records.append((url, values?.contentModificationDate ?? .distantPast, size))
         }
-        for url in sorted.prefix(urls.count - maxDiskEntries) {
-            try? FileManager.default.removeItem(at: url)
+        guard records.count > maxDiskEntries || totalBytes > maxDiskBytes else { return }
+        records.sort { $0.date < $1.date }
+        var remainingCount = records.count
+        var remainingBytes = totalBytes
+        for record in records {
+            guard remainingCount > maxDiskEntries || remainingBytes > maxDiskBytes else { break }
+            if (try? FileManager.default.removeItem(at: record.url)) != nil {
+                remainingCount -= 1
+                remainingBytes = max(0, remainingBytes - record.size)
+                evictions += 1
+            }
         }
     }
 }

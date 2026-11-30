@@ -2,8 +2,6 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/// Lock Screen + Dynamic Island presentation of the sleep-timer Live Activity started by the app's
-/// `LiveActivityController`. The countdown is drawn by the system (`Text(timerInterval:)`).
 @available(iOS 16.2, *)
 struct SleepTimerLiveActivity: Widget {
     var body: some WidgetConfiguration {
@@ -66,16 +64,12 @@ struct SleepTimerLiveActivity: Widget {
 
 @available(iOS 16.1, *)
 extension PlaybackActivityAttributes.ContentState {
-    /// The user's accent preset for this activity, falling back to crimson
-    /// when the activity predates the accent field or the preset couldn't be
-    /// resolved — mirrors `WidgetStyle.accent(for:)` for widgets.
     var accent: Color {
         guard let rgb = accentRGB else { return WidgetStyle.accent }
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 }
 
-/// System-rendered countdown to the sleep time, or a static label for end-of-song timers.
 @available(iOS 16.2, *)
 struct SleepCountdownLabel: View {
     let state: PlaybackActivityAttributes.ContentState
@@ -106,8 +100,6 @@ struct SleepTimerLockScreenView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                // The text reads in the primary color on the dark translucent
-                // canvas; only the moon glyph keeps the accent.
                 Label {
                     Text(state.sleepAtSongEnd ? "Stops after this song" : "Music stops in")
                         .foregroundStyle(.primary)

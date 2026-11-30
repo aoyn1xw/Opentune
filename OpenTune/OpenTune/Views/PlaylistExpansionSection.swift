@@ -1,19 +1,6 @@
 import OpenTuneCore
 import SwiftUI
 
-/**
- * "Add to {playlistName}": five real catalogue tracks the playlist doesn't
- * already have, recommended by Library Intelligence from the playlist's own
- * artists, description and listening history. Add persists immediately;
- * Refresh shows five new ones and never repeats a song shown this session.
- * Alternate versions of tracks already in the playlist (same title and
- * artist, different recording) are never suggested.
- *
- * The results come from `PlaylistSuggestionStore`, which generates them at
- * app start and keeps them on disk — so they are on screen with the playlist,
- * not after a spinner. The section only asks for generation itself when the
- * store has nothing left to show.
- */
 struct PlaylistExpansionSection: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var suggestions: PlaylistSuggestionStore
@@ -21,9 +8,7 @@ struct PlaylistExpansionSection: View {
 
     let playlistId: String
 
-    /** Songs added from this section this visit: they stay listed, marked as added. */
     @State private var addedIds: Set<String> = []
-    /** Songs Refresh moved past this visit: never shown again. */
     @State private var dismissedIds: Set<String> = []
 
     private var playlist: LocalPlaylist? { library.playlist(playlistId) }
@@ -70,8 +55,6 @@ struct PlaylistExpansionSection: View {
             }
             .listRowBackground(Color.clear)
             .task(id: playlistId) {
-                // Normally already generated at launch. This covers a playlist
-                // made since, or one whose remembered results are used up.
                 if suggestions.candidates(for: playlist, excluding: dismissedIds).count < PlaylistSuggestionStore.pageSize {
                     await suggestions.generate(for: playlistId, merge: .append)
                 }
@@ -113,11 +96,8 @@ struct PlaylistExpansionSection: View {
         guard library.add(song, to: playlistId) else { return }
         addedIds.insert(song.videoId)
         Haptics.notification(.success)
-        // The row stays visible as "Added" this session; the playlist's count
-        // and duration update live because LocalPlaylistView reads the library.
     }
 
-    /** Moves past the five on screen. When the remembered pool runs low, asks for more with the next prompt variant. */
     private func refresh(_ visible: [Song]) {
         Haptics.selection()
         dismissedIds.formUnion(visible.map(\.videoId))

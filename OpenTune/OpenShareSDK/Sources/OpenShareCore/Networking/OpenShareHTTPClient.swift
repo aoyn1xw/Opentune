@@ -3,18 +3,9 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/**
- * HTTPS client with timeouts, bounded concurrency, retry with backoff and `Retry-After` handling.
- *
- * Redirects are never followed automatically: `send` returns a 3xx response to its caller
- * (so an `Authorization` header can't be forwarded to another host), and `fetch` follows
- * them by hand, validating each hop.
- */
 public actor OpenShareHTTPClient {
-    /** Waits the given number of seconds; injected so tests don't really wait. */
     public typealias Sleeper = @Sendable (TimeInterval) async throws -> Void
 
-    /** Longest any single request may take, in seconds. */
     public static let maxRequestTimeout: TimeInterval = 30
 
     private let session: URLSession
@@ -36,15 +27,6 @@ public actor OpenShareHTTPClient {
         self.sleep = sleep
     }
 
-    /**
-     * Sends [request], which must be https to a host in [allowedHosts] (default port, no credentials in the URL).
-     *
-     * 408, 429, 5xx and transient connection errors are retried per the policy. A 429 whose
-     * `Retry-After` is at most `policy.maxRetryAfter` is waited out; otherwise
-     * `OpenShareError.rateLimited(retryAfterSeconds:)` is thrown. Any other status — and a 408/5xx
-     * that outlived its retries — is returned for the caller to map (401, 403, 404…).
-     * Throws `OpenShareError`; cancellation surfaces as `CancellationError`.
-     */
     public func send(_ request: URLRequest, allowedHosts: Set<String>) async throws -> (data: Data, response: HTTPURLResponse) {
         guard let url = request.url else { throw OpenShareError.invalidURL(reason: "The request has no address.") }
         if let problem = OpenShareLinkSyntax.hopProblem(url) {
@@ -101,16 +83,6 @@ public actor OpenShareHTTPClient {
         }
     }
 
-    /**
-     * Downloads a small public resource such as playlist artwork. Https only; no cookies,
-     * credentials or `Authorization` header are sent; redirects are followed by hand (https only,
-     * at most `OpenShareLimits.maxRedirects`). Only a 2xx body of at most [maxBytes] is returned;
-     * a longer one throws `OpenShareError.fileTooLarge`.
-     *
-     * Every hop — the first URL and each redirect target — must be on a host in
-     * [allowedHostSuffixes] (the host itself or a subdomain; defaults to the artwork hosts in
-     * `OpenShareArtworkHosts`). A hop anywhere else throws `.invalidURL` before it is requested.
-     */
     public func fetch(_ url: URL, maxBytes: Int, allowedHostSuffixes: [String] = OpenShareArtworkHosts.allowedSuffixes) async throws -> Data {
         var current = url
         var seen: Set<String> = []
@@ -162,8 +134,6 @@ public actor OpenShareHTTPClient {
         throw OpenShareError.network("The download was redirected too many times.")
     }
 
-    // MARK: Concurrency
-
     private func acquire() async {
         if inFlight < maxConcurrentRequests {
             inFlight += 1
@@ -176,7 +146,6 @@ public actor OpenShareHTTPClient {
         if waiters.isEmpty {
             inFlight -= 1
         } else {
-            // The slot passes straight to the next waiter.
             waiters.removeFirst().resume()
         }
     }
@@ -191,7 +160,6 @@ public actor OpenShareHTTPClient {
 
     private static func mapTransport(_ error: any Error) -> OpenShareError {
         if error is OpenShareTransport.NotHTTP { return .network("The service sent a response that couldn't be read.") }
-        // Never echo an underlying error's text: it can contain the request URL.
         return OpenShareError.wrap(error) { _ in .network("Couldn't reach the service. Try again.") }
     }
 }

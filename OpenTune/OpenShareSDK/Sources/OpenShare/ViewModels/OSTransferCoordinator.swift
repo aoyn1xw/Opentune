@@ -3,37 +3,24 @@ import Foundation
 import OpenShareCore
 import SwiftUI
 
-/**
- * Owns one presentation of the official transfer flow: the link screen's input state, the
- * engine for the transfer it starts, and which of the three screens is showing. The screen is
- * always derived from the transfer's real state; views never choose it.
- */
 @MainActor
 final class OSTransferCoordinator: ObservableObject {
     enum Screen: Equatable {
         case link, progress, finished
     }
 
-    /** The optional playlist preview under the URL field. */
     enum Preview: Equatable {
         case none
         case loading
         case loaded(OpenSharePlaylistSummary)
-        /** The provider needs the user to sign in before anything can be read. */
         case needsAuthorization(OpenShareProviderID)
-        /** No preview, with the reason; the transfer may still be attempted unless `blocksTransfer`. */
         case unavailable(message: String, blocksTransfer: Bool)
     }
 
-    /** The cover the user wants for the new playlist. */
     enum ArtworkChoice: Equatable {
-        /** The source playlist's cover where available, otherwise none. */
         case automatic
-        /** A picked image, already cropped and scaled. */
         case custom(Data)
     }
-
-    // MARK: Link screen
 
     @Published var urlText: String = "" {
         didSet { if urlText != oldValue { urlChanged() } }
@@ -45,11 +32,8 @@ final class OSTransferCoordinator: ObservableObject {
     @Published private(set) var isStarting = false
     @Published var startError: String?
     @Published private(set) var resumable: [OpenShareTransferSession] = []
-    /** The playlist read from a file, when the flow was opened with one. */
     @Published private(set) var fileDocument: OpenShareDocument?
     @Published private(set) var fileWarnings: [String] = []
-
-    // MARK: Progress and results
 
     @Published private(set) var screen: Screen = .link
     @Published private(set) var session: OpenShareTransferSession?
@@ -63,10 +47,8 @@ final class OSTransferCoordinator: ObservableObject {
     @Published var followsActive = true
     @Published private(set) var activeRowID: String?
     @Published private(set) var result: OpenShareTransferResult?
-    /** Items being retried or resolved one at a time from the results screen. */
     @Published private(set) var busyItemIDs: Set<String> = []
     @Published var actionError: String?
-    /** The cover picked for this transfer, kept for the progress and results headers. */
     @Published private(set) var customArtworkData: Data?
 
     let configuration: OpenShareConfiguration
@@ -77,6 +59,9 @@ final class OSTransferCoordinator: ObservableObject {
     private var eventsTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var visibleRefreshTask: Task<Void, Never>?
+    private var countsCoalesceTask: Task<Void, Never>?
+    private var stagedCounts: OpenShareTransferCounts?
+    private var stagedActiveRowID: String?
     private var rowsByID: [String: OSQueueRow] = [:]
     private var deliveredCompletion = false
     private var showsProgressForRun = true
@@ -91,16 +76,13 @@ final class OSTransferCoordinator: ObservableObject {
     }
 
     deinit {
-        // The events task is left running: it delivers the completion of a transfer that outlives this interface.
         previewTask?.cancel()
         visibleRefreshTask?.cancel()
+        countsCoalesceTask?.cancel()
     }
-
-    // MARK: - Derived state
 
     var destinationName: String { configuration.destination.identity.displayName }
 
-    /** The name a provider gives itself, falling back to the identifier's for providers that aren't registered. */
     func providerName(_ id: OpenShareProviderID) -> String {
         client.provider(for: id)?.displayName ?? id.displayName
     }
@@ -118,13 +100,11 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    /** The validation message under the URL field; nil while the field is empty or valid. */
     var urlError: String? {
         if case let .invalid(error) = detection { return error.userMessage }
         return nil
     }
 
-    /** The source playlist's own name, once known. */
     var sourcePlaylistName: String? {
         if let fileDocument { return fileDocument.playlist.title.isEmpty ? nil : fileDocument.playlist.title }
         if case let .loaded(summary) = preview { return summary.title }
@@ -155,16 +135,12 @@ final class OSTransferCoordinator: ObservableObject {
         return "Supports \(ListFormatter.localizedString(byJoining: names)) playlist links."
     }
 
-    /** The playlist name shown in headers: the destination's, the user's, or the source's. */
     var displayPlaylistName: String {
         session?.resolvedPlaylistName ?? sourcePlaylistName ?? "Playlist"
     }
 
     var isRunning: Bool { session?.status == .running }
 
-    // MARK: - Opening
-
-    /** Applies what the view was opened with. Called once. */
     func open(_ source: OpenShareTransferSource) async {
         switch source {
         case .none:
@@ -219,7 +195,6 @@ final class OSTransferCoordinator: ObservableObject {
                     result = stored
                     screen = .finished
                 } else {
-                    // It finished, but the application was never told (the app closed first): tell it now, once.
                     finish(with: stored)
                 }
             } else {
@@ -232,18 +207,14 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Link input
-
     func clearURL() {
         urlText = ""
     }
 
-    /** Restores automatic naming. */
     func clearName() {
         nameText = ""
     }
 
-    /** Puts the source playlist's name into the field so it can be edited. */
     func editSourceName() {
         if let sourcePlaylistName { nameText = sourcePlaylistName }
     }
@@ -259,7 +230,6 @@ final class OSTransferCoordinator: ObservableObject {
         case .playlist, .shortLink:
             preview = .loading
             previewTask = Task { [weak self] in
-                // Wait for typing to pause before asking the provider.
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard !Task.isCancelled else { return }
                 await self?.loadPreview(for: input)
@@ -292,7 +262,6 @@ final class OSTransferCoordinator: ObservableObject {
             case .authorizationRequired(let provider):
                 outcome = .needsAuthorization(provider)
             default:
-                // Transient: the preview is optional, the transfer can still be tried.
                 outcome = .unavailable(message: mapped.userMessage, blocksTransfer: false)
             }
         }
@@ -300,7 +269,6 @@ final class OSTransferCoordinator: ObservableObject {
         preview = outcome
     }
 
-    /** Signs in to the detected provider from the preview area, then loads the preview. */
     func connectProvider() async {
         guard let provider = detectedProvider else { return }
         do {
@@ -313,9 +281,6 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Starting
-
-    /** Validates, authorizes when needed, and hands the transfer to the engine. The screen follows the engine from then on. */
     func startTransfer() async {
         guard canStart, engine == nil else { return }
         isStarting = true
@@ -361,13 +326,10 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    /** Opens an interrupted transfer listed on the link screen and continues it. */
     func resume(_ session: OpenShareTransferSession) async {
         guard engine == nil else { return }
         await restore(session.id)
     }
-
-    // MARK: - Engine events
 
     private func attach(_ engine: TransferEngine) {
         self.engine = engine
@@ -381,7 +343,6 @@ final class OSTransferCoordinator: ObservableObject {
                     self.handle(event)
                     continue
                 }
-                // The interface is gone but the transfer isn't: the application still hears how it ended, once.
                 if case let .finished(result) = event {
                     if await engine.session.completionDelivered {
                         configuration.onResultUpdated?(result)
@@ -408,17 +369,42 @@ final class OSTransferCoordinator: ObservableObject {
                 screen = .progress
             }
         case let .item(item, newCounts):
-            counts = newCounts
+            stagedCounts = newCounts
             if let row = rowsByID[item.id] {
                 let stateChanged = row.item.state != item.state
                 row.update(item)
-                if item.state == .inProgress { activeRowID = item.id }
+                if item.state == .inProgress { stagedActiveRowID = item.id }
                 if stateChanged, filter != .all { scheduleVisibleRefresh() }
             }
+            scheduleCountsPublish()
         case let .retrieval(progress):
             retrieval = progress
         case let .finished(newResult):
+            flushStagedProgress()
             finish(with: newResult)
+        }
+    }
+
+    private func scheduleCountsPublish() {
+        guard countsCoalesceTask == nil else { return }
+        countsCoalesceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.countsCoalesceTask = nil
+            self.flushStagedProgress()
+        }
+    }
+
+    private func flushStagedProgress() {
+        countsCoalesceTask?.cancel()
+        countsCoalesceTask = nil
+        if let pendingCounts = stagedCounts {
+            stagedCounts = nil
+            if counts != pendingCounts { counts = pendingCounts }
+        }
+        if let pendingActive = stagedActiveRowID {
+            stagedActiveRowID = nil
+            if activeRowID != pendingActive { activeRowID = pendingActive }
         }
     }
 
@@ -441,7 +427,6 @@ final class OSTransferCoordinator: ObservableObject {
         visibleRows = filter == .all ? rows : rows.filter { filter.includes($0.item.state) }
     }
 
-    /** Filtered lists change as songs change state; refresh them a few times a second, not once per song. */
     private func scheduleVisibleRefresh() {
         guard visibleRefreshTask == nil else { return }
         visibleRefreshTask = Task { [weak self] in
@@ -470,24 +455,17 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Commands
-
     func cancelTransfer() {
         guard let engine else { return }
         Task { await engine.cancel() }
     }
 
-    /**
-     * Runs every failed (and, after a cancellation, unprocessed) song again. During a run the failed
-     * songs rejoin the live queue; afterwards a new run starts and the progress screen shows it.
-     */
     func retryFailed() async {
         guard let engine else { return }
         showsProgressForRun = true
         await run { try await engine.retryFailed() }
     }
 
-    /** Runs one failed song again: in the live queue during a run, otherwise without leaving the results screen. */
     func retry(itemID: String) async {
         guard let engine else { return }
         if isRunning {
@@ -500,7 +478,6 @@ final class OSTransferCoordinator: ObservableObject {
         await run { try await engine.retry(itemID: itemID) }
     }
 
-    /** Commits the catalog track the user picked for a song that wasn't matched. */
     func resolve(itemID: String, with track: OpenShareCatalogTrack) async {
         guard let engine, busyItemIDs.isEmpty else { return }
         showsProgressForRun = false
@@ -519,12 +496,10 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
-    /** The queue item behind a failed track on the results screen. */
     func item(id: String) -> OpenShareTransferItem? {
         rowsByID[id]?.item
     }
 
-    /** Encodes the transfer's playlist for "Export Open Share File". */
     func exportDocument(as format: OpenShareFileFormat) async throws -> OpenShareEncodedFile {
         guard let session else { throw OpenShareError.invalidState("There is nothing to export yet.") }
         if let url = await client.documentURL(forTransfer: session.id) {
@@ -533,21 +508,15 @@ final class OSTransferCoordinator: ObservableObject {
         throw OpenShareError.storage("The Open Share file for this transfer is no longer stored.")
     }
 
-    /** Whether the generated document may be exported (it is kept, and the provider allows retaining it). */
     var canExportDocument: Bool {
         configuration.capabilities.contains(.documentExport) && result?.documentURL != nil
     }
 
-    /** A plain-text account of the result for "Share Transfer Report". */
     var transferReport: String {
         guard let result else { return "" }
         return OSTransferReport.text(for: result, source: providerName(result.sourceProvider), destination: destinationName)
     }
 
-    /**
-     * Called when the interface is dismissed. A provider that only permits metadata for the duration
-     * of a transfer has its checkpoint removed once the transfer has fully succeeded.
-     */
     func interfaceDismissed() {
         guard let session, session.status == .completed,
               client.provider(for: session.provider)?.metadataRetention == .transferOnly else { return }
@@ -556,7 +525,6 @@ final class OSTransferCoordinator: ObservableObject {
     }
 }
 
-/** The shareable text report of a finished transfer. */
 enum OSTransferReport {
     static func text(for result: OpenShareTransferResult, source: String, destination: String) -> String {
         var lines: [String] = []

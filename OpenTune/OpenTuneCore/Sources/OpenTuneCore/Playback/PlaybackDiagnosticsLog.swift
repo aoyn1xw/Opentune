@@ -1,66 +1,29 @@
 import Foundation
 
-/**
- * One playback event for the persisted diagnostics log: what happened, when,
- * and to which song. The log exists so a "the music stopped by itself" report
- * can be diagnosed from the app instead of guessed at: every stall, stream
- * failure, recovery attempt, interruption and unexpected stop is recorded
- * with its cause, in order.
- *
- * How the Diagnostics destination reads it (no new UI was built for this):
- * - `PlaybackDiagnosticsLog.shared.recentEvents(limit:)` — the full persisted
- *   history (newest last), safe to call from any thread.
- * - `Player.playbackDiagnosticsEvents` — a `@Published` in-memory mirror of
- *   the current session's events (newest last, capped at 100), for SwiftUI.
- * - `PlaybackDiagnosticsLog.shared.clear()` — wipes the persisted log.
- */
 public struct PlaybackDiagnosticsEvent: Codable, Sendable, Identifiable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
-        /** A track finished loading and started (stream or local file). */
         case trackLoaded
-        /** The current track played to its end. */
         case trackEnded
-        /** The listener moved in the queue (next / previous / jump / radio advance). */
         case queueTransition
-        /** Playback stalled waiting for data. */
         case buffering
-        /** A stall cleared on its own, without a reload. */
         case stallRecovered
-        /** The playing item failed (expired stream, bad data, item error). */
         case streamFailed
-        /** A stream lookup failed while loading a track (one attempt). */
         case streamLoadFailed
-        /** A stream lookup failed on every attempt; the song was skipped or playback stopped. */
         case streamLoadExhausted
-        /** A recovery was attempted (re-resolve, nudge, engine restart). */
         case recoveryAttempt
-        /** Playback stopped after every recovery was exhausted, or stopped with songs still available. */
         case unexpectedStop
-        /** An audio interruption (call, Siri, alarm) began. */
         case interruptionBegan
-        /** An audio interruption ended, with the resume decision. */
         case interruptionEnded
-        /** The playback audio session could not be configured or activated. */
         case sessionActivationFailed
-        /** The audio engine failed to start (route change, media-services reset). */
         case engineStartFailed
-        /** The audio engine restarted after a failed start. */
         case engineStartRecovered
-        /** The audio engine could not be restarted after every attempt. */
         case engineStartExhausted
-        /** Autoplay radio added songs to the queue. */
         case radioAppended
-        /** An autoplay radio fetch failed. */
         case radioFailed
-        /** An autoplay radio fetch returned no new songs. */
         case radioEmpty
-        /** A pending end-of-queue radio advance was dropped because the listener moved on. */
         case radioAdvanceSkipped
-        /** The default sleep timer from Settings started with a new listening session. */
         case sleepTimerApplied
-        /** The sleep timer fired and stopped playback. */
         case sleepTimerFired
-        /** Media services were reset; the player rebuilt its pipeline. */
         case mediaServicesReset
     }
 
@@ -70,9 +33,7 @@ public struct PlaybackDiagnosticsEvent: Codable, Sendable, Identifiable, Equatab
     public var songTitle: String?
     public var songArtist: String?
     public var videoId: String?
-    /** Short human-readable summary, e.g. "Stream lookup failed (attempt 1/3)". */
     public var message: String
-    /** Supporting detail (error text, attempt counts, resume decision). Never contains credentials. */
     public var detail: String?
 
     public init(
@@ -96,22 +57,9 @@ public struct PlaybackDiagnosticsEvent: Codable, Sendable, Identifiable, Equatab
     }
 }
 
-/**
- * The persisted playback-diagnostics log. Events are appended as JSON lines
- * to `playback-diagnostics.jsonl` in Application Support/OpenTune (the same
- * directory `LibraryStore` keeps `library.json` in), so they survive
- * relaunches. The file is capped (last 500 events, ~512 KB); older events
- * are dropped, never the newest ones.
- *
- * Thread-safe: every call is safe from any thread, including the main actor.
- * Writes go through a private serial queue so playback is never blocked on
- * disk I/O. `record` never throws and never crashes the caller — a logging
- * failure is silently dropped rather than taking playback down with it.
- */
 public final class PlaybackDiagnosticsLog: @unchecked Sendable {
     public static let shared = PlaybackDiagnosticsLog()
 
-    /** The persisted log file. */
     public let fileURL: URL
 
     private let queue = DispatchQueue(label: "com.opentune.playback-diagnostics", qos: .utility)
@@ -131,7 +79,6 @@ public final class PlaybackDiagnosticsLog: @unchecked Sendable {
         self.events = Self.loadRecentEvents(from: fileURL, limit: Self.maxEvents)
     }
 
-    /** Appends [event] to the in-memory log and to the file. Never throws. */
     public func record(_ event: PlaybackDiagnosticsEvent) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -152,12 +99,10 @@ public final class PlaybackDiagnosticsLog: @unchecked Sendable {
         }
     }
 
-    /** The most recent events, oldest first, up to [limit]. Safe from any thread. */
     public func recentEvents(limit: Int = 100) -> [PlaybackDiagnosticsEvent] {
         queue.sync { Array(events.suffix(max(0, limit))) }
     }
 
-    /** Wipes the in-memory log and deletes the persisted file. */
     public func clear() {
         queue.sync {
             events.removeAll()

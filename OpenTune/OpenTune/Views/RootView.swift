@@ -3,9 +3,6 @@ import OpenShare
 import SwiftUI
 import UIKit
 
-/// Primary top-level tabs in OpenTune: exactly three (spec part 2 §6).
-/// Search is not a tab; it opens from Discover's toolbar, the keyboard shortcut,
-/// Shortcuts, or a deep link.
 enum AppTab: String, CaseIterable, Identifiable {
     case home
     case discover
@@ -17,11 +14,9 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /** Destinations in the tab bar; the rest live in the iPad sidebar and in Library / toolbar links. */
     static let primary: [AppTab] = [.home, .discover, .library]
     static let secondary: [AppTab] = [.recentlyPlayed, .downloads, .statistics, .settings]
 
-    /** The Library section a secondary destination opens, if it is one. */
     var librarySection: LibraryView.Tab? {
         switch self {
         case .recentlyPlayed: return .recentlyPlayed
@@ -57,7 +52,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 }
 
 struct RootView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var openShare: OpenShareCenter
     @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
@@ -66,15 +61,9 @@ struct RootView: View {
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "system"
     @State private var selectedTab: AppTab
     @State private var didRestoreSession = false
-    /** The single sheet router: one sheet at a time, last request wins, no races
-        between competing `.sheet` modifiers (the old code stacked four). */
     @State private var activeSheet: RootSheet?
-    /** Search covers the whole screen, so it has its own flag instead of a case in the sheet router. */
     @State private var showingSearch = false
 
-    /// Every sheet RootView can present. The player id is constant on purpose: the lyrics
-    /// flag only matters at presentation time, matching the old behavior where asking for
-    /// lyrics while the player was already up changed nothing.
     private enum RootSheet: Identifiable {
         case player(lyrics: Bool)
         case playlist(id: String)
@@ -117,19 +106,9 @@ struct RootView: View {
                         }
                 }
                 .bottomScrollClearance()
-                // The cover hides the tab bar and its mini player, so search
-                // carries its own: what you start from a result stays reachable.
                 .safeAreaInset(edge: .bottom) {
-                    if player.current != nil {
-                        MiniPlayer { activeSheet = .player(lyrics: false) }
-                            .clipShape(RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-                            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-                            .padding(.horizontal, AppSpacing.md)
-                            .padding(.bottom, AppSpacing.xs)
-                    }
+                    MiniPlayerSearchBar { activeSheet = .player(lyrics: false) }
                 }
-                // Sheets requested while search is up (the player, a playlist
-                // from a deep link) present over the cover, not under it.
                 .sheet(item: $activeSheet) { sheet in rootSheet(sheet) }
             }
             .onChange(of: openShare.presentation?.id) { _, newID in
@@ -138,8 +117,6 @@ struct RootView: View {
                 }
             }
             .onChange(of: activeSheetID) { oldID, _ in
-                // Leaving the transfer sheet (dismissed or replaced): release the SDK
-                // presentation so it does not linger and re-present later.
                 if oldID?.hasPrefix("transfer-") == true {
                     openShare.presentation = nil
                 }
@@ -154,18 +131,10 @@ struct RootView: View {
                 )
                 .frame(width: 0, height: 0)
             }
-            .preferredColorScheme(resolvedColorScheme)
-            .userActivity("com.opentune.ios.playing", element: player.current) { song, activity in
-                activity.title = "\(song.title) — \(song.artist)"
-                activity.isEligibleForHandoff = true
-                activity.isEligibleForSearch = true
-                activity.userInfo = [
-                    "videoId": song.videoId,
-                    "title": song.title,
-                    "artist": song.artist
-                ]
-                activity.webpageURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")
+            .background {
+                NowPlayingActivityBridge()
             }
+            .preferredColorScheme(resolvedColorScheme)
             .onReceive(NotificationCenter.default.publisher(for: .openTuneShowNowPlaying)) { _ in
                 activeSheet = .player(lyrics: false)
             }
@@ -177,9 +146,6 @@ struct RootView: View {
                 activeSheet = .playlist(id: id)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { _ in
-                // Every transfer deep link opens Open Share now; the old hub/center/unmatched
-                // destinations no longer exist (retired with the old transfer stack).
-                // The presentation's onChange above routes it to the sheet router.
                 openShare.present()
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
@@ -188,8 +154,6 @@ struct RootView: View {
             }
             .task {
                 await NetworkMonitor.shared.start()
-                // First launch with an empty library: offer to bring music from another service, once.
-                // A pending transfer takes priority over onboarding — never replace it.
                 if !transferOnboardingShown {
                     transferOnboardingShown = true
                     if library.playlists.isEmpty && library.liked.isEmpty && openShare.presentation == nil {
@@ -205,7 +169,6 @@ struct RootView: View {
             }
     }
 
-    /** The content of each root sheet. One builder, used by the root and by the search cover. */
     @ViewBuilder
     private func rootSheet(_ sheet: RootSheet) -> some View {
         switch sheet {
@@ -223,7 +186,6 @@ struct RootView: View {
             }
             .presentationDragIndicator(.visible)
         case .transfer(let presentation):
-            // The whole transfer experience is the SDK's; OpenTune only presents it.
             OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
                 .presentationDragIndicator(.visible)
         case .onboarding:
@@ -278,18 +240,14 @@ struct RootView: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
-            if player.current != nil {
-                MiniPlayer { activeSheet = .player(lyrics: false) }
-            }
+            MiniPlayerTabAccessory { activeSheet = .player(lyrics: false) }
         }
     }
 
-    /** Opens Search over the whole screen, closing any sheet first — a cover cannot present from under a sheet. */
     private func openSearch() {
         guard !showingSearch else { return }
         if activeSheet != nil {
             activeSheet = nil
-            // Present once the sheet's dismissal has been committed.
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
                 showingSearch = true
@@ -307,7 +265,6 @@ struct RootView: View {
         }
     }
 
-    /** A sidebar destination: a Library section, or Settings. */
     @ViewBuilder
     private func secondaryDestination(_ tab: AppTab) -> some View {
         if tab == .settings {
@@ -315,9 +272,6 @@ struct RootView: View {
                 .bottomScrollClearance()
         } else {
             RoutedStack {
-                // The section is a parameter now, not a UserDefaults write on
-                // appear: coming back from a pushed detail no longer
-                // overwrites a section picked inside Library.
                 LibraryView(initialSection: tab.librarySection)
             }
             .bottomScrollClearance()
@@ -325,13 +279,51 @@ struct RootView: View {
     }
 }
 
-/** The playing song above the tab bar; tap or swipe up for the full player.
-    Rendered only inside `tabViewBottomAccessory` (iOS 26): the system owns the
-    background and the safe area, so there is no glass wrapper and no overlay
-    stroke. Progress shows twice, at two scales: the ring around the play
-    button, and a thin 2 pt line along the accessory's bottom edge — the line
-    is inside the accessory, directly above the tab bar, so it cannot collide
-    with it. Both read the same `ProgressReader` fraction. */
+private struct MiniPlayerTabAccessory: View {
+    @EnvironmentObject private var status: NowPlayingStatus
+    let open: () -> Void
+
+    var body: some View {
+        if status.currentId != nil {
+            MiniPlayer(open: open)
+        }
+    }
+}
+
+private struct MiniPlayerSearchBar: View {
+    @EnvironmentObject private var status: NowPlayingStatus
+    let open: () -> Void
+
+    var body: some View {
+        if status.currentId != nil {
+            MiniPlayer(open: open)
+                .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
+                .padding(.horizontal, AppSpacing.md)
+                .padding(.bottom, AppSpacing.xs)
+        }
+    }
+}
+
+private struct NowPlayingActivityBridge: View {
+    @EnvironmentObject private var player: Player
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .userActivity("com.opentune.ios.playing", element: player.current) { song, activity in
+                activity.title = "\(song.title) — \(song.artist)"
+                activity.isEligibleForHandoff = true
+                activity.isEligibleForSearch = true
+                activity.userInfo = [
+                    "videoId": song.videoId,
+                    "title": song.title,
+                    "artist": song.artist
+                ]
+                activity.webpageURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")
+            }
+    }
+}
+
 struct MiniPlayer: View {
     @EnvironmentObject private var player: Player
     @AppStorage("appearance.artworkColors") private var artworkColors = true
@@ -403,7 +395,6 @@ struct MiniPlayer: View {
                 .padding(.vertical, 6)
                 .frame(minHeight: 44)
 
-                // Thin progress line along the accessory's bottom edge.
                 ProgressReader { progress in
                     GeometryReader { geo in
                         Rectangle()
@@ -452,21 +443,13 @@ struct MiniPlayer: View {
     }
 
     private func refreshTint(for song: Song) async {
-        guard artworkColors, let url = song.thumbnailUrl.artworkAt(Art.row) else {
+        guard artworkColors else {
             artworkTint = nil
             return
         }
-        if let cached = ArtworkColorExtractor.shared.cachedColor(for: url.absoluteString) {
-            artworkTint = cached
-            return
-        }
-        if let image = await ArtworkImageCache.shared.image(for: url) {
-            artworkTint = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: url.absoluteString)
-        }
+        artworkTint = await ArtworkColorExtractor.shared.dominantColor(forArtwork: song.thumbnailUrl)
     }
 }
-
-// MARK: - Hardware Keyboard Shortcuts
 
 private struct HardwareKeyboardBridge: UIViewControllerRepresentable {
     var onTogglePlay: () -> Void

@@ -1,40 +1,12 @@
 import Foundation
 
-/**
- * The Sing model catalog: every vocal-separation model Sing can use, with
- * the download URLs, sizes, and SHA-256 hashes the manager verifies
- * against. This is the in-code form of `tools/sing/models.json` — the two
- * must agree; the conversion script re-generates the JSON from this list's
- * values, and the Mac gate re-checks them.
- *
- * Every URL and hash below was verified 2026-11-30 against the Hugging
- * Face API, except the SCNet ONNX hash, which is the hash published on the
- * model card and cited in R1 §1 — the manager verifies it on first
- * download, so a wrong value fails loudly with `.hashMismatch` instead of
- * silently shipping a bad file. Nothing here is a placeholder.
- *
- * What is NOT downloadable yet, and why:
- * - SCNet's Core ML artifact does not exist yet — it is produced by
- *   `tools/sing/convert-scnet-to-coreml.py` on a Mac and then hosted (a
- *   GitHub release in this repo). Until `files` is filled in and the
- *   output feature name recorded, SCNet reports "conversion pending" and
- *   the manager will not download it. The ONNX provenance is recorded so
- *   the conversion is reproducible.
- * - UMX-HQ's `vocals.onnx` has no published SHA-256, and its Core ML
- *   input contract is unverified — the manager refuses to download a model
- *   without a recorded hash, and the engine has no UMX adapter in v1.
- *   It stays listed so the fallback order is visible, not so it can run.
- */
 public enum SingModelCatalog {
 
-    /** All models, in the order Sing prefers them. */
     public static let all: [SingModelDescriptor] = [scnet, uvrmdxVocFT, umxhq]
 
     public static func descriptor(for id: SingModelID) -> SingModelDescriptor {
         all.first { $0.id == id } ?? uvrmdxVocFT
     }
-
-    // MARK: SCNet (primary — conversion pending)
 
     public static let scnet = SingModelDescriptor(
         id: .scnet,
@@ -61,15 +33,6 @@ public enum SingModelCatalog {
         conversionStatus: "Core ML artifact not built yet — run tools/sing/convert-scnet-to-coreml.py on a Mac, host the .mlpackage, then record its files and SHA-256 here and in tools/sing/models.json."
     )
 
-    // MARK: UVR MDX-Net Voc FT (fallback 1 — downloadable now)
-
-    /**
-     * Ready `.mlpackage`, fp16, mlprogram. Files verified against the
-     * Hugging Face API 2026-11-30: the two LFS `oid`s below ARE the
-     * SHA-256 of the file contents (verified via the repo tree API), and
-     * the sizes are the LFS sizes. `Manifest.json` is a 617-byte plain
-     * git file, verified by size and by the package loading.
-     */
     public static let uvrmdxVocFT: SingModelDescriptor = {
         let base = "https://huggingface.co/gyoom/UVR-MDX-CoreML/resolve/main/UVR-MDX-NET-Voc_FT.mlpackage"
         return SingModelDescriptor(
@@ -111,17 +74,6 @@ public enum SingModelCatalog {
         )
     }()
 
-    // MARK: Open-Unmix UMX-HQ (fallback 2 — not validated)
-
-    /**
-     * Vocals-only, fp16 17.8 MB, MIT weights (Zenodo 3370489). Weakest
-     * quality (vocals SDR 6.75 dB), fastest inference. NOT downloadable:
-     * the `vocals.onnx` in `edgetools/umx-hq` has no published SHA-256,
-     * and the Core ML input contract is unverified. Do not fill in a hash
-     * from anywhere but a verified download — the manager refuses to
-     * download a model without one. UMX-L weights are CC BY-NC-SA 4.0
-     * and must never be substituted here; this entry is UMX-HQ only.
-     */
     public static let umxhq = SingModelDescriptor(
         id: .umxhq,
         displayName: "Open-Unmix UMX-HQ",
@@ -147,15 +99,6 @@ public enum SingModelCatalog {
         conversionStatus: "No published SHA-256 for vocals.onnx and no verified Core ML input contract — do not download until both are recorded."
     )
 
-    // MARK: Attribution
-
-    /**
-     * The credit string the app must show for Sing's models. The Settings
-     * slice owns the Settings/About file — this string lives here so there
-     * is one source of truth, and the slice should render it verbatim in
-     * Settings › About › Acknowledgements (or the Sing screen, whichever
-     * lands first).
-     */
     public static let attributionText = """
         OpenTune Sing separates vocals on-device.
         SCNet by Tong et al. (MIT) — pretrained weights redistributed under MIT with the author's written confirmation. UVR MDX-Net Voc FT — MIT, with credit to Ultimate Vocal Remover and its developers. Open-Unmix UMX-HQ — MIT.
