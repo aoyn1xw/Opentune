@@ -39,6 +39,11 @@ struct HomeView: View {
                     offlineBanner
                 }
 
+                if library.playlists.isEmpty {
+                    TransferOnboardingCard()
+                        .padding(.horizontal, AppSpacing.md)
+                }
+
                 if !library.recent.isEmpty {
                     shelf(
                         title: "Recently Played",

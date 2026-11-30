@@ -334,6 +334,29 @@ public enum MusicRepository {
         }
     }
 
+    /**
+     * A playlist's header and every one of its own tracks, following continuations to the end
+     * (or [limit]), with repeated songs kept in place — what a transfer needs, unlike
+     * `collection`, which shows a deduplicated first page.
+     */
+    public static func playlistAllTracks(_ browseId: String, limit: Int = 20_000) async throws -> (page: CollectionPage, songs: [Song]) {
+        let first = try await Innertube.shared.browse(browseId)
+        let page = InnertubeParser.parseCollection(first)
+        let credit = InnertubeParser.pageCredit(first)
+        var (songs, token) = InnertubeParser.playlistTrackPage(first, credit: credit)
+        if songs.isEmpty { songs = page.songs }
+        var seenTokens = Set<String>()
+        while let next = token, songs.count < limit, seenTokens.insert(next).inserted {
+            try Task.checkCancellation()
+            let json = try await Innertube.shared.continuation(next)
+            let more = InnertubeParser.playlistTrackPage(json, credit: credit)
+            guard !more.songs.isEmpty else { break }
+            songs.append(contentsOf: more.songs)
+            token = more.continuation
+        }
+        return (page, Array(songs.prefix(limit)))
+    }
+
     public static func artist(_ browseId: String) async throws -> ArtistPage {
         try await artistCache.value(for: browseId) {
             try await artistRequests.execute(key: browseId) {

@@ -10,6 +10,8 @@ extension Notification.Name {
     static let openTuneFocusSearch = Notification.Name("com.opentune.ios.focusSearch")
     /// userInfo carries `"playlistId": String`.
     static let openTuneOpenPlaylist = Notification.Name("com.opentune.ios.openPlaylist")
+    /** Opens OpenTune Transfer; `userInfo["destination"]` is a `TransferDestination` raw value. */
+    static let openTuneOpenTransfer = Notification.Name("com.opentune.ios.openTransfer")
 }
 
 /// Bridges Siri / Shortcuts AppIntents, widget buttons, deep links and UI navigation requests
@@ -226,6 +228,10 @@ final class AppPlaybackBridge: PlaybackControlling {
             if playMix(id: id) { openNowPlaying() }
         case .play(let videoId, let title, let artist):
             if playSong(videoId: videoId, fallbackTitle: title, fallbackArtist: artist) { openNowPlaying() }
+        case .transfer(let destination):
+            NotificationCenter.default.post(
+                name: .openTuneOpenTransfer, object: nil, userInfo: ["destination": destination.rawValue]
+            )
         }
         return true
     }

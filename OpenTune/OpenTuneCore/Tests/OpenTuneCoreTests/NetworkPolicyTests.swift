@@ -100,3 +100,18 @@ final class SearchContinuationTests: XCTestCase {
         _ = InnertubeParser.searchContinuation(json)
     }
 }
+
+final class PlaylistPagingTests: XCTestCase {
+    func testPlaylistTrackPageKeepsOrderAndReadsContinuationShapes() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "playlist", withExtension: "json", subdirectory: "Fixtures"))
+        let json = try XCTUnwrap(JSON.parse(try Data(contentsOf: url)))
+        let page = InnertubeParser.playlistTrackPage(json)
+        XCTAssertFalse(page.songs.isEmpty)
+        XCTAssertEqual(page.songs.map(\.videoId), InnertubeParser.parseCollection(json).songs.map(\.videoId).filter { id in page.songs.contains { $0.videoId == id } })
+
+        let newer = #"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT"}}}}]}}]}"#
+        XCTAssertEqual(InnertubeParser.playlistTrackPage(try XCTUnwrap(JSON.parse(Data(newer.utf8)))).continuation, "NEXT")
+        let older = #"{"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[],"continuations":[{"nextContinuationData":{"continuation":"OLD"}}]}}}"#
+        XCTAssertEqual(InnertubeParser.playlistTrackPage(try XCTUnwrap(JSON.parse(Data(older.utf8)))).continuation, "OLD")
+    }
+}

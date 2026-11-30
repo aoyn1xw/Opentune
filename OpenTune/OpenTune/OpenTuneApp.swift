@@ -7,12 +7,15 @@ import UIKit
 struct OpenTuneApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
+    @StateObject private var transfer: MusicTransferService
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let library = Library()
         let player = Player(library: library)
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: player)
+        _transfer = StateObject(wrappedValue: MusicTransferService(library: library))
         AppPlaybackBridge.shared.register(player: player, library: library)
         SpotlightIndexer.shared.indexLibrary(library)
         LiveActivityController.shared.attach(player: player)
@@ -36,9 +39,21 @@ struct OpenTuneApp: App {
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(player.progress)
+                .environmentObject(transfer)
+                .environmentObject(transfer.spotifyAuth)
                 .tint(Theme.accent)
                 .onOpenURL { url in
-                    AppPlaybackBridge.shared.handle(url: url)
+                    // opentune:// links go to the bridge (which routes opentune://transfer…);
+                    // files opened in OpenTune and shared playlist links go to Transfer.
+                    if url.scheme?.lowercased() == OpenTuneDeepLink.scheme {
+                        AppPlaybackBridge.shared.handle(url: url)
+                    } else {
+                        transfer.handleIncoming(url: url)
+                    }
+                }
+                .task { await transfer.launch() }
+                .onChange(of: scenePhase) { phase in
+                    transfer.scenePhaseChanged(phase)
                 }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     SpotlightIndexer.shared.handleUserActivity(activity, player: player, library: library)

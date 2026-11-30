@@ -307,6 +307,60 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    /**
+     * Replaces a playlist's whole song list with [songs], exactly as given (repeated songs
+     * kept). Used by imports, which add, merge and restore whole lists in one write.
+     */
+    public func setPlaylistSongs(_ id: String, _ songs: [Song], at date: Date = Date()) {
+        queue.sync {
+            guard let i = doc.playlists.firstIndex(where: { $0.id == id }) else { return }
+            doc.playlists[i].songs = songs
+            for song in songs { recordAddedIfNeeded(song.videoId, at: date) }
+            save()
+        }
+    }
+
+    /** A new playlist holding exactly [songs] (duplicates kept), written once; its id is returned. */
+    @discardableResult
+    public func createPlaylist(
+        _ name: String, description: String?, songs: [Song], folderId: String?, at date: Date = Date()
+    ) -> String {
+        let id = "pl-" + UUID().uuidString.prefix(8).lowercased()
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDescription = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        queue.sync {
+            let folder = folderId.flatMap { fid in doc.folders.contains(where: { $0.id == fid }) ? fid : nil }
+            doc.playlists.insert(
+                LocalPlaylist(
+                    id: id, name: clean.isEmpty ? "New playlist" : clean, songs: songs, createdAt: date,
+                    description: (cleanDescription?.isEmpty == false) ? cleanDescription : nil, folderId: folder
+                ),
+                at: 0
+            )
+            for song in songs { recordAddedIfNeeded(song.videoId, at: date) }
+            save()
+        }
+        return id
+    }
+
+    /** Likes or unlikes [song] to match [liked]; returns whether anything changed. */
+    @discardableResult
+    public func setLiked(_ liked: Bool, song: Song) -> Bool {
+        queue.sync {
+            let index = doc.liked.firstIndex(where: { $0.videoId == song.videoId })
+            if liked {
+                guard index == nil else { return false }
+                doc.liked.insert(song, at: 0)
+                recordAddedIfNeeded(song.videoId)
+            } else {
+                guard let index else { return false }
+                doc.liked.remove(at: index)
+            }
+            save()
+            return true
+        }
+    }
+
     private func editPlaylist(_ id: String, _ change: (inout LocalPlaylist) -> Void) {
         queue.sync {
             guard let i = doc.playlists.firstIndex(where: { $0.id == id }) else { return }

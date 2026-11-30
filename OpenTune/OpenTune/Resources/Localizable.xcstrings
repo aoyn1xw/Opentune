@@ -2,6 +2,36 @@
   "sourceLanguage": "en",
   "strings": {
     "": {},
+    "%@ %@ link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ %2$@ link"
+          }
+        }
+      }
+    },
+    "%@ (%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ (%2$lld)"
+          }
+        }
+      }
+    },
+    "%@ holds one playlist per file, so %lld files are saved in one folder.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ holds one playlist per file, so %2$lld files are saved in one folder."
+          }
+        }
+      }
+    },
     "%@ of %@": {
       "localizations": {
         "en": {
@@ -63,6 +93,16 @@
         }
       }
     },
+    "%@: %@ by %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@: %2$@ by %3$@"
+          }
+        }
+      }
+    },
     "%lld": {},
     "%lld %@ • %@": {
       "localizations": {
@@ -120,6 +160,39 @@
         }
       }
     },
+    "%lld new suggestions — tap to choose": {},
+    "%lld of %lld selected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld of %2$lld selected"
+          }
+        }
+      }
+    },
+    "%lld of %lld songs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld of %2$lld songs"
+          }
+        }
+      }
+    },
+    "%lld playlists": {},
+    "%lld playlists, %lld songs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld playlists, %2$lld songs"
+          }
+        }
+      }
+    },
+    "%lld seconds": {},
     "%lld selected": {},
     "%lld songs": {
       "comment": "Number of songs; pluralized in the string catalog",
@@ -144,10 +217,37 @@
         }
       }
     },
+    "%lld songs still need a decision. Importing now leaves them out and keeps them in Unmatched Music.": {},
+    "%lld to review": {},
     "%lld%%": {},
+    "%llds": {},
     "+0.25s": {},
     ", pitch preserved": {},
     "-0.25s": {},
+    "15 minutes": {},
+    "30 minutes": {},
+    "45 minutes": {},
+    "60 minutes": {},
+    "A complete OpenTune backup (likes, playlists, folders, history and settings data) you can restore from Library › Import Backup.": {},
+    "A song you choose goes back into “%@” at position %lld.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "A song you choose goes back into “%1$@” at position %2$lld."
+          }
+        }
+      }
+    },
+    "A title column is required. With a playlist column, each distinct value becomes its own playlist.": {},
+    "AMOLED black": {},
+    "About": {},
+    "About %@ remaining": {},
+    "Accent color": {},
+    "Accept": {},
+    "Accept All Suggested (%lld)": {},
+    "Accepted": {},
+    "Action": {},
     "Active": {},
     "Adaptive stream (HLS)": {},
     "Add %@": {},
@@ -155,6 +255,9 @@
     "Add to Playlist": {},
     "Add to playlist": {},
     "Add to queue": {},
+    "Adding to your library…": {},
+    "Additional Music Services": {},
+    "Additional music services": {},
     "Adjust lyrics timing": {},
     "Album": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
@@ -179,12 +282,22 @@
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "All Library Songs": {},
+    "All Playlists": {},
     "All rules (AND)": {},
     "All songs": {},
+    "Allow Access to Apple Music": {},
+    "Also Like My Liked Songs in OpenTune": {},
     "Animated Backdrop": {},
+    "Animated backgrounds": {},
     "Any rule (OR)": {},
+    "Appearance": {},
     "Appearance & Settings": {},
     "Apple Intelligence": {},
+    "Apple Music access is managed by iOS. To turn it off, open Settings › OpenTune and switch off Media & Apple Music.": {},
+    "Apple Music library playlists": {},
+    "Apple frameworks": {},
+    "Apply": {},
     "Artist": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
@@ -194,29 +307,74 @@
       "extractionState": "manual"
     },
     "Artwork": {},
+    "Artwork blur": {},
+    "Artwork-based colors": {},
     "At end of song": {},
+    "Attribution": {},
+    "Audio": {},
     "Audio Pipeline": {},
     "Audio output": {},
+    "Auto": {},
     "Automatic": {},
     "Autoplay": {},
+    "Autoplay similar songs": {},
+    "Awaiting Review": {},
+    "Awaiting review": {},
+    "Back": {},
+    "Back Up Entire Library": {},
     "Bitrate": {},
+    "Bold": {},
+    "Bring Your Music": {},
+    "Bring playlists and favorites from other services into your OpenTune library. Songs are matched against OpenTune's catalog; anything uncertain waits for your review.": {},
+    "Bring your playlists to OpenTune": {},
     "Browse LRCLIB Versions": {},
+    "Build": {},
     "Bypassed": {},
+    "CSV (spreadsheet)": {},
+    "CSV Columns": {},
+    "CSV, JSON, TXT, M3U/M3U8, PLS, XSPF or an Apple Music / iTunes library XML.": {},
+    "CSV, JSON, TXT, M3U/M3U8, PLS, XSPF, or an Apple Music / iTunes library XML. Files are read on this device.": {},
+    "CSV, M3U, XSPF, JSON and text files": {},
+    "Can't be matched": {},
     "Cancel": {},
+    "Cancel Transfer": {},
+    "Cancel this transfer?": {},
+    "Cancelled": {},
     "Category": {},
+    "Cellular quality": {},
+    "Change Column Mapping": {},
     "Change Cover": {},
     "Changes apply everywhere this track appears in your library. The audio file isn't modified.": {},
+    "Check These Lines": {},
+    "Choose": {},
     "Choose Different Version": {},
+    "Choose File…": {},
+    "Choose Playlists": {},
+    "Choose Spotify Export (ZIP or JSON)…": {},
+    "Choose a Source": {},
     "Choose a local plain-text LRC file for this track": {},
+    "Choose a playlist to add this song to.": {},
+    "Choose another source.": {},
     "Choose from Files": {},
     "Choose from Photos": {},
     "Choose speakers, headphones, or AirPlay devices": {},
+    "Choose “Spotify data export” in Transfer Music and pick the ZIP, or share it to OpenTune.": {},
+    "Choose…": {},
+    "Chosen": {},
+    "Chosen manually": {},
     "Clean Up Storage": {},
+    "Clean up orphaned files": {},
     "Clear": {},
+    "Clear Downloads": {},
     "Clear History": {},
+    "Clear Searches": {},
+    "Clear all downloaded songs?": {},
+    "Clear all downloads": {},
+    "Clear listening history": {},
     "Clear listening history?": {},
     "Clear prompt": {},
     "Clear recent searches": {},
+    "Clear recent searches?": {},
     "Clear search": {},
     "Close": {},
     "Close lyrics search": {},
@@ -226,8 +384,22 @@
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Column %lld": {},
     "Comparison": {},
+    "Completed": {},
+    "Confirm the request from the email Spotify sends you.": {},
+    "Connect": {},
+    "Connected": {},
+    "Connected Services": {},
+    "Connected over Wi-Fi": {},
+    "Connected over cellular": {},
+    "Connected services can be disconnected in the Transfer Center.": {},
+    "Constrained": {},
+    "Continue": {},
     "Couldn't Change Cover": {},
+    "Couldn't Open": {},
+    "Couldn't Undo": {},
+    "Couldn't Update": {},
     "Couldn't Update Track": {},
     "Couldn't translate these lyrics: %@": {},
     "Cover": {
@@ -236,16 +408,21 @@
     },
     "Cover artwork": {},
     "Create": {},
+    "Create a separate playlist": {},
     "Crossfade": {},
+    "Crossfade curve": {},
+    "Crossfade duration": {},
     "Daily": {
       "comment": "Dynamic label resolved at runtime",
       "extractionState": "manual"
     },
+    "Dark": {},
     "Date": {},
     "Date Added": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Default sleep timer": {},
     "Delete": {},
     "Delete Folder": {},
     "Delete Imported File": {},
@@ -253,24 +430,36 @@
     "Delete this playlist?": {},
     "Delivery": {},
     "Description": {},
+    "Deselect All": {},
+    "Destination": {},
     "Details": {},
+    "Device": {},
+    "Diagnostics": {},
+    "Disconnect": {},
+    "Disconnect Spotify": {},
+    "Disconnect Spotify?": {},
     "Discover": {},
+    "Discovery & Intelligence": {},
     "Done": {},
     "Double tap to like or unlike": {},
     "Double tap to play": {},
     "Double tap to toggle selection": {},
     "Double-tap to jump to this line": {},
+    "Double-tap to open full player, or swipe left or right to change track": {},
     "Download": {},
     "Download All": {},
     "Download Failed": {},
     "Download all": {},
+    "Download over Wi-Fi only": {},
     "Downloaded": {},
+    "Downloaded songs": {},
     "Downloading %lld…": {},
     "Downloading, %lld percent": {},
     "Downloads": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Downloads & Storage": {},
     "Duplicate": {},
     "Duplicate Playlist": {},
     "Duplicates": {},
@@ -285,21 +474,53 @@
     "End of Song": {},
     "Equalizer": {},
     "Equalizer & Audio": {},
+    "Equalizer & Audio Effects": {},
     "Equalizer and audio settings": {},
+    "Equalizer processing": {},
+    "Exact match": {},
+    "Expensive": {},
     "Explicit": {},
     "Export Backup": {},
+    "Export Playlists": {},
+    "Export Selected as CSV": {},
+    "Export as CSV": {},
+    "Export library backup (JSON)": {},
+    "Exported %lld playlists.": {},
+    "Export…": {},
+    "Failed": {},
     "Favorite": {},
     "Favorites": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Favorites added": {},
     "Field": {},
     "Files no longer referenced by your library were removed.": {},
+    "Files, Links & Text": {},
     "Filter and highlight matching lines": {},
     "Find Duplicates": {},
+    "Find a Match": {},
+    "Finished": {},
+    "Finished %@ after %@ of work.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Finished %1$@ after %2$@ of work."
+          }
+        }
+      }
+    },
     "First Played (Discovered)": {},
     "Folder Name": {},
     "Folders": {},
+    "Font": {},
+    "For downloaded and imported songs when crossfade is off.": {},
+    "Format": {},
+    "Freed %@.": {},
+    "From the Source": {},
+    "Gapless playback": {},
+    "General": {},
     "Genre": {},
     "Go to album": {},
     "Go to artist": {},
@@ -315,29 +536,64 @@
       "comment": "Dynamic label resolved at runtime",
       "extractionState": "manual"
     },
+    "Gradient": {},
+    "Grid": {},
     "Grid View": {},
+    "Haptic feedback": {},
+    "High": {},
     "History": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "History entries": {},
+    "How to export from Apple Music": {},
+    "How to get your Spotify data export": {},
+    "ISRC": {},
     "Import .lrc File": {},
     "Import Audio Files": {},
     "Import Backup": {},
     "Import LRC lyrics file": {},
     "Import Local Audio": {},
+    "Import a CSV Export Instead": {},
+    "Import an Apple Music Export Instead": {},
+    "Import from Another Service…": {},
+    "Import from Apple Music, Spotify, a link or a file.": {},
+    "Import from File": {},
+    "Import from Playlist Link": {},
+    "Import from Text": {},
+    "Import into This Playlist…": {},
+    "Import to Library": {},
     "Imported": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
     "Imported File": {},
     "Imported Music": {},
+    "Imported Playlists": {},
     "In Library": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "In Progress": {},
+    "Inactive": {},
     "Instrumental": {},
     "Instrumental break": {},
+    "Interface": {},
+    "Interrupted": {},
+    "Interrupted — resume to continue": {},
+    "Its current songs are replaced. You can undo the import afterwards.": {},
+    "JSON": {},
+    "Keep Descriptions": {},
+    "Keep Going": {},
+    "Keep Playlist Names": {},
+    "Keep Repeated Songs": {},
+    "Keep Song Order": {},
+    "Keep imported playlists in a folder": {},
+    "Keep pitch": {},
+    "Keep pitch when changing speed": {},
     "Keep the pitch": {},
+    "LRCLIB": {},
+    "Language": {},
     "Large": {},
     "Last Played": {},
     "Late night": {
@@ -345,19 +601,47 @@
       "extractionState": "manual"
     },
     "Layout": {},
+    "Let Me Review Uncertain Matches": {},
     "Library": {},
     "Library Albums": {},
+    "Library backup exported.": {},
+    "Library layout": {},
     "Library options": {},
+    "Licenses": {},
+    "Light": {},
     "Like": {},
     "Like song": {},
     "Liked": {},
+    "Liked Songs": {},
+    "Liked songs": {},
+    "Limited": {},
+    "List": {},
     "List View": {},
     "Listening Statistics": {},
+    "Listening history powers statistics, recommendations, smart playlists and collections. It stays on this device.": {},
+    "Load My Apple Music Playlists": {},
+    "Load My Spotify Playlists": {},
+    "Load Playlist": {},
     "Loading": {},
     "Loading lyrics": {},
     "Loading lyrics…": {},
+    "Loading playlist %lld of %lld: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Loading playlist %1$lld of %2$lld: %3$@"
+          }
+        }
+      }
+    },
+    "Loading playlists": {},
+    "Loading playlists…": {},
     "Local file": {},
+    "Loudness": {},
     "Loudness Normalization": {},
+    "Loudness normalization": {},
+    "Low": {},
     "Lyrics": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
@@ -369,11 +653,24 @@
     "Lyrics from %@": {},
     "Lyrics from LRCLIB": {},
     "Lyrics options": {},
+    "Lyrics preview": {},
+    "Lyrics text size": {},
+    "M3U8 playlist": {},
+    "Manage": {},
     "Manually Queued": {},
     "Match": {},
+    "Matched": {},
+    "Matching": {},
+    "Matching progress": {},
+    "Matching songs…": {},
+    "Matching stops. Nothing has been added to your library yet.": {},
+    "Matching “%@”": {},
     "Medium": {},
+    "Merge into existing": {},
+    "Merged": {},
     "Missing or Incomplete Lyrics": {},
     "Mono Audio": {},
+    "Monospace": {},
     "Monthly": {
       "comment": "Dynamic label resolved at runtime",
       "extractionState": "manual"
@@ -384,9 +681,18 @@
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Move playlists and liked songs from Apple Music, Spotify, a playlist link, a file or a pasted list into OpenTune. You review anything OpenTune isn't sure about before it's added.": {},
     "Move to Folder": {},
+    "Music Services": {},
     "Name": {},
+    "Name Conflicts": {},
+    "Needs Access": {},
+    "Needs Review": {},
+    "Needs review": {},
+    "Network": {},
+    "New": {},
     "New Folder": {},
+    "New Name": {},
     "New Playlist": {},
     "New Smart Playlist": {},
     "New playlist": {},
@@ -394,22 +700,74 @@
     "Next track": {},
     "No %@ data yet.": {},
     "No lyrics available": {},
+    "No orphaned files found.": {},
+    "No partner API access: Soundiiz's public import tool and TuneMyMusic don't offer an API OpenTune can use for your account. You can export from them to CSV and import the file here.": {},
     "No playlists in this folder": {},
+    "No playlists were found.": {},
     "No queue history yet": {},
+    "No songs found for “%@”.": {},
+    "No songs were found in the text. Put one song per line, like “Artist - Title”.": {},
     "No tracks in your library matched that prompt yet.": {},
+    "No transfers yet": {},
+    "No unmatched music": {},
+    "None": {},
+    "None of These (Keep in Unmatched Music)": {},
+    "None of the chosen playlists has the same name as one in your library.": {},
+    "Not Available": {},
+    "Not Found": {},
+    "Not Now": {},
+    "Not found": {},
+    "Not matched yet": {},
     "Not reported": {},
+    "Notes": {},
+    "Nothing here.": {},
     "Now Playing": {},
+    "Now playing: %@ by %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Now playing: %1$@ by %2$@"
+          }
+        }
+      }
+    },
     "OK": {},
     "Off": {},
     "Offline Download": {},
     "Offline mode — showing your recent & downloaded music": {},
+    "Offline — matching waits for a connection.": {},
     "On": {},
     "On This Device": {},
+    "On this device": {},
+    "One song per line, like “Artist - Title” or “Title by Artist”. You can fix lines OpenTune isn't sure about on the next screen.": {},
+    "Open Settings": {},
+    "Open Spotify Privacy Settings": {},
+    "Open Spotify's Account Privacy page in a browser and sign in.": {},
     "Open lyrics: %@": {},
+    "Open-source licenses & acknowledgments": {},
+    "OpenTune": {},
+    "OpenTune asks iOS for permission to read your Apple Music library. It only reads playlists and songs; it never changes them.": {},
+    "OpenTune deletes its Spotify sign-in from this device. Imported playlists stay.": {},
+    "OpenTune for iOS — built with Swift, SwiftUI, AVFoundation, and OpenTuneCore.": {},
+    "OpenTune guessed which part is the title and which is the artist. Tap a line to swap them.": {},
+    "OpenTune ships no third-party packages. OpenTuneCore is written from scratch for this project.": {},
+    "Opens Transfer Music": {},
+    "Opens matches for this song": {},
+    "Options": {},
+    "Output": {},
     "Output Route": {},
+    "Paste a list of songs, one per line, like “Artist - Title”.": {},
+    "Paste a public Spotify or Apple Music playlist link.": {},
+    "Pasted Playlist": {},
     "Pause": {},
+    "Paused": {},
+    "Pending": {},
     "Period": {},
     "Personalization is paused": {},
+    "Personalized mixes & collections": {},
+    "Pick the “my_spacy_data.zip” Spotify emailed you, or the Playlist JSON files inside it.": {},
+    "Pipeline": {},
     "Plain text": {},
     "Play": {},
     "Play %lld": {},
@@ -418,28 +776,62 @@
       "extractionState": "manual"
     },
     "Play next": {},
+    "Playback": {},
     "Playback position": {},
     "Playback speed": {},
+    "Player background": {},
     "Player options": {},
+    "Playlist": {},
+    "Playlist %lld of %lld: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Playlist %1$lld of %2$lld: %3$@"
+          }
+        }
+      }
+    },
     "Playlist Covers": {},
     "Playlist Description": {},
+    "Playlist Name": {},
+    "Playlist link": {},
     "Playlist name": {},
     "Playlists": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Playlists created": {},
+    "Playlists it had already written stay in your library until you undo them.": {},
+    "Playlists merged": {},
+    "Playlists replaced": {},
+    "Playlists skipped": {},
+    "Playlists this transfer created are deleted, merged and replaced playlists get their previous songs back, and songs it liked are unliked.": {},
     "Plays": {},
     "Plays per Week (last 4 weeks)": {},
+    "Possible match": {},
+    "Powered by YouTube Music InnerTube & LRCLIB synced lyrics.": {},
+    "Preparing": {},
     "Previous track": {},
+    "Privacy": {},
+    "Problems": {},
     "Progressive stream": {},
+    "Provider privacy": {},
+    "Public Spotify and Apple Music playlist links work. Private playlists need a sign-in or a data export.": {},
+    "Public playlist links": {},
     "Queue": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
     "Queue History": {},
     "Queue is empty": {},
+    "Queue length": {},
     "Queued %lld songs for download": {},
     "Queued gapless": {},
+    "Reading file…": {},
+    "Ready": {},
+    "Ready for review": {},
+    "Ready to start": {},
     "Recent searches": {},
     "Recently Added": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
@@ -449,54 +841,120 @@
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Record listening history": {},
+    "Region": {},
+    "Regular": {},
+    "Rejected": {},
+    "Release Date": {},
     "Release Year": {},
+    "Release notes": {},
     "Remove": {},
+    "Remove %lld songs from Unmatched Music?": {},
     "Remove All Downloads": {},
     "Remove Artwork": {},
     "Remove Download": {},
     "Remove Orphaned Files": {},
+    "Remove Selected": {},
     "Remove download": {},
     "Remove duplicate tracks": {},
     "Remove from %@": {},
     "Remove from Folder": {},
     "Remove from Liked": {},
+    "Remove from Transfer Center": {},
+    "Remove from Unmatched Music": {},
     "Remove from library": {},
     "Remove from liked": {},
     "Remove from liked songs": {},
     "Remove from playlist": {},
+    "Remove this song from Unmatched Music?": {},
+    "Remove this transfer?": {},
     "Rename": {},
     "Rename Folder": {},
     "Rename Playlist": {},
     "Repeat": {},
+    "Repeated songs kept": {},
+    "Repeated songs left out": {},
+    "Replace and Start": {},
+    "Replace existing": {},
+    "Replace existing playlists?": {},
+    "Replaced": {},
     "Report Incorrect Lyrics": {},
     "Report a Problem": {},
     "Reset": {},
+    "Reset Everything": {},
+    "Reset Profile": {},
+    "Reset all OpenTune data?": {},
+    "Reset history, downloads & settings": {},
+    "Reset recommendation & skip profile": {},
+    "Reset recommendation & skip profile?": {},
     "Reset sync offset to zero": {},
+    "Restore playback session": {},
+    "Restored %lld songs to their playlists. %lld have new suggestions to choose from. %lld couldn't be retried.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Restored %1$lld songs to their playlists. %2$lld have new suggestions to choose from. %3$lld couldn't be retried."
+          }
+        }
+      }
+    },
+    "Resume": {},
     "Resumes automatic scrolling to the active lyric": {},
+    "Retry": {},
+    "Retry Failed Songs": {},
+    "Retry Failures": {},
+    "Retry Matching": {},
+    "Retry Matching for All": {},
+    "Retrying %lld of %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Retrying %1$lld of %2$lld"
+          }
+        }
+      }
+    },
     "Return to Current Line": {},
     "Return to current lyric line": {},
+    "Review %lld Unmatched Songs": {},
+    "Review Matches": {},
+    "Review Song": {},
+    "Rounded": {},
     "Rules (%lld matching tracks)": {},
     "Save": {},
     "Save Playlist": {},
     "Save Queue as Playlist": {},
     "Save as playlist": {},
+    "Save to Files": {},
     "Save to library": {},
     "Saved": {},
     "Saved Albums & Collections": {},
     "Saved Albums & Playlists": {},
+    "Saved collections": {},
     "Saved to Playlists": {},
     "Saves the current song and all upcoming tracks to a new playlist.": {},
     "Scrubbing": {},
     "Search": {},
     "Search Again": {},
+    "Search OpenTune": {},
     "Search in lyrics…": {},
     "Search library with intelligence": {},
     "Search lyrics": {},
+    "Search playlists": {},
+    "Search unmatched songs": {},
     "Search your library": {},
+    "Search, browsing, radio and streaming requests go directly from this device to YouTube Music's servers through unofficial web endpoints. They include your search terms, the tracks you open, your language and region, and a visitor identifier YouTube issues. OpenTune does not sign you in and sends no account data. These endpoints can change or stop working without notice; YouTube's own terms and privacy policy apply to these requests.": {},
     "Searching LRCLIB…": {},
     "See all %lld tracks": {},
     "Select": {},
+    "Select All": {},
+    "Select None": {},
+    "Send feedback": {},
+    "Serif": {},
     "Settings": {},
+    "Several possible matches": {},
     "Share": {},
     "Share %@": {},
     "Share Track": {},
@@ -504,53 +962,133 @@
     "Shift lyrics 0.25 seconds earlier": {},
     "Shift lyrics 0.25 seconds later": {},
     "Shift synced lyrics earlier or later": {},
+    "Show": {},
     "Show Translation": {},
     "Showing": {},
     "Shows an on-device translation into your preferred language": {},
     "Shuffle": {},
+    "Sign In with Spotify": {},
+    "Sign Out of Spotify": {},
+    "Sign in to import your Spotify playlists and Liked Songs.": {},
+    "Signed in as %@": {},
+    "Signed in to Spotify": {},
+    "Skip": {},
     "Skip Count": {},
+    "Skip Songs That Aren't Found": {},
+    "Skip This Song": {},
+    "Skipped": {},
     "Sleep timer": {},
+    "Sleep timer fade-out": {},
     "Small": {},
     "Smart Playlist Name": {},
     "Smart Playlists": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "So Far": {},
+    "Something Went Wrong": {},
+    "Song Count": {},
     "Songs": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Songs a transfer couldn't find in OpenTune's catalog appear here, so you can find them later.": {},
+    "Songs from %lld playlists will be added to the end of “%@”.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Songs from %1$lld playlists will be added to the end of “%2$@”."
+          }
+        }
+      }
+    },
+    "Songs imported": {},
     "Songs in Library": {},
+    "Songs not found": {},
+    "Songs skipped": {},
+    "Songs that aren't found are kept in Unmatched Music either way. Uncertain matches are left out unless you review them.": {},
+    "Songs will be added to “%@”.": {},
     "Songs, albums, artists": {},
+    "Songs, one per line": {},
+    "Sort": {},
     "Sort By": {},
     "Sort and layout": {},
     "Source": {},
+    "Source ID or Link": {},
+    "Source Order": {},
     "Speed": {},
+    "Spotify Data Export": {},
+    "Spotify can email you a copy of your data, including every playlist and your Liked Songs. OpenTune reads that file on your device; nothing is uploaded.": {},
+    "Spotify sign-in or Spotify data export": {},
+    "Start": {},
     "Start %@ radio": {},
+    "Start Transfer": {},
     "Start radio": {},
+    "Starting matching…": {},
+    "Starts a transfer from this source": {},
+    "Startup tab": {},
     "Statistics": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Status": {},
+    "Status: %@": {},
+    "Steps": {},
+    "Still no match in OpenTune's catalog. Try searching with different words.": {},
+    "Stop": {},
     "Stop downloading": {},
     "Stops at %@": {},
     "Storage": {},
     "Storage Usage": {},
     "Storage cleaned up (%@ used).": {},
+    "Storage used": {},
     "Streaming": {},
+    "Strong match": {},
     "Submit feedback about inaccurate or out-of-sync lyrics": {},
+    "Suggested Matches": {},
+    "Summary": {},
+    "Swaps title and artist": {},
+    "SwiftUI, AVFoundation, MediaPlayer, WidgetKit, ActivityKit, App Intents, Core Spotlight, Swift Charts and the Translation framework.": {},
     "Sync Offset": {},
     "Synced": {},
+    "Synchronized and plain lyrics provided by LRCLIB (lrclib.net), a community lyrics database. Lyrics remain the property of their respective rights holders and are shown for personal use only.": {},
+    "System": {},
+    "System sans": {},
     "Text Size": {},
     "Text size %@": {},
+    "Text weight": {},
+    "The data export works for every Spotify account and doesn't need sign-in.": {},
+    "The playlist this song was meant for no longer exists. Choose where to add it.": {},
+    "The record is deleted. Playlists it imported and its Unmatched Music stay in your library.": {},
     "The selected file isn't an image.": {},
+    "The songs in %@ will be replaced by the imported songs. Undo Import restores them.": {},
+    "The “Account data” ZIP you request from Spotify's Privacy settings. Works without signing in.": {},
+    "Theme": {},
     "These lyrics are already in your language.": {},
     "These lyrics aren't synced to the music.": {},
+    "Third-party code": {},
+    "This clears listening signals used for personalized mixes and recommendations.": {},
+    "This deletes your listening history, recent searches, downloads, and resets preferences to defaults.": {},
     "This song": {},
+    "This transfer was cancelled.": {},
+    "This transfer was removed.": {},
     "Title": {
       "comment": "Dynamic label resolved via LocalizedStringKey",
       "extractionState": "manual"
     },
+    "Title %@, artist %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Title %1$@, artist %2$@"
+          }
+        }
+      }
+    },
+    "Title and artist": {},
+    "To find lyrics, the title, artist and duration of the playing track are sent to lrclib.net. Reporting incorrect lyrics lets you pick another LRCLIB version, fix the timing, or open lrclib.net to correct them there; OpenTune itself sends no report.": {},
     "Top result": {},
     "Top result: %@ by %@": {
       "localizations": {
@@ -572,6 +1110,16 @@
       "extractionState": "manual"
     },
     "Tracks you play during this session will appear here.": {},
+    "Transfer": {},
+    "Transfer Center": {},
+    "Transfer Complete": {},
+    "Transfer Music": {},
+    "Transfer Music from Another Service": {},
+    "Transfer Music…": {},
+    "Transfer complete": {},
+    "Transfer not found": {},
+    "Transfers pause if iOS suspends OpenTune and resume when you return.": {},
+    "Transfers you start appear here, so you can pause, resume and review them.": {},
     "Translate Lyrics": {},
     "Translate lyrics": {},
     "Translated on device": {},
@@ -579,15 +1127,29 @@
     "Try \"late night\" or \"most played\"…": {},
     "Turn Off": {},
     "Unable to Import Lyrics": {},
+    "Unavailable": {},
+    "Under “Download your data”, select “Account data” and request it.": {},
     "Undo": {},
+    "Undo Decision": {},
+    "Undo Import": {},
+    "Undo What Was Written": {},
+    "Undo this import?": {},
+    "Unknown": {},
     "Unknown Artist": {},
+    "Unmatched Music": {},
+    "Unmatched Music options": {},
     "Untitled": {},
     "Up Next": {},
     "Up Next / Autoplay": {},
+    "Use %@ Instead": {},
     "Use Automatic Cover": {},
+    "Use Spotify Data Export Instead": {},
+    "Use This": {},
     "Use the timing controls to shift the lyrics. The offset is saved for this song.": {},
+    "Uses ReplayGain tags in your files, or the loudness YouTube Music reports.": {},
     "Value": {},
     "Values are reported by the playback pipeline for the current stream. Streams are lossy-compressed; values that aren't reported are shown as such.": {},
+    "Version": {},
     "Version: %@ — %@": {
       "localizations": {
         "en": {
@@ -602,28 +1164,61 @@
     "View Album": {},
     "View Artist": {},
     "Volume": {},
+    "Waiting": {},
+    "Waiting for Spotify…": {},
     "Weekly": {
       "comment": "Dynamic label resolved at runtime",
       "extractionState": "manual"
     },
     "What's playing?": {},
+    "When a Name Is Taken": {},
+    "When the export is ready (Spotify says this can take a few days), download the ZIP to Files.": {},
+    "Wi-Fi quality": {},
     "Wrong Song or Artist": {},
+    "XSPF playlist": {},
     "Year": {},
     "You're offline — showing matches from your library.": {},
+    "YouTube Music": {},
     "YouTube Music Stream": {},
+    "Your Apple Music library playlists.": {},
+    "Your Music": {},
     "Your choice applies until the song is played again or you choose Search Again.": {},
+    "Your library, playlists, listening history, statistics, equalizer presets and settings are stored only in OpenTune's app container on this device. Recommendations, smart playlists and listening statistics are computed on-device. OpenTune has no analytics, tracking or advertising SDKs. Translation and on-device intelligence features use Apple frameworks that run locally where the system supports it.": {},
     "at least": {},
     "at most": {},
     "contains": {},
     "does not contain": {},
     "greater than": {},
+    "https://open.spotify.com/playlist/…": {},
+    "iOS": {},
     "is": {},
     "is false": {},
     "is not": {},
     "is true": {},
     "less than": {},
     "older than (days)": {},
-    "within last (days)": {}
+    "within last (days)": {},
+    "“%@” matches your playlist “%@” (%lld songs)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "“%1$@” matches your playlist “%2$@” (%3$lld songs)"
+          }
+        }
+      }
+    },
+    "• %@": {},
+    "→ %@ — %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "→ %1$@ — %2$@"
+          }
+        }
+      }
+    }
   },
   "version": "1.0"
 }

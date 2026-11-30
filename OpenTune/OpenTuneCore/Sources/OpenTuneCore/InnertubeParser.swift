@@ -207,6 +207,24 @@ public enum InnertubeParser {
         return songs.isEmpty ? nil : songs
     }
 
+    /**
+     * One page of a playlist's own rows, repeats kept and in order, plus the token for the
+     * next page. Works for the first browse response and for continuation responses (both the
+     * older `musicPlaylistShelfContinuation` and the newer `appendContinuationItemsAction` shape).
+     */
+    static func playlistTrackPage(_ root: JSON, credit: Credits? = nil) -> (songs: [Song], continuation: String?) {
+        let credit = credit ?? pageCredit(root)
+        let shelf: JSON? = root.o("continuationContents").o("musicPlaylistShelfContinuation")
+            ?? root.o("contents").o("twoColumnBrowseResultsRenderer").o("secondaryContents")?.collect("musicPlaylistShelfRenderer").first
+        let appended = root.a("onResponseReceivedActions")?.compactMap { $0.o("appendContinuationItemsAction") }.first
+        let scope: JSON? = shelf ?? appended
+        guard let scope else { return ([], nil) }
+        let songs = scope.collect("musicResponsiveListItemRenderer").compactMap { responsiveListItem($0, fallback: credit) }
+        let token = scope.a("continuations")?.first.o("nextContinuationData").s("continuation")
+            ?? scope.collect("continuationItemRenderer").first.o("continuationEndpoint").o("continuationCommand").s("token")
+        return (songs, token)
+    }
+
     /** Every track row anywhere in the response; survives layout differences between page types. */
     public static func collectSongsDeep(_ root: JSON) -> [Song] {
         let credit = pageCredit(root)

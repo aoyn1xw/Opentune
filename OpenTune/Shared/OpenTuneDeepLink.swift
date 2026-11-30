@@ -10,7 +10,15 @@ import Foundation
 /// - `opentune://play/<videoId>?title=&artist=`
 /// - `opentune://search?q=<query>`
 /// - `opentune://library`
+/// - `opentune://transfer`                  opens OpenTune Transfer (playlist import)
+/// - `opentune://transfer/center`           opens the Transfer Center
+/// - `opentune://transfer/unmatched`        opens Unmatched Music
 enum OpenTuneDeepLink: Equatable, Sendable {
+    /** Where an `opentune://transfer…` link lands. */
+    enum TransferDestination: String, Equatable, Sendable {
+        case hub, center, unmatched
+    }
+
     case nowPlaying
     case lyrics
     case playlist(id: String)
@@ -18,6 +26,7 @@ enum OpenTuneDeepLink: Equatable, Sendable {
     case play(videoId: String, title: String?, artist: String?)
     case search(query: String?)
     case library
+    case transfer(TransferDestination)
 
     static let scheme = "opentune"
 
@@ -47,6 +56,9 @@ enum OpenTuneDeepLink: Equatable, Sendable {
         case .search(let query):
             components.host = "search"
             if let query, !query.isEmpty { components.queryItems = [URLQueryItem(name: "q", value: query)] }
+        case .transfer(let destination):
+            components.host = "transfer"
+            if destination != .hub { components.path = "/" + destination.rawValue }
         }
         return components.url ?? URL(string: "opentune://nowplaying")!
     }
@@ -78,6 +90,13 @@ enum OpenTuneDeepLink: Equatable, Sendable {
             self = .play(videoId: id, title: query("title"), artist: query("artist"))
         case "search":
             self = .search(query: query("q"))
+        case "transfer":
+            guard let part = firstPath?.lowercased(), !part.isEmpty else {
+                self = .transfer(.hub)
+                return
+            }
+            guard let destination = TransferDestination(rawValue: part) else { return nil }
+            self = .transfer(destination)
         default:
             return nil
         }

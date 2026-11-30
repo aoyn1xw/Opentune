@@ -227,6 +227,11 @@ public struct TransferOptions: Codable, Hashable, Sendable {
     public var collectionFolderName: String?
     /** Also like (favorite) the matches of liked-songs collections. */
     public var importFavorites: Bool
+    /**
+     * "Import into this playlist": source playlist id → the OpenTune playlist id to merge into,
+     * regardless of names. Takes precedence over the conflict policy for those playlists.
+     */
+    public var mergeTargetPlaylistIDs: [String: String]?
 
     public init(
         preservePlaylistNames: Bool = true, preserveTrackOrder: Bool = true, preserveDescriptions: Bool = true,
@@ -340,6 +345,11 @@ public struct TrackMatchResult: Codable, Hashable, Sendable {
     /** The song that will be imported, once decided. */
     public var chosen: Song?
     public var failureMessage: String?
+    /**
+     * True when the listener chose to leave this track out. Tracks skipped by the
+     * options (unavailable, or uncertain with review off) still go to Unmatched Music.
+     */
+    public var skippedByUser: Bool?
 
     public init(
         sourceTrackID: String, classification: MatchClassification, candidates: [MatchCandidate] = [],
@@ -453,6 +463,38 @@ public struct AppliedPlaylistRecord: Codable, Hashable, Sendable {
     }
 }
 
+/**
+ * Saved just before a playlist is written, so a crash between the write and
+ * its `AppliedPlaylistRecord` can be recognised on retry instead of writing twice.
+ */
+public struct PendingPlaylistWrite: Codable, Hashable, Sendable {
+    public var sourcePlaylistID: String
+    /** Playlists that existed before the write; a created playlist is one not in this list. */
+    public var existingPlaylistIDs: [String]
+    /** The playlist merged into or replaced; nil when a new playlist is created (or nothing is written). */
+    public var targetPlaylistID: String?
+    /** The destination's song ids as they will be once the write succeeds. */
+    public var expectedSongIDs: [String]
+    public var addedSongIDs: [String]
+    public var previousSongs: [Song]?
+    public var mode: AppliedPlaylistRecord.Mode
+    public var startedAt: Date
+
+    public init(
+        sourcePlaylistID: String, existingPlaylistIDs: [String], targetPlaylistID: String?, expectedSongIDs: [String],
+        addedSongIDs: [String], previousSongs: [Song]?, mode: AppliedPlaylistRecord.Mode, startedAt: Date = Date()
+    ) {
+        self.sourcePlaylistID = sourcePlaylistID
+        self.existingPlaylistIDs = existingPlaylistIDs
+        self.targetPlaylistID = targetPlaylistID
+        self.expectedSongIDs = expectedSongIDs
+        self.addedSongIDs = addedSongIDs
+        self.previousSongs = previousSongs
+        self.mode = mode
+        self.startedAt = startedAt
+    }
+}
+
 /** The final, factual outcome of a transfer. */
 public struct TransferReport: Codable, Hashable, Sendable {
     public var playlistsCreated: Int
@@ -513,6 +555,8 @@ public struct TransferSession: Codable, Hashable, Sendable, Identifiable {
     public var errorMessage: String?
     /** Seconds actively spent before the current run (resumes add to it). */
     public var accumulatedActiveSeconds: TimeInterval
+    /** Write-ahead intents for playlists being written; normally empty between writes. */
+    public var pendingWrites: [String: PendingPlaylistWrite]?
 
     public init(
         id: String = UUID().uuidString, providerID: TransferProviderID, title: String, createdAt: Date = Date(),

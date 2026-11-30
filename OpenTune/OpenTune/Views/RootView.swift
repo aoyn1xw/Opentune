@@ -58,6 +58,10 @@ enum AppTab: String, CaseIterable, Identifiable {
 
 struct RootView: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var transfer: MusicTransferService
+    @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
+    @State private var showTransferOnboarding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("general.restoreSession") private var restoreSession = true
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "dark"
@@ -127,6 +131,33 @@ struct RootView: View {
                         }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { note in
+                let raw = note.userInfo?["destination"] as? String ?? ""
+                showPlayer = false
+                transfer.open(OpenTuneDeepLink.TransferDestination(rawValue: raw) ?? .hub)
+            }
+            .onChange(of: transfer.presentation) { value in
+                if value != nil { showPlayer = false }
+            }
+            .sheet(item: $transfer.presentation) { presentation in
+                transferSheet(presentation)
+                    .environmentObject(transfer)
+                    .environmentObject(transfer.spotifyAuth)
+            }
+            .sheet(isPresented: $showTransferOnboarding) {
+                TransferOnboardingSheet {
+                    showTransferOnboarding = false
+                    transfer.presentation = .hub
+                }
+            }
+            .alert("Couldn't Open", isPresented: Binding(
+                get: { transfer.incomingError != nil },
+                set: { if !$0 { transfer.incomingError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(transfer.incomingError ?? "")
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
                 PendingSearchQuery.set(note.userInfo?["query"] as? String)
                 showPlayer = false
@@ -134,6 +165,13 @@ struct RootView: View {
             }
             .task {
                 await NetworkMonitor.shared.start()
+                // First launch with an empty library: offer to bring music from another service, once.
+                if !transferOnboardingShown {
+                    transferOnboardingShown = true
+                    if library.playlists.isEmpty && library.liked.isEmpty && transfer.presentation == nil {
+                        showTransferOnboarding = true
+                    }
+                }
                 if !didRestoreSession {
                     didRestoreSession = true
                     if restoreSession && player.current == nil {
@@ -214,6 +252,34 @@ struct RootView: View {
         case "light": return .light
         case "dark": return .dark
         default: return nil
+        }
+    }
+
+    @ViewBuilder
+    private func transferSheet(_ presentation: TransferPresentation) -> some View {
+        switch presentation {
+        case .hub:
+            RoutedStack { TransferHubView(showsDoneButton: true) }
+        case .center:
+            RoutedStack {
+                TransferCenterView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { transfer.presentation = nil }
+                        }
+                    }
+            }
+        case .unmatched:
+            RoutedStack {
+                UnmatchedMusicView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { transfer.presentation = nil }
+                        }
+                    }
+            }
+        case .wizard(let seed):
+            TransferWizardView(seed: seed)
         }
     }
 

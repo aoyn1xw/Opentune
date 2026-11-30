@@ -20,3 +20,15 @@
 - Never report audio processing (EQ, ReplayGain boost, gapless) as active unless that
   pipeline is really processing the current track.
 - Persisted models only change additively (`decodeIfPresent`) so existing libraries keep loading.
+
+## OpenTune Transfer
+
+- Core: `OpenTuneCore/Sources/OpenTuneCore/Transfer/` (models/contracts, Parsers, Matching,
+  Persistence, Coordinator, Spotify, AppleMusic, Links). App: `OpenTune/OpenTune/Transfer/`.
+  Share extension: `OpenTune/OpenTuneShare` (hands items to the app via the App Group `PendingTransfers/`).
+- Spotify is off unless a build sets `SPOTIFY_CLIENT_ID`, `SPOTIFY_ACCESS_MODE`
+  (`disabled`/`development`/`production`) and optionally `SPOTIFY_REDIRECT_URI`, e.g.
+  `xcodebuild … SPOTIFY_CLIENT_ID=<id> SPOTIFY_ACCESS_MODE=development`. Never commit a client id
+  tied to someone's account; never add a client secret (PKCE only).
+- Apple Music catalog lookups need the MusicKit App Service enabled for `com.opentune.ios`.
+- Persisted transfer models change additively only (optional fields), like the library.

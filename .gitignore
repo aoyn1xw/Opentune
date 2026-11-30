@@ -10,3 +10,4 @@ DerivedData/
 .swiftpm/
 xcuserdata/
 .DS_Store
+OpenTune/OpenTuneShare/Info.plist

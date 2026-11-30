@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var transfer: MusicTransferService
     @Environment(\.openRoute) private var openRoute
 
     @AppStorage("library.tab") private var tabRaw = Tab.playlists.rawValue
@@ -37,6 +38,11 @@ struct LibraryView: View {
     @State private var editingTrack: EditingTrack?
     @State private var renamingFolder: PlaylistFolder?
     @State private var folderName = ""
+    @State private var exportingPlaylist: ExportingPlaylist?
+
+    private struct ExportingPlaylist: Identifiable {
+        let id: String
+    }
 
     private struct EditingTrack: Identifiable {
         let id: String
@@ -196,6 +202,11 @@ struct LibraryView: View {
         .sheet(isPresented: $showDuplicates) { LibraryDuplicatesSheet() }
         .sheet(isPresented: $showStorage) { LibraryStorageSheet() }
         .sheet(item: $editingTrack) { TrackMetadataEditor(videoId: $0.id) }
+        .sheet(item: $exportingPlaylist) { item in
+            NavigationStack {
+                TransferExportView(preselected: [item.id], showsDoneButton: true)
+            }
+        }
         .alert("Rename Folder", isPresented: Binding(
             get: { renamingFolder != nil },
             set: { if !$0 { renamingFolder = nil } }
@@ -274,6 +285,11 @@ struct LibraryView: View {
                     Label("New Playlist", systemImage: "music.note.list")
                 }
                 Button {
+                    transfer.presentation = .wizard(TransferWizardSeed())
+                } label: {
+                    Label("Import from Another Service…", systemImage: "arrow.down.circle")
+                }
+                Button {
                     editingSmartPlaylist = nil
                     showSmartPlaylistEditor = true
                 } label: {
@@ -287,6 +303,11 @@ struct LibraryView: View {
 
                 Divider()
 
+                Button {
+                    transfer.presentation = .hub
+                } label: {
+                    Label("Transfer Music…", systemImage: "arrow.left.arrow.right.circle")
+                }
                 Button {
                     showAudioImporter = true
                 } label: {
@@ -456,6 +477,16 @@ struct LibraryView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
+            Button {
+                transfer.presentation = .wizard(TransferWizardSeed())
+            } label: {
+                Label("Import from Another Service…", systemImage: "arrow.left.arrow.right.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: false)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
             if !library.folders.isEmpty {
                 Section("Folders") {
                     ForEach(library.folders) { folder in
@@ -535,6 +566,16 @@ struct LibraryView: View {
                 }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+
+                Button {
+                    transfer.presentation = .hub
+                } label: {
+                    Label("Transfer Music from Another Service", systemImage: "arrow.left.arrow.right.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: false)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
@@ -571,6 +612,16 @@ struct LibraryView: View {
                 library.duplicatePlaylist(playlist.id)
             } label: {
                 Label("Duplicate", systemImage: "doc.on.doc")
+            }
+            Button {
+                transfer.presentation = .wizard(TransferWizardSeed(mergeIntoPlaylistID: playlist.id))
+            } label: {
+                Label("Import into This Playlist…", systemImage: "text.badge.plus")
+            }
+            Button {
+                exportingPlaylist = ExportingPlaylist(id: playlist.id)
+            } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
             }
             if !library.folders.isEmpty {
                 Menu("Move to Folder") {
@@ -1286,6 +1337,8 @@ struct LocalPlaylistView: View {
     @State private var editingDescription = false
     @State private var descriptionText = ""
     @State private var confirmDelete = false
+    @State private var showExport = false
+    @EnvironmentObject private var transfer: MusicTransferService
 
     var body: some View {
         Group {
@@ -1369,6 +1422,16 @@ struct LocalPlaylistView: View {
                             } label: {
                                 Label("Duplicate Playlist", systemImage: "doc.on.doc")
                             }
+                            Button {
+                                transfer.presentation = .wizard(TransferWizardSeed(mergeIntoPlaylistID: id))
+                            } label: {
+                                Label("Import into This Playlist…", systemImage: "text.badge.plus")
+                            }
+                            Button {
+                                showExport = true
+                            } label: {
+                                Label("Export…", systemImage: "square.and.arrow.up")
+                            }
                             if !library.folders.isEmpty {
                                 Menu("Move to Folder") {
                                     if p.folderId != nil {
@@ -1416,6 +1479,11 @@ struct LocalPlaylistView: View {
             TextField("Description", text: $descriptionText)
             Button("Save") { library.setPlaylistDescription(id, description: descriptionText) }
             Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showExport) {
+            NavigationStack {
+                TransferExportView(preselected: [id], showsDoneButton: true)
+            }
         }
         .confirmationDialog("Delete this playlist?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {

@@ -31,6 +31,7 @@ targets:
     dependencies:
       - package: OpenTuneCore
       - target: OpenTuneWidgets
+      - target: OpenTuneShare
     entitlements:
       path: OpenTune/OpenTune.entitlements
       properties:
@@ -47,6 +48,11 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+        # OpenTune Transfer › Spotify. Set per build (e.g. in a local, untracked xcconfig or CI secret);
+        # an empty client id disables direct Spotify import and offers the data-export route instead.
+        SPOTIFY_CLIENT_ID: ""
+        SPOTIFY_REDIRECT_URI: "opentune://spotify-auth"
+        SPOTIFY_ACCESS_MODE: "disabled"
     info:
       path: OpenTune/Info.plist
       properties:
@@ -62,6 +68,36 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.opentune.ios
             CFBundleURLSchemes: [opentune]
+        NSAppleMusicUsageDescription: "OpenTune reads the playlists and songs in your Apple Music library so you can transfer them. Nothing in your Apple Music library is changed."
+        OTSpotifyClientID: $(SPOTIFY_CLIENT_ID)
+        OTSpotifyRedirectURI: $(SPOTIFY_REDIRECT_URI)
+        OTSpotifyAccessMode: $(SPOTIFY_ACCESS_MODE)
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Playlist
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.comma-separated-values-text
+              - public.json
+              - public.plain-text
+              - public.xml
+              - public.m3u-playlist
+              - com.opentune.pls-playlist
+              - org.xspf.playlist
+              - public.zip-archive
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.opentune.pls-playlist
+            UTTypeDescription: PLS Playlist
+            UTTypeConformsTo: [public.plain-text, public.playlist]
+            UTTypeTagSpecification:
+              public.filename-extension: [pls]
+              public.mime-type: [audio/x-scpls]
+          - UTTypeIdentifier: org.xspf.playlist
+            UTTypeDescription: XSPF Playlist
+            UTTypeConformsTo: [public.xml, public.playlist]
+            UTTypeTagSpecification:
+              public.filename-extension: [xspf]
+              public.mime-type: [application/xspf+xml]
         UISupportsDocumentBrowser: false
         LSSupportsOpeningDocumentsInPlace: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -103,6 +139,42 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  OpenTuneShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OpenTuneShare
+        excludes:
+          - Info.plist
+          - OpenTuneShare.entitlements
+    entitlements:
+      path: OpenTuneShare/OpenTuneShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.opentune.ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios.share
+        PRODUCT_NAME: OpenTuneShare
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    info:
+      path: OpenTuneShare/Info.plist
+      properties:
+        CFBundleDisplayName: Transfer to OpenTune
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
   OpenTuneTests:
     type: bundle.unit-test
     platform: iOS

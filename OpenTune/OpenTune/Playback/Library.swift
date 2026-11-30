@@ -599,3 +599,46 @@ final class Library: ObservableObject {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }
+
+// MARK: - OpenTune Transfer
+
+/**
+ * The library writes an import makes. Each one is a single store write and a
+ * single refresh, so a large import doesn't recompute the library per song.
+ */
+extension Library: TransferLibraryWriting {
+    var allPlaylists: [LocalPlaylist] { playlists }
+
+    func playlist(withID id: String) -> LocalPlaylist? { playlist(id) }
+
+    func createImportedPlaylist(name: String, description: String?, songs: [Song], folderName: String?) -> String {
+        var folderId: String?
+        if let folderName {
+            let clean = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                if let existing = store.folders.first(where: { $0.name.compare(clean, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }) {
+                    folderId = existing.id
+                } else {
+                    folderId = store.createFolder(clean)
+                }
+            }
+        }
+        let id = store.createPlaylist(name, description: description, songs: songs, folderId: folderId)
+        refresh()
+        return id
+    }
+
+    func setSongs(_ songs: [Song], forPlaylist id: String) {
+        store.setPlaylistSongs(id, songs)
+        refresh()
+    }
+
+    func deleteImportedPlaylist(id: String) {
+        deletePlaylist(id)
+    }
+
+    func setLiked(_ liked: Bool, song: Song) {
+        guard store.setLiked(liked, song: song) else { return }
+        refresh()
+    }
+}
