@@ -251,9 +251,11 @@ input is converted to UTF-8 first.
 ## Integrity digest
 
 `OpenShareDocumentIntegrity.digest(for:)` is SHA-256 over a canonical JSON encoding of the
-playlist (sorted keys, ISO-8601 dates, no pretty printing). It covers the `playlist` object only,
-not the transfer record. It detects accidental corruption. It is not a signature and proves
-nothing about who wrote the file.
+playlist (sorted keys, ISO-8601 dates, no pretty printing). The encoding uses
+`JSONEncoder` defaults, including escaping `/` as `\/`; a verifier implemented from this
+page alone must apply the same escaping or its digest will not match. It covers the
+`playlist` object only, not the transfer record. It detects accidental corruption. It is
+not a signature and proves nothing about who wrote the file.
 
 - Writing: the digest is added unless `OpenShareEncodingOptions.includesIntegrity` is false.
 - Reading: a mismatch is a warning by default ("The integrity digest doesn't match the playlist;

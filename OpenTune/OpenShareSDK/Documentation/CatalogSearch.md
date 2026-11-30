@@ -102,7 +102,8 @@ otherwise agree. OpenTune sets it for music-video uploads.
 
 - The source ISRC is normalized to 12 uppercase alphanumerics
   (`OpenShareTrackNormalizer.normalizedISRC(_:)`).
-- When the source track and a candidate carry the same ISRC, the candidate is exact.
+- When the source track and a candidate carry the same ISRC, the candidate is exact —
+  unless the candidate is an unofficial upload, which reaches high confidence instead.
 - A candidate whose ISRC differs from the source's never reaches exact.
 - An adapter whose catalog can search by ISRC can read `query.track.isrc`. The ISRC is part of the
   search key, so results for the same text with different ISRCs are not shared.

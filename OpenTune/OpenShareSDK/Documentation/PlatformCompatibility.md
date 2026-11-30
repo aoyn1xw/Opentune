@@ -11,10 +11,14 @@ Related pages: [Installation](Installation.md), [Official UI](OfficialUI.md),
 
 `Package.swift` declares `platforms: [.iOS(.v16), .macOS(.v13)]` and `swift-tools-version:6.0`.
 
-What was verified for this documentation: the package builds with `swift build` on macOS, and the
-OpenTune iOS application consumes it. Linux was not built or tested in this environment. Other
-Apple platforms (tvOS, watchOS, visionOS) appear in some availability annotations but are not
-declared in `Package.swift` and were not built.
+What was verified for this documentation: the package's declared platforms and the
+availability annotations in the source were read statically, and the OpenTune iOS
+application consumes the package. No `swift build` or Xcode build was run in this
+environment, so the package building on macOS is asserted from the source layout, not
+evidenced by a build run here. The Mac build and test gate belongs to the app's owner.
+Linux was not built or tested in this environment. Other Apple platforms (tvOS, watchOS,
+visionOS) appear in some availability annotations but are not declared in `Package.swift`
+and were not built.
 
 ## Modules by platform
 
