@@ -87,8 +87,11 @@ public final class LibraryStore: @unchecked Sendable {
 
     /** Where downloaded songs' files are kept. */
     public let downloadsFolder: URL
+    /** The directory the library file and its folders live in. */
+    public let directory: URL
 
     public init(directory: URL) {
+        self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         file = directory.appendingPathComponent("library.json")
         downloadsFolder = directory.appendingPathComponent("Downloads", isDirectory: true)
@@ -660,12 +663,18 @@ public final class LibraryStore: @unchecked Sendable {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    public func addDownload(_ d: DownloadedSong) {
+    /**
+     * Records a finished download. Returns false when the library file
+     * couldn't be saved — the audio file is on disk but the record isn't,
+     * so the caller must not report the download as done.
+     */
+    @discardableResult
+    public func addDownload(_ d: DownloadedSong) -> Bool {
         queue.sync {
             doc.downloads.removeAll { $0.song.videoId == d.song.videoId }
             doc.downloads.insert(d, at: 0)
             recordAddedIfNeeded(d.song.videoId, at: d.savedAt)
-            save()
+            return save()
         }
     }
 

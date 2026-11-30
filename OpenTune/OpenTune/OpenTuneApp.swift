@@ -12,6 +12,9 @@ struct OpenTuneApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Background download refresh (S3): register the BGProcessingTask so
+        // the download queue can drain on background launch.
+        DownloadManager.registerBackgroundTasks()
         // App-wide defaults for appearance preferences. Registered defaults win over the
         // @AppStorage fallback values declared in the views, so every reader — RootView,
         // AppReadability, and the Settings pickers — sees the same default: follow the

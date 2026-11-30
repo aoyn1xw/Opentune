@@ -142,10 +142,20 @@ public actor Innertube {
      * A stream for [videoId], walking the device clients until one answers.
      * AVPlayer can't play WebM/Opus, so an AAC (`audio/mp4`) format is taken,
      * the best one offered; failing that, the HLS manifest the iOS client sends.
+     *
+     * The walk is bounded: a 429 means the backend is throttling this device,
+     * so trying the next client would only deepen it — the error is thrown
+     * at once instead of walking the remaining clients. Other failures wait
+     * briefly before the next client, so a burst of resolutions doesn't
+     * arrive as one volley.
      */
     public func stream(_ videoId: String) async throws -> Stream {
         var lastError: Error = Failure.noStream
-        for client in [PlayerClient.iosLegacy, .ios, .androidVR, .android] {
+        for (index, client) in [PlayerClient.iosLegacy, .ios, .androidVR, .android].enumerated() {
+            if index > 0 {
+                try await Task.sleep(nanoseconds: 250_000_000)
+                try Task.checkCancellation()
+            }
             do {
                 let response = try await postPlayer(videoId, client)
                 let status = response.o("playabilityStatus").s("status")
@@ -154,6 +164,9 @@ public actor Innertube {
                 }
                 if let stream = Self.pickStream(response, client: client) { return stream }
                 lastError = Failure.noStream
+            } catch let error as Failure {
+                if case .rateLimited = error { throw error }
+                lastError = error
             } catch {
                 lastError = error
             }

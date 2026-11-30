@@ -28,6 +28,11 @@ public struct RetryPolicy: Sendable, Equatable {
     public static let `default` = RetryPolicy()
     /** For stream lookups, where another client is tried next anyway. */
     public static let quick = RetryPolicy(maxRetries: 1, baseDelay: 0.4, maxDelay: 1)
+    /**
+     * For downloads: a song is worth several attempts over tens of seconds
+     * before the job gives up and waits for an explicit retry.
+     */
+    public static let download = RetryPolicy(maxRetries: 4, baseDelay: 1, maxDelay: 30, jitter: 0.2, maxRetryAfter: 60)
     public static let none = RetryPolicy(maxRetries: 0)
 
     /** True for answers that usually pass: throttling and server trouble. */

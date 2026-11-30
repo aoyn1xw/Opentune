@@ -32,8 +32,8 @@ final class Library: ObservableObject {
     private let importedDirectory: URL
     private let importedArtworkDirectory: URL
     private let playlistArtworkDirectory: URL
-    private var downloadTasks: [String: Task<Void, Never>] = [:]
-    private var waiting: [Song] = []
+    /** The persistent download queue; `downloading` mirrors its live progress. */
+    private let downloadManager: DownloadManager
     private var cachedFreshCandidates: [Song] = []
     private var cachedPersonalizedMixes: [IntelligentMix] = []
     private var lastPersonalizedRefresh: Date?
@@ -51,6 +51,29 @@ final class Library: ObservableObject {
 
         listeningStats = AnalyticsEngine.computeStats(from: store)
         refresh()
+
+        downloadManager = DownloadManager.instance(for: store)
+        // The manager owns the queue; this keeps the published download
+        // state (and the legacy single-error alert) in step with it.
+        Task {
+            for await job in downloadManager.events {
+                if job.state == .downloading || job.state == .resolving || job.state == .verifying {
+                    downloading[job.videoId] = job.progress
+                } else {
+                    downloading[job.videoId] = nil
+                    if job.state == .completed || job.state == .failed {
+                        refresh()
+                    }
+                    if job.state == .failed, let error = job.lastError {
+                        downloadError = "Couldn't save “\(job.song.title)”. \(error)"
+                    }
+                }
+            }
+        }
+        // Reconcile the persisted queue: jobs interrupted by termination resume.
+        Task {
+            await downloadManager.start()
+        }
 
         Task {
             await NetworkMonitor.shared.start()
@@ -281,66 +304,48 @@ final class Library: ObservableObject {
     func download(_ song: Song) {
         guard !song.isLocalTrack, !isDownloaded(song), downloading[song.videoId] == nil else { return }
         downloading[song.videoId] = 0
-        waiting.append(song)
-        startDownloads()
-    }
-
-    private func startDownloads() {
-        while downloadTasks.count < 2, !waiting.isEmpty {
-            let song = waiting.removeFirst()
-            let id = song.videoId
-            downloadTasks[id] = Task { [weak self] in
-                guard let self else { return }
-                do {
-                    if UserDefaults.standard.bool(forKey: "downloads.wifiOnly") {
-                        let isWiFi = await NetworkMonitor.shared.isWiFi
-                        if !isWiFi {
-                            self.downloadError = "Wi-Fi only downloads is enabled. Connect to Wi-Fi to save “\(song.title)”."
-                            self.downloadTasks[id] = nil
-                            self.downloading[id] = nil
-                            self.refresh()
-                            self.startDownloads()
-                            return
-                        }
-                    }
-
-                    let stream = try await Innertube.shared.stream(id)
-                    let ext = Self.audioFileExtension(for: stream.mimeType)
-                    let name = id + "." + ext
-                    let bytes = try await SongDownloader.fetch(stream, to: self.store.downloadsFolder.appendingPathComponent(name)) { fraction in
-                        Task { @MainActor [weak self] in
-                            if self?.downloading[id] != nil { self?.downloading[id] = fraction }
-                        }
-                    }
-                    self.store.addDownload(DownloadedSong(song: song, fileName: name, bytes: bytes, loudnessDb: stream.loudnessDb))
-                } catch is CancellationError {
-                } catch {
-                    if !Task.isCancelled { self.downloadError = "Couldn't save “\(song.title)”. \(error)" }
-                }
-                self.downloadTasks[id] = nil
-                self.downloading[id] = nil
-                self.refresh()
-                self.startDownloads()
-            }
+        Task { [weak self] in
+            let job = await downloadManager.enqueue(song)
+            if job == nil { self?.downloading[song.videoId] = nil }
         }
     }
 
     func cancelDownload(_ videoId: String) {
-        if let i = waiting.firstIndex(where: { $0.videoId == videoId }) {
-            waiting.remove(at: i)
-            downloading[videoId] = nil
-        }
-        downloadTasks[videoId]?.cancel()
+        downloading[videoId] = nil
+        Task { await downloadManager.cancel(videoId) }
     }
 
     func removeDownload(_ videoId: String) {
         store.removeDownload(videoId)
+        Task { await downloadManager.removeJobRecord(videoId) }
         refresh()
     }
 
     /** Every song in [songs] not saved yet, one after another. */
     func downloadAll(_ songs: [Song]) {
-        for song in songs { download(song) }
+        Task { await downloadManager.enqueueAll(songs) }
+    }
+
+    /** Every download job, oldest first, for the downloads UI. */
+    func downloadJobs() async -> [DownloadJob] { await downloadManager.jobs() }
+
+    /** Queue totals: queued, active, completed, failed, cancelled, paused. */
+    func downloadCounts() async -> DownloadManager.Counts { await downloadManager.counts() }
+
+    /** Retries every failed download. */
+    func retryFailedDownloads() {
+        Task { await downloadManager.retryFailed() }
+    }
+
+    /** Cancels every queued, paused and running download. */
+    func cancelAllDownloads() {
+        downloading.removeAll()
+        Task { await downloadManager.cancelAll() }
+    }
+
+    /** Forgets completed and cancelled download records. */
+    func clearFinishedDownloads() {
+        Task { await downloadManager.clearFinished() }
     }
 
     var downloadedBytes: Int64 { downloads.reduce(0) { $0 + $1.bytes } }
@@ -643,17 +648,6 @@ final class Library: ObservableObject {
             }
         }
         return total
-    }
-
-    private static func audioFileExtension(for mimeType: String?) -> String {
-        let mime = (mimeType ?? "").lowercased()
-        if mime.contains("mp4") || mime.contains("m4a") { return "m4a" }
-        if mime.contains("aac") { return "aac" }
-        if mime.contains("mpeg") || mime.contains("mp3") { return "mp3" }
-        if mime.contains("flac") { return "flac" }
-        if mime.contains("wav") { return "wav" }
-        if mime.contains("opus") || mime.contains("webm") { return "opus" }
-        return "m4a"
     }
 
     private static func formatDuration(_ seconds: Double) -> String {
