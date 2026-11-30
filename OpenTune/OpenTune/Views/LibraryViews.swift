@@ -1,5 +1,6 @@
 import OpenTuneCore
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 /** Unified music library with playlists, folders, smart playlists, local imports, collections, and statistics. */
@@ -31,6 +32,15 @@ struct LibraryView: View {
     @State private var backupDocument = LibraryBackupDocument(data: Data())
     @State private var statusBanner: String?
     @State private var confirmClearHistory = false
+    @State private var showDuplicates = false
+    @State private var showStorage = false
+    @State private var editingTrack: EditingTrack?
+    @State private var renamingFolder: PlaylistFolder?
+    @State private var folderName = ""
+
+    private struct EditingTrack: Identifiable {
+        let id: String
+    }
 
     enum Tab: String, CaseIterable, Identifiable {
         case playlists = "Playlists"
@@ -183,6 +193,20 @@ struct LibraryView: View {
                 statusBanner = "Library backup exported."
             }
         }
+        .sheet(isPresented: $showDuplicates) { LibraryDuplicatesSheet() }
+        .sheet(isPresented: $showStorage) { LibraryStorageSheet() }
+        .sheet(item: $editingTrack) { TrackMetadataEditor(videoId: $0.id) }
+        .alert("Rename Folder", isPresented: Binding(
+            get: { renamingFolder != nil },
+            set: { if !$0 { renamingFolder = nil } }
+        )) {
+            TextField("Folder Name", text: $folderName)
+            Button("Save") {
+                if let folder = renamingFolder { library.renameFolder(folder.id, to: folderName) }
+                renamingFolder = nil
+            }
+            Button("Cancel", role: .cancel) { renamingFolder = nil }
+        }
         .fileImporter(
             isPresented: $showBackupImporter,
             allowedContentTypes: [.json],
@@ -221,7 +245,7 @@ struct LibraryView: View {
                             }
                         } label: {
                             HStack {
-                                Text(field.rawValue)
+                                Text(LocalizedStringKey(field.rawValue))
                                 if sortField == field {
                                     Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
                                 }
@@ -283,8 +307,18 @@ struct LibraryView: View {
                     Label("Import Backup", systemImage: "arrow.down.doc")
                 }
                 Button {
+                    showDuplicates = true
+                } label: {
+                    Label("Find Duplicates", systemImage: "square.on.square")
+                }
+                Button {
+                    showStorage = true
+                } label: {
+                    Label("Storage Usage", systemImage: "internaldrive")
+                }
+                Button {
                     library.cleanupStorage()
-                    statusBanner = "Storage cleaned up (\(ByteCountFormatter.string(fromByteCount: library.storageUsageBytes, countStyle: .file)) used)."
+                    statusBanner = String(localized: "Storage cleaned up (\(ByteCountFormatter.string(fromByteCount: library.storageUsageBytes, countStyle: .file)) used).")
                 } label: {
                     Label("Clean Up Storage", systemImage: "sparkles")
                 }
@@ -316,7 +350,7 @@ struct LibraryView: View {
                                 proxy.scrollTo(tab.id, anchor: .center)
                             }
                         } label: {
-                            Text(tab.rawValue)
+                            Text(LocalizedStringKey(tab.rawValue))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(selected ? .black : AppTheme.primaryText)
                                 .padding(.horizontal, 14)
@@ -456,6 +490,26 @@ struct LibraryView: View {
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
+                            Button {
+                                folderName = folder.name
+                                renamingFolder = folder
+                            } label: {
+                                Label("Rename", systemImage: "pencil")
+                            }
+                            .tint(.blue)
+                        }
+                        .contextMenu {
+                            Button {
+                                folderName = folder.name
+                                renamingFolder = folder
+                            } label: {
+                                Label("Rename Folder", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                library.deleteFolder(folder.id)
+                            } label: {
+                                Label("Delete Folder", systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -504,7 +558,7 @@ struct LibraryView: View {
                         .foregroundStyle(AppTheme.subtle)
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption)
                     .foregroundStyle(AppTheme.subtle)
             }
@@ -651,7 +705,7 @@ struct LibraryView: View {
                                     Text(item.subtitle).font(.subheadline).foregroundStyle(AppTheme.subtle).lineLimit(1)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.subtle)
+                                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(AppTheme.subtle)
                             }
                         }
                         .buttonStyle(.plain)
@@ -741,7 +795,7 @@ struct LibraryView: View {
                                 Text(songCount(tracks.count)).font(.subheadline).foregroundStyle(AppTheme.subtle)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.subtle)
+                            Image(systemName: "chevron.forward").font(.caption).foregroundStyle(AppTheme.subtle)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1015,6 +1069,24 @@ struct LibraryView: View {
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
+                        Button {
+                            editingTrack = EditingTrack(id: song.videoId)
+                        } label: {
+                            Label("Edit Info", systemImage: "pencil")
+                        }
+                        .tint(.blue)
+                    }
+                    .contextMenu {
+                        Button {
+                            editingTrack = EditingTrack(id: song.videoId)
+                        } label: {
+                            Label("Edit Info", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            library.removeImportedTrack(song.videoId)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
                     }
                 }
             }
@@ -1228,10 +1300,16 @@ struct LocalPlaylistView: View {
                         HStack(spacing: AppSpacing.xs) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.yellow)
-                            Text("\(duplicates.count) duplicate \(duplicates.count == 1 ? "track" : "tracks") detected")
+                            Text("\(duplicates.count) duplicate tracks detected")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(AppTheme.primaryText)
                             Spacer()
+                            Button("Remove") {
+                                library.removeDuplicateTracks(in: id)
+                                Haptics.notification(.success)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .accessibilityLabel("Remove duplicate tracks")
                         }
                         .padding(AppSpacing.sm)
                         .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous))
@@ -1284,6 +1362,7 @@ struct LocalPlaylistView: View {
                             } label: {
                                 Label("Edit Description", systemImage: "text.alignleft")
                             }
+                            PlaylistArtworkMenu(playlist: p)
                             Button {
                                 library.duplicatePlaylist(id)
                                 Haptics.notification(.success)
@@ -1467,6 +1546,7 @@ struct SmartPlaylistEditorSheet: View {
                             if needsValue(rules[index].comparison) {
                                 TextField("Value", text: $rules[index].value)
                                     .textInputAutocapitalization(.never)
+                                    .keyboardType(isNumeric(rules[index].field) ? .decimalPad : .default)
                             }
                         }
                         .padding(.vertical, 4)
@@ -1503,12 +1583,19 @@ struct SmartPlaylistEditorSheet: View {
         switch field {
         case .artist, .album, .genre, .title:
             return [.contains, .notContains, .equals, .notEquals]
-        case .duration, .playCount, .skipCount, .releaseYear:
+        case .duration, .playCount, .skipCount, .releaseYear, .listeningFrequency:
             return [.equals, .notEquals, .greaterThan, .lessThan, .atLeast, .atMost]
         case .isLiked, .isDownloaded:
             return [.isTrue, .isFalse]
-        case .dateAdded, .lastPlayed:
+        case .dateAdded, .lastPlayed, .recentlyDiscovered:
             return [.withinDays, .olderThanDays]
+        }
+    }
+
+    private func isNumeric(_ field: SmartPlaylistRule.Field) -> Bool {
+        switch field {
+        case .artist, .album, .genre, .title, .isLiked, .isDownloaded: return false
+        default: return true
         }
     }
 
@@ -1516,7 +1603,7 @@ struct SmartPlaylistEditorSheet: View {
         comp != .isTrue && comp != .isFalse
     }
 
-    private func fieldLabel(_ field: SmartPlaylistRule.Field) -> String {
+    private func fieldLabel(_ field: SmartPlaylistRule.Field) -> LocalizedStringKey {
         switch field {
         case .artist: return "Artist"
         case .album: return "Album"
@@ -1525,15 +1612,17 @@ struct SmartPlaylistEditorSheet: View {
         case .duration: return "Duration (sec)"
         case .playCount: return "Play Count"
         case .skipCount: return "Skip Count"
-        case .isLiked: return "Liked"
+        case .isLiked: return "Favorite"
         case .isDownloaded: return "Downloaded"
         case .dateAdded: return "Date Added"
         case .lastPlayed: return "Last Played"
         case .releaseYear: return "Release Year"
+        case .listeningFrequency: return "Plays per Week (last 4 weeks)"
+        case .recentlyDiscovered: return "First Played (Discovered)"
         }
     }
 
-    private func comparisonLabel(_ comp: SmartPlaylistRule.Comparison) -> String {
+    private func comparisonLabel(_ comp: SmartPlaylistRule.Comparison) -> LocalizedStringKey {
         switch comp {
         case .equals: return "is"
         case .notEquals: return "is not"
@@ -1711,5 +1800,416 @@ struct LibraryBackupDocument: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+// MARK: - Imported Track Metadata Editor
+
+/** Edits the title, artist, album, genre, year and cover of a user-imported audio file. */
+struct TrackMetadataEditor: View {
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    let videoId: String
+
+    @State private var title = ""
+    @State private var artist = ""
+    @State private var album = ""
+    @State private var genre = ""
+    @State private var year = ""
+    @State private var newArtwork: Data?
+    @State private var removeArtwork = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var importingImage = false
+    @State private var errorMessage: String?
+    @State private var loaded = false
+
+    private var track: Song? { library.importedTracks.first { $0.videoId == videoId } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Spacer()
+                        artworkPreview
+                            .frame(width: 140, height: 140)
+                            .accessibilityLabel("Cover artwork")
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        Label("Choose from Photos", systemImage: "photo.on.rectangle")
+                    }
+                    Button {
+                        importingImage = true
+                    } label: {
+                        Label("Choose from Files", systemImage: "folder")
+                    }
+                    if newArtwork != nil || (!removeArtwork && track?.thumbnailUrl != nil) {
+                        Button(role: .destructive) {
+                            newArtwork = nil
+                            removeArtwork = true
+                        } label: {
+                            Label("Remove Artwork", systemImage: "trash")
+                        }
+                    }
+                } header: {
+                    Text("Artwork")
+                }
+
+                Section {
+                    TextField("Title", text: $title)
+                    TextField("Artist", text: $artist)
+                    TextField("Album", text: $album)
+                    TextField("Genre", text: $genre)
+                    TextField("Year", text: $year)
+                        .keyboardType(.numberPad)
+                } header: {
+                    Text("Details")
+                } footer: {
+                    Text("Changes apply everywhere this track appears in your library. The audio file isn't modified.")
+                }
+            }
+            .navigationTitle("Edit Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || track == nil)
+                }
+            }
+            .onAppear(perform: loadIfNeeded)
+            .onChange(of: photoItem) { item in
+                guard let item else { return }
+                Task {
+                    do {
+                        if let data = try await item.loadTransferable(type: Data.self) {
+                            setArtwork(data)
+                        }
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+            .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image], allowsMultipleSelection: false) { result in
+                switch result {
+                case let .success(urls):
+                    guard let url = urls.first else { return }
+                    let accessing = url.startAccessingSecurityScopedResource()
+                    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                    do { setArtwork(try Data(contentsOf: url)) } catch { errorMessage = error.localizedDescription }
+                case let .failure(error):
+                    errorMessage = error.localizedDescription
+                }
+            }
+            .alert("Couldn't Update Track", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var artworkPreview: some View {
+        if let newArtwork, let image = UIImage(data: newArtwork) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .clipShape(RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
+        } else {
+            Artwork(url: removeArtwork ? nil : track?.thumbnailUrl, size: Art.card, corner: AppRadius.md)
+        }
+    }
+
+    private func loadIfNeeded() {
+        guard !loaded, let track else { return }
+        loaded = true
+        title = track.title
+        artist = track.artist
+        album = track.albumName ?? ""
+        genre = track.genre ?? ""
+        year = track.releaseYear.map(String.init) ?? ""
+    }
+
+    /** Normalizes any picked image to a bounded JPEG so covers stay small on disk. */
+    private func setArtwork(_ data: Data) {
+        guard let image = UIImage(data: data) else {
+            errorMessage = String(localized: "The selected file isn't an image.")
+            return
+        }
+        let maxSide: CGFloat = 1200
+        let scale = min(1, maxSide / max(image.size.width, image.size.height))
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        newArtwork = resized.jpegData(compressionQuality: 0.88)
+        removeArtwork = false
+    }
+
+    private func save() {
+        do {
+            try library.updateImportedTrack(
+                videoId,
+                title: title,
+                artist: artist,
+                album: album,
+                genre: genre,
+                releaseYear: Int(year.trimmingCharacters(in: .whitespaces)),
+                artworkData: newArtwork,
+                removeArtwork: removeArtwork
+            )
+            Haptics.notification(.success)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Playlist Cover Picker
+
+/** Picks a custom playlist cover from Photos or Files, or restores the automatic mosaic. */
+struct PlaylistArtworkMenu: View {
+    @EnvironmentObject private var library: Library
+    let playlist: LocalPlaylist
+
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotos = false
+    @State private var importingImage = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Menu {
+            Button {
+                showPhotos = true
+            } label: {
+                Label("Choose from Photos", systemImage: "photo.on.rectangle")
+            }
+            Button {
+                importingImage = true
+            } label: {
+                Label("Choose from Files", systemImage: "folder")
+            }
+            if playlist.customArtworkPath != nil {
+                Button(role: .destructive) {
+                    try? library.setPlaylistArtwork(playlist.id, imageData: nil)
+                } label: {
+                    Label("Use Automatic Cover", systemImage: "square.grid.2x2")
+                }
+            }
+        } label: {
+            Label("Change Cover", systemImage: "photo")
+        }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            Task {
+                do {
+                    if let data = try await item.loadTransferable(type: Data.self) { apply(data) }
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+                photoItem = nil
+            }
+        }
+        .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image], allowsMultipleSelection: false) { result in
+            switch result {
+            case let .success(urls):
+                guard let url = urls.first else { return }
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                do { apply(try Data(contentsOf: url)) } catch { errorMessage = error.localizedDescription }
+            case let .failure(error):
+                errorMessage = error.localizedDescription
+            }
+        }
+        .alert("Couldn't Change Cover", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func apply(_ data: Data) {
+        guard let image = UIImage(data: data) else {
+            errorMessage = String(localized: "The selected file isn't an image.")
+            return
+        }
+        let maxSide: CGFloat = 1200
+        let scale = min(1, maxSide / max(image.size.width, image.size.height))
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        do {
+            try library.setPlaylistArtwork(playlist.id, imageData: resized.jpegData(compressionQuality: 0.88))
+            Haptics.notification(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Library Duplicates
+
+/** Songs that appear in the library more than once under different ids, with ways to clean them up. */
+struct LibraryDuplicatesSheet: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let groups = library.duplicateSongGroups
+        NavigationStack {
+            List {
+                if groups.isEmpty {
+                    EmptyState(
+                        systemImage: "checkmark.seal",
+                        title: "No duplicates found",
+                        message: "Every song in your library appears only once."
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    ForEach(groups, id: \.first?.videoId) { group in
+                        Section {
+                            ForEach(group, id: \.videoId) { song in
+                                SongRow(song: song) { player.play(group, from: group.firstIndex(of: song) ?? 0) }
+                                    .swipeActions {
+                                        removalButtons(for: song)
+                                    }
+                                    .contextMenu {
+                                        removalButtons(for: song)
+                                    }
+                            }
+                        } header: {
+                            Text(group.first.map { "\($0.title) — \($0.artist)" } ?? "")
+                        } footer: {
+                            Text(sourceSummary(group))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Duplicates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func removalButtons(for song: Song) -> some View {
+        if song.isLocalTrack, library.importedTracks.contains(where: { $0.videoId == song.videoId }) {
+            Button(role: .destructive) { library.removeImportedTrack(song.videoId) } label: {
+                Label("Delete Imported File", systemImage: "trash")
+            }
+        }
+        if library.isDownloaded(song) {
+            Button(role: .destructive) { library.removeDownload(song.videoId) } label: {
+                Label("Remove Download", systemImage: "arrow.down.circle.dotted")
+            }
+        }
+        if library.isLiked(song) {
+            Button { library.toggleLike(song) } label: {
+                Label("Remove from Liked", systemImage: "heart.slash")
+            }
+        }
+        ForEach(library.playlists.filter { $0.songs.contains { $0.videoId == song.videoId } }) { playlist in
+            Button { library.remove(song.videoId, from: playlist.id) } label: {
+                Label("Remove from \(playlist.name)", systemImage: "minus.circle")
+            }
+        }
+    }
+
+    private func sourceSummary(_ group: [Song]) -> String {
+        group.map { song -> String in
+            if song.isLocalTrack { return String(localized: "Imported") }
+            if library.isDownloaded(song) { return String(localized: "Downloaded") }
+            if library.isLiked(song) { return String(localized: "Liked") }
+            return String(localized: "Streaming")
+        }
+        .joined(separator: " • ")
+    }
+}
+
+// MARK: - Storage Usage
+
+/** What the library keeps on the device, by kind, with clean-up. */
+struct LibraryStorageSheet: View {
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+    @State private var cleaned = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("Downloads", bytes: library.downloadedBytes, detail: songCount(library.downloads.count))
+                    row("Imported Music", bytes: library.importedBytes, detail: songCount(library.importedTracks.count))
+                    row("Playlist Covers", bytes: library.playlistArtworkBytes, detail: nil)
+                } header: {
+                    Text("On This Device")
+                } footer: {
+                    Text("Total: \(ByteCountFormatter.string(fromByteCount: library.storageUsageBytes, countStyle: .file))")
+                }
+
+                Section {
+                    Button {
+                        library.cleanupStorage()
+                        Haptics.notification(.success)
+                        cleaned = true
+                    } label: {
+                        Label("Remove Orphaned Files", systemImage: "sparkles")
+                    }
+                    if !library.downloads.isEmpty {
+                        Button(role: .destructive) {
+                            for d in library.downloads { library.removeDownload(d.song.videoId) }
+                        } label: {
+                            Label("Remove All Downloads", systemImage: "trash")
+                        }
+                    }
+                } footer: {
+                    if cleaned {
+                        Text("Files no longer referenced by your library were removed.")
+                    }
+                }
+            }
+            .navigationTitle("Storage")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ title: LocalizedStringKey, bytes: Int64, detail: String?) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(AppTheme.subtle)
+                }
+            }
+            Spacer()
+            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.subtle)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

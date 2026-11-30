@@ -10,6 +10,36 @@ enum SearchScope: String, CaseIterable, Identifiable {
     case inLibrary = "In Library"
 
     var id: String { rawValue }
+
+    /**
+     * YouTube Music's search-filter parameters, which return a full page of one kind
+     * of result instead of the mixed "All" page.
+     */
+    var innertubeParams: String? {
+        switch self {
+        case .songs: return "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+        case .albums: return "EgWKAQIYAWoMEA4QChADEAQQCRAF"
+        case .artists: return "EgWKAQIgAWoMEA4QChADEAQQCRAF"
+        case .playlists: return "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU="
+        case .all, .inLibrary: return nil
+        }
+    }
+}
+
+/** A search query waiting for the Search tab, which may not exist yet when the request arrives. */
+@MainActor
+enum PendingSearchQuery {
+    private static var value: String?
+
+    static func set(_ query: String?) {
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        value = trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    static func take() -> String? {
+        defer { value = nil }
+        return value
+    }
 }
 
 struct SearchView: View {
@@ -26,6 +56,13 @@ struct SearchView: View {
     @State private var searched = ""
     @State private var isOnline = true
     @State private var searchTask: Task<Void, Never>?
+    /** Increments with every request; a response is applied only if it is still the latest. */
+    @State private var requestToken = 0
+    /** The query and scope the visible `results` belong to. */
+    @State private var resultsKey = ""
+    /** Token for the next page of a filtered search; nil when there's no more. */
+    @State private var continuation: String?
+    @State private var loadingMore = false
 
     private var filteredOnlineResults: [SearchResult] {
         switch scope {
@@ -57,38 +94,34 @@ struct SearchView: View {
         }
     }
 
-    private var allLibrarySongsDeduplicated: [Song] {
-        var seen = Set<String>()
-        var combined: [Song] = []
-        let sources = library.liked + library.downloads.map(\.song) + library.playlists.flatMap(\.songs) + library.recent
-        for song in sources where seen.insert(song.videoId).inserted {
-            combined.append(song)
-        }
-        return combined
-    }
+    /** Liked, imported, downloaded, playlist and history songs, without repeats. */
+    private var allLibrarySongsDeduplicated: [Song] { library.allLibrarySongs }
 
     private var offlineLibrarySongs: [Song] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        return allLibrarySongsDeduplicated.filter { song in
-            Self.fuzzyMatches(query: q, in: [song.title, song.artist, song.albumName ?? "", song.genre ?? ""])
+        return FuzzyMatcher.rank(allLibrarySongsDeduplicated, query: q) { song in
+            [song.title, song.artist, song.albumName ?? "", song.genre ?? ""]
         }
     }
 
     private var offlineLibraryPlaylists: [LocalPlaylist] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        return library.playlists.filter { playlist in
-            Self.fuzzyMatches(query: q, in: [playlist.name, playlist.description ?? ""])
-        }
+        return FuzzyMatcher.rank(library.playlists, query: q) { [$0.name, $0.description ?? ""] }
     }
 
     private var offlineLibrarySaved: [SavedCollection] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        return library.saved.filter { item in
-            Self.fuzzyMatches(query: q, in: [item.title, item.subtitle])
-        }
+        return FuzzyMatcher.rank(library.saved, query: q) { [$0.title, $0.subtitle] }
+    }
+
+    /** Recent searches that start with or contain what's typed, for the suggestion list. */
+    private var matchingRecentSearches: [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        return library.searches.filter { $0.localizedCaseInsensitiveContains(q) && $0.caseInsensitiveCompare(q) != .orderedSame }.prefix(3).map { $0 }
     }
 
     var body: some View {
@@ -109,38 +142,21 @@ struct SearchView: View {
                     }
                 }
 
-                if scope != .inLibrary, !query.isEmpty, query != searched, !suggestions.isEmpty {
-                    Section("Suggestions") {
-                        ForEach(suggestions, id: \.self) { s in
-                            Button {
-                                Haptics.selection()
-                                query = s
-                                submit()
-                            } label: {
-                                Label(s, systemImage: "magnifyingglass")
-                                    .foregroundStyle(AppTheme.primaryText)
-                            }
-                            .listRowBackground(Color.clear)
-                        }
-                    }
-                }
-
                 if scope == .inLibrary {
                     librarySearchResultsSection
-                } else if searching {
+                } else if !isOnline && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Offline: fall back to the library so search still finds something playable.
+                    Label("You're offline — showing matches from your library.", systemImage: "wifi.slash")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(AppTheme.subtle)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    librarySearchResultsSection
+                } else if searching && filteredOnlineResults.isEmpty {
                     LoadingState(message: "Searching…")
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                } else if !isOnline && !searched.isEmpty && results.isEmpty {
-                    OfflineState(
-                        title: "You're offline",
-                        message: "Switch to “In Library” above to search your saved and downloaded music."
-                    ) {
-                        submit()
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                } else if let structuredError {
+                } else if let structuredError, structuredError != .offline {
                     ErrorState(message: structuredError.userMessage) {
                         submit()
                     }
@@ -159,6 +175,21 @@ struct SearchView: View {
                         row(r)
                             .listRowBackground(Color.clear)
                     }
+                    if continuation != nil {
+                        HStack {
+                            Spacer()
+                            if loadingMore {
+                                ProgressView()
+                            } else {
+                                Button("Load more results") { loadMore() }
+                                    .liquidGlassButton()
+                            }
+                            Spacer()
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .onAppear { loadMore() }
+                    }
                 }
             }
             .listStyle(.plain)
@@ -167,28 +198,60 @@ struct SearchView: View {
         .background(AppTheme.background)
         .navigationTitle("Search")
         .searchable(text: $query, prompt: "Songs, albums, artists")
-        .onSubmit(of: .search, submit)
+        .searchSuggestions {
+            if scope != .inLibrary {
+                ForEach(matchingRecentSearches, id: \.self) { s in
+                    Label(s, systemImage: "clock.arrow.circlepath")
+                        .searchCompletion(s)
+                }
+                ForEach(suggestions.filter { !matchingRecentSearches.contains($0) }, id: \.self) { s in
+                    Label(s, systemImage: "magnifyingglass")
+                        .searchCompletion(s)
+                }
+            }
+        }
+        .onSubmit(of: .search) { submit() }
+        .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { _ in
+            DispatchQueue.main.async { consumePendingQuery() }
+        }
+        .onAppear { consumePendingQuery() }
         .onChange(of: query) { q in
             if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                searchTask?.cancel()
+                cancelInFlightSearch()
                 searched = ""
                 results = []
+                continuation = nil
+                resultsKey = ""
                 suggestions = []
                 structuredError = nil
             }
         }
-        .task(id: query) {
+        .onChange(of: scope) { newScope in
+            // A filter change re-runs the current query with that filter's full results page.
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed != searched, scope != .inLibrary else {
+            guard newScope != .inLibrary, !trimmed.isEmpty else {
+                cancelInFlightSearch()
+                return
+            }
+            performSearch(trimmed)
+        }
+        .task(id: query) {
+            // Debounce: wait for a pause in typing, then fetch suggestions and live results.
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, scope != .inLibrary else {
                 suggestions = []
                 return
             }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             let online = await NetworkMonitor.shared.isOnline
             guard online, !Task.isCancelled else { return }
-            let fetched = (try? await MusicRepository.suggestions(trimmed)) ?? []
-            guard !Task.isCancelled else { return }
+            async let fetchedSuggestions = (try? await MusicRepository.suggestions(trimmed)) ?? []
+            if resultsKey != Self.key(trimmed, scope) {
+                performSearch(trimmed)
+            }
+            let fetched = await fetchedSuggestions
+            guard !Task.isCancelled, query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             suggestions = fetched
         }
         .task {
@@ -209,7 +272,7 @@ struct SearchView: View {
                         Haptics.selection()
                         scope = item
                     } label: {
-                        Text(item.rawValue)
+                        Text(LocalizedStringKey(item.rawValue))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(isSelected ? .white : AppTheme.primaryText)
                             .padding(.horizontal, 14)
@@ -257,6 +320,7 @@ struct SearchView: View {
                         library.clearSearches()
                     }
                     .font(.caption)
+                    .accessibilityLabel("Clear recent searches")
                 }
             }
             .listRowBackground(Color.clear)
@@ -306,12 +370,12 @@ struct SearchView: View {
                                     Text(playlist.name)
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(AppTheme.primaryText)
-                                    Text("\(playlist.songs.count) songs")
+                                    Text(songCount(playlist.songs.count))
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.subtle)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .foregroundStyle(AppTheme.subtle)
                             }
                         }
@@ -338,7 +402,7 @@ struct SearchView: View {
                                         .foregroundStyle(AppTheme.subtle)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .foregroundStyle(AppTheme.subtle)
                             }
                         }
@@ -380,7 +444,7 @@ struct SearchView: View {
                 .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), interactive: true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Top result: \(song.title) by \(song.artist)")
+            .accessibilityLabel(Text("Top result: \(song.title) by \(song.artist)"))
 
         case let .track(song):
             SongRow(song: song) {
@@ -403,7 +467,7 @@ struct SearchView: View {
                         SubtitleLine(text: item.subtitle, explicit: item.explicit)
                     }
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .foregroundStyle(AppTheme.subtle)
                 }
             }
@@ -413,92 +477,109 @@ struct SearchView: View {
 
     // MARK: - Search Execution
 
+    private static func key(_ query: String, _ scope: SearchScope) -> String {
+        scope.rawValue + "\u{1F}" + query.lowercased()
+    }
+
+    /** Runs a query handed over by Shortcuts, a widget or an opentune://search?q= link. */
+    private func consumePendingQuery() {
+        guard let q = PendingSearchQuery.take() else { return }
+        query = q
+        submit()
+    }
+
+    /** Runs the typed query now and remembers it in recent searches. */
     private func submit() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-
-        searched = q
         library.recordSearch(q)
         suggestions = []
-
         if scope == .inLibrary {
+            searched = q
             return
         }
+        if resultsKey != Self.key(q, scope) || structuredError != nil {
+            performSearch(q)
+        }
+    }
 
+    private func cancelInFlightSearch() {
         searchTask?.cancel()
+        searchTask = nil
+        requestToken += 1
+        searching = false
+    }
+
+    /**
+     * Fetches results for [q] in the current scope. Older requests are cancelled and,
+     * because each carries a token, a slow older response can never replace newer results.
+     */
+    private func performSearch(_ q: String) {
+        searchTask?.cancel()
+        requestToken += 1
+        let token = requestToken
+        let requestScope = scope
+        let key = Self.key(q, requestScope)
         searching = true
         structuredError = nil
+        continuation = nil
+        loadingMore = false
 
         searchTask = Task {
-            defer {
-                if !Task.isCancelled {
-                    searching = false
-                }
-            }
-
             let online = await NetworkMonitor.shared.isOnline
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, token == requestToken else { return }
             isOnline = online
             guard online else {
+                searched = q
                 structuredError = .offline
+                searching = false
                 return
             }
 
             do {
-                let fetched = try await MusicRepository.search(q)
-                guard !Task.isCancelled else { return }
-                results = fetched
+                let fetched = try await Self.fetch(q, scope: requestScope)
+                guard !Task.isCancelled, token == requestToken else { return }
+                results = fetched.results
+                continuation = fetched.continuation
+                resultsKey = key
+                searched = q
                 structuredError = nil
             } catch {
-                guard !Task.isCancelled else { return }
-                structuredError = StructuredNetworkError.from(error)
+                guard !Task.isCancelled, token == requestToken else { return }
+                if (error as? CancellationError) == nil {
+                    structuredError = StructuredNetworkError.from(error)
+                    searched = q
+                }
             }
+            if token == requestToken { searching = false }
         }
     }
 
-    // MARK: - Typo-Tolerant Offline Matching
-
-    private static func fuzzyMatches(query: String, in fields: [String]) -> Bool {
-        let normalizedQuery = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let haystack = fields.joined(separator: " ").lowercased()
-        if haystack.contains(normalizedQuery) {
-            return true
-        }
-
-        let queryTokens = normalizedQuery.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        let haystackWords = haystack.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        guard !queryTokens.isEmpty, !haystackWords.isEmpty else { return false }
-
-        return queryTokens.allSatisfy { token in
-            if haystack.contains(token) { return true }
-            let maxDistance = token.count <= 4 ? 1 : 2
-            return haystackWords.contains { word in
-                abs(word.count - token.count) <= maxDistance && levenshtein(token, word) <= maxDistance
+    /** A filter's full page (with its next-page token) when YouTube Music has one, else the mixed page narrowed by the filter. */
+    private static func fetch(_ q: String, scope: SearchScope) async throws -> (results: [SearchResult], continuation: String?) {
+        if let params = scope.innertubeParams {
+            if let page = try? await MusicRepository.searchPage(q, params: params) {
+                try Task.checkCancellation()
+                if !page.results.isEmpty { return page }
             }
+            try Task.checkCancellation()
         }
+        return (try await MusicRepository.search(q), nil)
     }
 
-    private static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
-        let a = Array(lhs)
-        let b = Array(rhs)
-        if a.isEmpty { return b.count }
-        if b.isEmpty { return a.count }
-
-        var prev = Array(0...b.count)
-        var curr = Array(repeating: 0, count: b.count + 1)
-
-        for i in 1...a.count {
-            curr[0] = i
-            for j in 1...b.count {
-                let cost = a[i - 1] == b[j - 1] ? 0 : 1
-                curr[j] = min(
-                    prev[j] + 1,
-                    curr[j - 1] + 1,
-                    prev[j - 1] + cost
-                )
-            }
-            swap(&prev, &curr)
+    /** Appends the next page of the visible filtered search, skipping anything already shown. */
+    private func loadMore() {
+        guard let token = continuation, !loadingMore else { return }
+        loadingMore = true
+        let requestKey = resultsKey
+        let requestToken = self.requestToken
+        Task {
+            defer { if requestToken == self.requestToken { loadingMore = false } }
+            guard let page = try? await MusicRepository.moreSearch(token),
+                  requestToken == self.requestToken, requestKey == resultsKey else { return }
+            let known = Set(results.map(\.id))
+            results.append(contentsOf: page.results.filter { !known.contains($0.id) })
+            continuation = page.results.isEmpty ? nil : page.continuation
         }
-        return prev[b.count]
     }
 }

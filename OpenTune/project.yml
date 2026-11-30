@@ -13,7 +13,7 @@ settings:
   base:
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "2"
-    SWIFT_VERSION: "5.0"
+    SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     SWIFT_EMIT_LOC_STRINGS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
@@ -59,6 +59,9 @@ targets:
         NSSupportsLiveActivities: true
         NSUserActivityTypes:
           - com.opentune.ios.playing
+        CFBundleURLTypes:
+          - CFBundleURLName: com.opentune.ios
+            CFBundleURLSchemes: [opentune]
         UISupportsDocumentBrowser: false
         LSSupportsOpeningDocumentsInPlace: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -103,6 +106,7 @@ targets:
   OpenTuneTests:
     type: bundle.unit-test
     platform: iOS
+    deploymentTarget: "17.0"
     sources:
       - path: OpenTuneTests
     dependencies:

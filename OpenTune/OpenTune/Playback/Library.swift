@@ -29,6 +29,7 @@ final class Library: ObservableObject {
     private let store: LibraryStore
     private let importedDirectory: URL
     private let importedArtworkDirectory: URL
+    private let playlistArtworkDirectory: URL
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var waiting: [Song] = []
 
@@ -39,7 +40,9 @@ final class Library: ObservableObject {
         importedDirectory = dir.appendingPathComponent("Imported", isDirectory: true)
         importedArtworkDirectory = importedDirectory.appendingPathComponent("Artwork", isDirectory: true)
         try? FileManager.default.createDirectory(at: importedDirectory, withIntermediateDirectories: true)
+        playlistArtworkDirectory = dir.appendingPathComponent("PlaylistArtwork", isDirectory: true)
         try? FileManager.default.createDirectory(at: importedArtworkDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: playlistArtworkDirectory, withIntermediateDirectories: true)
 
         listeningStats = AnalyticsEngine.computeStats(from: store)
         refresh()
@@ -58,12 +61,20 @@ final class Library: ObservableObject {
         refresh()
     }
 
+    /** Settings › Privacy › Record listening history; when off, plays and skips aren't kept. */
+    static let recordHistoryKey = "privacy.recordHistory"
+    var isRecordingHistory: Bool {
+        UserDefaults.standard.object(forKey: Self.recordHistoryKey) as? Bool ?? true
+    }
+
     func recordPlay(_ song: Song, durationListenedMs: Int64? = nil, completed: Bool? = nil) {
+        guard isRecordingHistory else { return }
         store.recordPlay(song, durationListenedMs: durationListenedMs, completed: completed)
         refresh()
     }
 
     func recordSkip(_ song: Song, at positionMs: Int64) {
+        guard isRecordingHistory else { return }
         store.recordSkip(song, at: positionMs)
         refresh()
     }
@@ -99,7 +110,9 @@ final class Library: ObservableObject {
     }
 
     func deletePlaylist(_ id: String) {
+        let artwork = playlist(id)?.customArtworkPath
         store.deletePlaylist(id)
+        removePlaylistArtworkIfUnused(artwork)
         refresh()
     }
 
@@ -117,6 +130,54 @@ final class Library: ObservableObject {
 
     func duplicateTracks(in playlistId: String) -> [Song] {
         store.duplicateTracks(in: playlistId)
+    }
+
+    /** Drops repeated entries of the same song from a playlist, keeping each first occurrence. */
+    func removeDuplicateTracks(in playlistId: String) {
+        guard let p = playlist(playlistId) else { return }
+        var seen = Set<String>()
+        let unique = p.songs.filter { seen.insert($0.videoId).inserted }
+        guard unique.count != p.songs.count else { return }
+        store.reorderPlaylist(playlistId, unique)
+        refresh()
+    }
+
+    /** Sets a playlist's custom cover from image data, or clears it with nil. */
+    func setPlaylistArtwork(_ id: String, imageData: Data?) throws {
+        let previous = playlist(id)?.customArtworkPath
+        var newPath: String?
+        if let imageData, !imageData.isEmpty {
+            let url = playlistArtworkDirectory.appendingPathComponent("\(id)-\(Int(Date().timeIntervalSince1970)).jpg")
+            try imageData.write(to: url, options: .atomic)
+            newPath = url.lastPathComponent
+        }
+        store.setPlaylistArtwork(id, path: newPath)
+        if previous != newPath { removePlaylistArtworkIfUnused(previous) }
+        refresh()
+    }
+
+    /** Deletes a cover file once no playlist (duplicates share covers) points at it. */
+    private func removePlaylistArtworkIfUnused(_ name: String?) {
+        guard let name, !name.isEmpty, !store.playlists.contains(where: { $0.customArtworkPath == name }) else { return }
+        try? FileManager.default.removeItem(at: playlistArtworkDirectory.appendingPathComponent((name as NSString).lastPathComponent))
+    }
+
+    /** The file URL of a playlist's custom cover, when one is set and on disk. */
+    nonisolated static func customArtworkURL(for playlist: LocalPlaylist) -> URL? {
+        guard let name = playlist.customArtworkPath, !name.isEmpty else { return nil }
+        // Stored as a file name inside the app's own folder, so it survives container moves.
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("OpenTune/PlaylistArtwork", isDirectory: true)
+            .appendingPathComponent((name as NSString).lastPathComponent)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /** Groups of different songs in the library that look like the same recording. */
+    var duplicateSongGroups: [[Song]] { store.duplicateSongGroups() }
+
+    /** When a song was last played, from the listening history. */
+    func lastPlayed(for videoId: String) -> Date? {
+        history.first { $0.song.videoId == videoId }?.playedAt
     }
 
     @discardableResult
@@ -352,6 +413,49 @@ final class Library: ObservableObject {
         return song
     }
 
+    /**
+     * Edits a user-imported track's tags. [artworkData] replaces the cover (stored as a new
+     * file so cached images of the old cover aren't reused); [removeArtwork] clears it.
+     * The change is written to every copy of the song in the library and published.
+     */
+    func updateImportedTrack(
+        _ videoId: String,
+        title: String,
+        artist: String,
+        album: String?,
+        genre: String? = nil,
+        releaseYear: Int? = nil,
+        artworkData: Data? = nil,
+        removeArtwork: Bool = false
+    ) throws {
+        guard var song = importedTracks.first(where: { $0.videoId == videoId }) else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanGenre = genre?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty { song.title = cleanTitle }
+        song.artist = cleanArtist.isEmpty ? String(localized: "Unknown Artist") : cleanArtist
+        song.albumName = (cleanAlbum?.isEmpty == false) ? cleanAlbum : nil
+        song.genre = (cleanGenre?.isEmpty == false) ? cleanGenre : nil
+        song.releaseYear = releaseYear
+
+        if let artworkData, !artworkData.isEmpty {
+            let previous = song.thumbnailUrl.flatMap(URL.init(string:))
+            let artURL = importedArtworkDirectory.appendingPathComponent("\(videoId)-\(Int(Date().timeIntervalSince1970)).jpg")
+            try artworkData.write(to: artURL, options: .atomic)
+            song.thumbnailUrl = artURL.absoluteString
+            if let previous, previous.isFileURL, previous != artURL { try? FileManager.default.removeItem(at: previous) }
+        } else if removeArtwork {
+            if let previous = song.thumbnailUrl.flatMap(URL.init(string:)), previous.isFileURL {
+                try? FileManager.default.removeItem(at: previous)
+            }
+            song.thumbnailUrl = nil
+        }
+
+        store.updateImportedTrack(song)
+        refresh()
+    }
+
     func removeImportedTrack(_ videoId: String) {
         if let track = importedTracks.first(where: { $0.videoId == videoId }),
            let fileName = track.localFileName {
@@ -359,6 +463,10 @@ final class Library: ObservableObject {
         }
         let artURL = importedArtworkDirectory.appendingPathComponent("\(videoId).jpg")
         try? FileManager.default.removeItem(at: artURL)
+        if let edited = importedTracks.first(where: { $0.videoId == videoId })?.thumbnailUrl.flatMap(URL.init(string:)),
+           edited.isFileURL {
+            try? FileManager.default.removeItem(at: edited)
+        }
         store.removeImportedTrack(videoId)
         refresh()
     }
@@ -415,8 +523,14 @@ final class Library: ObservableObject {
     }
 
     var storageUsageBytes: Int64 {
-        store.storageUsageBytes() + directoryBytes(at: importedDirectory)
+        store.storageUsageBytes() + directoryBytes(at: importedDirectory) + directoryBytes(at: playlistArtworkDirectory)
     }
+
+    /** Space used by imported audio files and their covers. */
+    var importedBytes: Int64 { directoryBytes(at: importedDirectory) }
+
+    /** Space used by custom playlist covers. */
+    var playlistArtworkBytes: Int64 { directoryBytes(at: playlistArtworkDirectory) }
 
     func cleanupStorage() {
         store.cleanupOrphanedDownloads()

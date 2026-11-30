@@ -1,0 +1,629 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "": {},
+    "%@ of %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ of %2$@"
+          }
+        }
+      }
+    },
+    "%@ s": {},
+    "%@ — %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ — %2$@"
+          }
+        }
+      }
+    },
+    "%@ • %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ • %2$@"
+          }
+        }
+      }
+    },
+    "%@ • %@ on device": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ • %2$@ on device"
+          }
+        }
+      }
+    },
+    "%@ • %lld %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ • %2$lld %3$@"
+          }
+        }
+      }
+    },
+    "%@, %lld songs. %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@, %2$lld songs. %3$@"
+          }
+        }
+      }
+    },
+    "%lld": {},
+    "%lld %@ • %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld %2$@ • %3$@"
+          }
+        }
+      }
+    },
+    "%lld duplicate tracks detected": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld duplicate track detected"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld duplicate tracks detected"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld kbps": {},
+    "%lld matching lines": {},
+    "%lld minutes": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld minute"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld minutes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld selected": {},
+    "%lld songs": {
+      "comment": "Number of songs; pluralized in the string catalog",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld song"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld songs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld%%": {},
+    "+0.25s": {},
+    ", pitch preserved": {},
+    "-0.25s": {},
+    "Active": {},
+    "Adaptive stream (HLS)": {},
+    "Add %@": {},
+    "Add Rule": {},
+    "Add to Playlist": {},
+    "Add to playlist": {},
+    "Add to queue": {},
+    "Adjust lyrics timing": {},
+    "Album": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Album artwork": {},
+    "Album artwork for %@ by %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Album artwork for %1$@ by %2$@"
+          }
+        }
+      }
+    },
+    "Albums": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "All": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "All rules (AND)": {},
+    "All songs": {},
+    "Animated Backdrop": {},
+    "Any rule (OR)": {},
+    "Appearance & Settings": {},
+    "Apple Intelligence": {},
+    "Artist": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Artists": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Artwork": {},
+    "At end of song": {},
+    "Audio Pipeline": {},
+    "Audio output": {},
+    "Automatic": {},
+    "Autoplay": {},
+    "Bitrate": {},
+    "Browse LRCLIB Versions": {},
+    "Bypassed": {},
+    "Cancel": {},
+    "Category": {},
+    "Change Cover": {},
+    "Changes apply everywhere this track appears in your library. The audio file isn't modified.": {},
+    "Choose Different Version": {},
+    "Choose a local plain-text LRC file for this track": {},
+    "Choose from Files": {},
+    "Choose from Photos": {},
+    "Choose speakers, headphones, or AirPlay devices": {},
+    "Clean Up Storage": {},
+    "Clear": {},
+    "Clear History": {},
+    "Clear listening history?": {},
+    "Clear prompt": {},
+    "Clear recent searches": {},
+    "Clear search": {},
+    "Close": {},
+    "Close lyrics search": {},
+    "Close player": {},
+    "Codec": {},
+    "Collections": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Comparison": {},
+    "Couldn't Change Cover": {},
+    "Couldn't Update Track": {},
+    "Couldn't translate these lyrics: %@": {},
+    "Cover": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Cover artwork": {},
+    "Create": {},
+    "Crossfade": {},
+    "Daily": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Date": {},
+    "Date Added": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Delete": {},
+    "Delete Folder": {},
+    "Delete Imported File": {},
+    "Delete Playlist": {},
+    "Delete this playlist?": {},
+    "Delivery": {},
+    "Description": {},
+    "Details": {},
+    "Discover": {},
+    "Done": {},
+    "Double tap to like or unlike": {},
+    "Double tap to play": {},
+    "Double tap to toggle selection": {},
+    "Double-tap to jump to this line": {},
+    "Download": {},
+    "Download All": {},
+    "Download Failed": {},
+    "Download all": {},
+    "Downloaded": {},
+    "Downloading %lld…": {},
+    "Downloading, %lld percent": {},
+    "Downloads": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Duplicate": {},
+    "Duplicate Playlist": {},
+    "Duplicates": {},
+    "Duration": {},
+    "Duration (sec)": {},
+    "E": {},
+    "Edit": {},
+    "Edit Description": {},
+    "Edit Info": {},
+    "Edit Smart Playlist": {},
+    "Enable personalization in Settings to see custom mixes and smart collections.": {},
+    "End of Song": {},
+    "Equalizer": {},
+    "Equalizer & Audio": {},
+    "Equalizer and audio settings": {},
+    "Explicit": {},
+    "Export Backup": {},
+    "Favorite": {},
+    "Favorites": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Field": {},
+    "Files no longer referenced by your library were removed.": {},
+    "Filter and highlight matching lines": {},
+    "Find Duplicates": {},
+    "First Played (Discovered)": {},
+    "Folder Name": {},
+    "Folders": {},
+    "Genre": {},
+    "Go to album": {},
+    "Go to artist": {},
+    "Good afternoon": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Good evening": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Good morning": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Grid View": {},
+    "History": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Import .lrc File": {},
+    "Import Audio Files": {},
+    "Import Backup": {},
+    "Import LRC lyrics file": {},
+    "Import Local Audio": {},
+    "Imported": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Imported File": {},
+    "Imported Music": {},
+    "In Library": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Instrumental": {},
+    "Instrumental break": {},
+    "Keep the pitch": {},
+    "Large": {},
+    "Last Played": {},
+    "Late night": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Layout": {},
+    "Library": {},
+    "Library Albums": {},
+    "Library options": {},
+    "Like": {},
+    "Like song": {},
+    "Liked": {},
+    "List View": {},
+    "Listening Statistics": {},
+    "Loading": {},
+    "Loading lyrics": {},
+    "Loading lyrics…": {},
+    "Local file": {},
+    "Loudness Normalization": {},
+    "Lyrics": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Lyrics Out of Sync": {},
+    "Lyrics Versions": {},
+    "Lyrics come from LRCLIB, a free community database. Pick another version, fix the timing here, or correct the lyrics on LRCLIB.": {},
+    "Lyrics couldn't be found for this track.": {},
+    "Lyrics from %@": {},
+    "Lyrics from LRCLIB": {},
+    "Lyrics options": {},
+    "Manually Queued": {},
+    "Match": {},
+    "Medium": {},
+    "Missing or Incomplete Lyrics": {},
+    "Mono Audio": {},
+    "Monthly": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "More options": {},
+    "More options for %@": {},
+    "Most Played": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Move to Folder": {},
+    "Name": {},
+    "New Folder": {},
+    "New Playlist": {},
+    "New Smart Playlist": {},
+    "New playlist": {},
+    "Next Track": {},
+    "Next track": {},
+    "No %@ data yet.": {},
+    "No lyrics available": {},
+    "No playlists in this folder": {},
+    "No queue history yet": {},
+    "No tracks in your library matched that prompt yet.": {},
+    "Not reported": {},
+    "Now Playing": {},
+    "OK": {},
+    "Off": {},
+    "Offline Download": {},
+    "Offline mode — showing your recent & downloaded music": {},
+    "On": {},
+    "On This Device": {},
+    "Open lyrics: %@": {},
+    "Output Route": {},
+    "Pause": {},
+    "Period": {},
+    "Personalization is paused": {},
+    "Plain text": {},
+    "Play": {},
+    "Play %lld": {},
+    "Play Count": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Play next": {},
+    "Playback position": {},
+    "Playback speed": {},
+    "Player options": {},
+    "Playlist Covers": {},
+    "Playlist Description": {},
+    "Playlist name": {},
+    "Playlists": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Plays": {},
+    "Plays per Week (last 4 weeks)": {},
+    "Previous track": {},
+    "Progressive stream": {},
+    "Queue": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Queue History": {},
+    "Queue is empty": {},
+    "Queued %lld songs for download": {},
+    "Queued gapless": {},
+    "Recent searches": {},
+    "Recently Added": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Recently Played": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Release Year": {},
+    "Remove": {},
+    "Remove All Downloads": {},
+    "Remove Artwork": {},
+    "Remove Download": {},
+    "Remove Orphaned Files": {},
+    "Remove download": {},
+    "Remove duplicate tracks": {},
+    "Remove from %@": {},
+    "Remove from Folder": {},
+    "Remove from Liked": {},
+    "Remove from library": {},
+    "Remove from liked": {},
+    "Remove from liked songs": {},
+    "Remove from playlist": {},
+    "Rename": {},
+    "Rename Folder": {},
+    "Rename Playlist": {},
+    "Repeat": {},
+    "Report Incorrect Lyrics": {},
+    "Report a Problem": {},
+    "Reset": {},
+    "Reset sync offset to zero": {},
+    "Resumes automatic scrolling to the active lyric": {},
+    "Return to Current Line": {},
+    "Return to current lyric line": {},
+    "Rules (%lld matching tracks)": {},
+    "Save": {},
+    "Save Playlist": {},
+    "Save Queue as Playlist": {},
+    "Save as playlist": {},
+    "Save to library": {},
+    "Saved": {},
+    "Saved Albums & Collections": {},
+    "Saved Albums & Playlists": {},
+    "Saved to Playlists": {},
+    "Saves the current song and all upcoming tracks to a new playlist.": {},
+    "Scrubbing": {},
+    "Search": {},
+    "Search Again": {},
+    "Search in lyrics…": {},
+    "Search library with intelligence": {},
+    "Search lyrics": {},
+    "Search your library": {},
+    "Searching LRCLIB…": {},
+    "See all %lld tracks": {},
+    "Select": {},
+    "Settings": {},
+    "Share": {},
+    "Share %@": {},
+    "Share Track": {},
+    "Share artist": {},
+    "Shift lyrics 0.25 seconds earlier": {},
+    "Shift lyrics 0.25 seconds later": {},
+    "Shift synced lyrics earlier or later": {},
+    "Show Translation": {},
+    "Showing": {},
+    "Shows an on-device translation into your preferred language": {},
+    "Shuffle": {},
+    "Skip Count": {},
+    "Sleep timer": {},
+    "Small": {},
+    "Smart Playlist Name": {},
+    "Smart Playlists": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Songs": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Songs in Library": {},
+    "Songs, albums, artists": {},
+    "Sort By": {},
+    "Sort and layout": {},
+    "Source": {},
+    "Speed": {},
+    "Start %@ radio": {},
+    "Start radio": {},
+    "Statistics": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Stop downloading": {},
+    "Stops at %@": {},
+    "Storage": {},
+    "Storage Usage": {},
+    "Storage cleaned up (%@ used).": {},
+    "Streaming": {},
+    "Submit feedback about inaccurate or out-of-sync lyrics": {},
+    "Sync Offset": {},
+    "Synced": {},
+    "Text Size": {},
+    "Text size %@": {},
+    "The selected file isn't an image.": {},
+    "These lyrics are already in your language.": {},
+    "These lyrics aren't synced to the music.": {},
+    "This song": {},
+    "Title": {
+      "comment": "Dynamic label resolved via LocalizedStringKey",
+      "extractionState": "manual"
+    },
+    "Top result": {},
+    "Top result: %@ by %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Top result: %1$@ by %2$@"
+          }
+        }
+      }
+    },
+    "Total: %@": {},
+    "Track": {},
+    "Track & Audio Info": {},
+    "Track Info & Quality": {},
+    "Track Loudness": {},
+    "Tracks": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "Tracks you play during this session will appear here.": {},
+    "Translate Lyrics": {},
+    "Translate lyrics": {},
+    "Translated on device": {},
+    "Translation isn't available for this language.": {},
+    "Try \"late night\" or \"most played\"…": {},
+    "Turn Off": {},
+    "Unable to Import Lyrics": {},
+    "Undo": {},
+    "Unknown Artist": {},
+    "Untitled": {},
+    "Up Next": {},
+    "Up Next / Autoplay": {},
+    "Use Automatic Cover": {},
+    "Use the timing controls to shift the lyrics. The offset is saved for this song.": {},
+    "Value": {},
+    "Values are reported by the playback pipeline for the current stream. Streams are lossy-compressed; values that aren't reported are shown as such.": {},
+    "Version: %@ — %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Version: %1$@ — %2$@"
+          }
+        }
+      }
+    },
+    "Video ID": {},
+    "View Album": {},
+    "View Artist": {},
+    "Volume": {},
+    "Weekly": {
+      "comment": "Dynamic label resolved at runtime",
+      "extractionState": "manual"
+    },
+    "What's playing?": {},
+    "Wrong Song or Artist": {},
+    "Year": {},
+    "You're offline — showing matches from your library.": {},
+    "YouTube Music Stream": {},
+    "Your choice applies until the song is played again or you choose Search Again.": {},
+    "at least": {},
+    "at most": {},
+    "contains": {},
+    "does not contain": {},
+    "greater than": {},
+    "is": {},
+    "is false": {},
+    "is not": {},
+    "is true": {},
+    "less than": {},
+    "older than (days)": {},
+    "within last (days)": {}
+  },
+  "version": "1.0"
+}

@@ -8,8 +8,26 @@ enum AppTab: String, CaseIterable, Identifiable {
     case discover
     case search
     case library
+    case recentlyPlayed
+    case downloads
+    case statistics
+    case settings
 
     var id: String { rawValue }
+
+    /** Destinations in the tab bar; the rest live in the iPad sidebar and in Library / toolbar links. */
+    static let primary: [AppTab] = [.home, .discover, .search, .library]
+    static let secondary: [AppTab] = [.recentlyPlayed, .downloads, .statistics, .settings]
+
+    /** The Library section a secondary destination opens, if it is one. */
+    var librarySection: LibraryView.Tab? {
+        switch self {
+        case .recentlyPlayed: return .recentlyPlayed
+        case .downloads: return .downloads
+        case .statistics: return .statistics
+        default: return nil
+        }
+    }
 
     var title: String {
         switch self {
@@ -17,6 +35,10 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .discover: return "Discover"
         case .search: return "Search"
         case .library: return "Library"
+        case .recentlyPlayed: return "Recently Played"
+        case .downloads: return "Downloads"
+        case .statistics: return "Statistics"
+        case .settings: return "Settings"
         }
     }
 
@@ -26,6 +48,10 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .discover: return "sparkles"
         case .search: return "magnifyingglass"
         case .library: return "square.stack.fill"
+        case .recentlyPlayed: return "clock.arrow.circlepath"
+        case .downloads: return "arrow.down.circle.fill"
+        case .statistics: return "chart.bar.xaxis"
+        case .settings: return "gearshape.fill"
         }
     }
 }
@@ -39,10 +65,12 @@ struct RootView: View {
     @State private var showPlayer = false
     @State private var openPlayerToLyrics = false
     @State private var didRestoreSession = false
+    @State private var linkedPlaylist: LinkedPlaylist?
 
     init() {
         let raw = UserDefaults.standard.string(forKey: "general.startupTab") ?? AppTab.home.rawValue
-        _selectedTab = State(initialValue: AppTab(rawValue: raw) ?? .home)
+        let saved = AppTab(rawValue: raw) ?? .home
+        _selectedTab = State(initialValue: AppTab.primary.contains(saved) ? saved : .home)
     }
 
     var body: some View {
@@ -84,7 +112,24 @@ struct RootView: View {
                 openPlayerToLyrics = true
                 showPlayer = true
             }
-            .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenPlaylist)) { note in
+                guard let id = note.userInfo?["playlistId"] as? String else { return }
+                showPlayer = false
+                linkedPlaylist = LinkedPlaylist(id: id)
+            }
+            .sheet(item: $linkedPlaylist) { link in
+                RoutedStack {
+                    LocalPlaylistView(id: link.id)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { linkedPlaylist = nil }
+                            }
+                        }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
+                PendingSearchQuery.set(note.userInfo?["query"] as? String)
+                showPlayer = false
                 selectedTab = .search
             }
             .task {
@@ -114,7 +159,17 @@ struct RootView: View {
                 Tab(AppTab.library.title, systemImage: AppTab.library.systemImage, value: .library) {
                     RoutedStack { LibraryView() }
                 }
+                TabSection("Your Music") {
+                    ForEach(AppTab.secondary) { tab in
+                        Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                            secondaryDestination(tab)
+                        }
+                        .defaultVisibility(.hidden, for: .tabBar)
+                    }
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
             }
+            .tabViewStyle(.sidebarAdaptable)
             .tabBarMinimizeBehavior(.onScrollDown)
             .tabViewBottomAccessory {
                 if player.current != nil {
@@ -162,12 +217,34 @@ struct RootView: View {
         }
     }
 
+    /** A sidebar destination: a Library section, or Settings. */
+    @ViewBuilder
+    private func secondaryDestination(_ tab: AppTab) -> some View {
+        if tab == .settings {
+            RoutedStack { AppearanceView() }
+        } else {
+            RoutedStack {
+                LibraryView()
+                    .onAppear {
+                        if let section = tab.librarySection {
+                            UserDefaults.standard.set(section.rawValue, forKey: "library.tab")
+                        }
+                    }
+            }
+        }
+    }
+
     /** Room under each page for the mini player when one shows. */
     @ViewBuilder private var miniSpace: some View {
         if player.current != nil {
             Color.clear.frame(height: 68)
         }
     }
+}
+
+/** A playlist opened from a widget, Spotlight or a deep link. */
+private struct LinkedPlaylist: Identifiable {
+    let id: String
 }
 
 /** The playing song above the tab bar; tap or swipe up for the full player. */

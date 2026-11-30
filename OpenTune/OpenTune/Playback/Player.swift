@@ -29,13 +29,6 @@ struct ProgressReader<Content: View>: View {
     var body: some View { content(progress) }
 }
 
-/** What happens at the end of the queue, or of the song. */
-enum RepeatMode: String {
-    case off, all, one
-
-    var next: RepeatMode { self == .off ? .all : self == .all ? .one : .off }
-}
-
 /** Live audio pipeline diagnostics for the currently loaded track. */
 struct AudioDiagnostics: Sendable {
     var codec: String?
@@ -46,6 +39,14 @@ struct AudioDiagnostics: Sendable {
     var isEqualizerActive: Bool
     var isCrossfadeActive: Bool
     var loudnessDb: Double?
+    /** The file's ReplayGain (or iTunNORM) track gain, when it is being applied. */
+    var replayGainDb: Double?
+    /** The file's tagged track peak, when present and the gain is being applied. */
+    var replayGainPeak: Double?
+    /** Where the applied gain came from ("ReplayGain" or "iTunNORM"). */
+    var replayGainSource: String?
+    /** The next song is scheduled on the audio engine to follow without a gap. */
+    var isGaplessQueued: Bool
 
     init(
         codec: String? = nil,
@@ -55,7 +56,11 @@ struct AudioDiagnostics: Sendable {
         outputRoute: String = "Speaker",
         isEqualizerActive: Bool = false,
         isCrossfadeActive: Bool = false,
-        loudnessDb: Double? = nil
+        loudnessDb: Double? = nil,
+        replayGainDb: Double? = nil,
+        replayGainPeak: Double? = nil,
+        replayGainSource: String? = nil,
+        isGaplessQueued: Bool = false
     ) {
         self.codec = codec
         self.bitrateKbps = bitrateKbps
@@ -65,13 +70,39 @@ struct AudioDiagnostics: Sendable {
         self.isEqualizerActive = isEqualizerActive
         self.isCrossfadeActive = isCrossfadeActive
         self.loudnessDb = loudnessDb
+        self.replayGainDb = replayGainDb
+        self.replayGainPeak = replayGainPeak
+        self.replayGainSource = replayGainSource
+        self.isGaplessQueued = isGaplessQueued
+    }
+}
+
+/** Holds what a nonisolated deinit must hand back to the main thread for cleanup. */
+private final class MainThreadCleanup: @unchecked Sendable {
+    private let timer: Timer?
+    private let observer: NSObjectProtocol?
+
+    init(timer: Timer?, observer: NSObjectProtocol?) {
+        self.timer = timer
+        self.observer = observer
+    }
+
+    func run() {
+        timer?.invalidate()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func runOnMain() {
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async { self.run() } }
     }
 }
 
 /**
  * AVAudioEngine-based playback pipeline for local/offline/imported audio files,
  * providing genuine 10-band parametric EQ, preamp, stereo balance, mono downmix,
- * and time/pitch control.
+ * and time/pitch control. A following file with the same processing format can
+ * be scheduled on the same player node right after the current one, so the
+ * boundary between them plays without a gap.
  */
 @MainActor
 final class AudioEnginePlayer {
@@ -84,14 +115,24 @@ final class AudioEnginePlayer {
     private let monoMixer = AVAudioMixerNode()
 
     private var audioFile: AVAudioFile?
+    /** Frame in `audioFile` where the node's current schedule started. */
     private var seekFrameOffset: AVAudioFramePosition = 0
+    /** Node sample time at which `audioFile` began playing (non-zero after a gapless hand-over). */
+    private var nodeSampleBase: AVAudioFramePosition = 0
     private var generation: Int = 0
-    private var timer: Timer?
-    private var configObserver: NSObjectProtocol?
+    /** Identifies scheduled segments so completions can tell the current file from the queued one. */
+    private var segmentCounter: Int = 0
+    private var currentSegment: Int = 0
+    private var pending: (file: AVAudioFile, segment: Int)?
+    // Read by the nonisolated deinit only, to hand them to the main thread for cleanup.
+    nonisolated(unsafe) private var timer: Timer?
+    nonisolated(unsafe) private var configObserver: NSObjectProtocol?
 
     private var eqEnabled = false
     private var preampDb: Float = 0
     private var bandGains: [Float] = Array(repeating: 0, count: 10)
+    /** Positive ReplayGain applied ahead of the output, in dB (the mixer volume can't exceed 1). */
+    private var gainBoostDb: Float = 0
     private var monoAudio = false
     private var rate: Float = 1.0
     private var keepPitch = true
@@ -100,21 +141,21 @@ final class AudioEnginePlayer {
 
     private(set) var isPlaying = false
     private(set) var duration: Double = 0
+    /** The file playing now. */
+    private(set) var currentURL: URL?
+    /** The file scheduled to follow without a gap, if any. */
+    private(set) var queuedURL: URL?
 
     var onEnded: (() -> Void)?
     var onTimeUpdate: ((Double) -> Void)?
+    /** The queued file has taken over from the one that just finished. */
+    var onGaplessAdvance: (() -> Void)?
 
     var currentTime: Double {
         guard let file = audioFile else { return 0 }
         let sampleRate = file.processingFormat.sampleRate
         guard sampleRate > 0 else { return 0 }
-        if isPlaying,
-           let nodeTime = playerNode.lastRenderTime,
-           let playerTime = playerNode.playerTime(forNodeTime: nodeTime) {
-            let seconds = Double(seekFrameOffset + playerTime.sampleTime) / sampleRate
-            return min(max(0, seconds), duration)
-        }
-        return min(max(0, Double(seekFrameOffset) / sampleRate), duration)
+        return min(max(0, Double(currentFrame(of: file)) / sampleRate), duration)
     }
 
     init() {
@@ -145,14 +186,14 @@ final class AudioEnginePlayer {
     }
 
     deinit {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        timer?.invalidate()
+        MainThreadCleanup(timer: timer, observer: configObserver).runOnMain()
     }
 
     func load(url: URL, autoplay: Bool) throws {
         stop()
         let file = try AVAudioFile(forReading: url)
         self.audioFile = file
+        self.currentURL = url
         let sampleRate = file.processingFormat.sampleRate
         self.duration = sampleRate > 0 ? Double(file.length) / sampleRate : 0
         self.seekFrameOffset = 0
@@ -170,6 +211,48 @@ final class AudioEnginePlayer {
         }
     }
 
+    /**
+     * Opens [url] and schedules it to start the moment the current file ends.
+     * Only when its processing format matches the current file's (the graph is
+     * connected for that format); returns false otherwise, and the caller loads
+     * it normally when the current file ends.
+     */
+    @discardableResult
+    func queueNext(url: URL) -> Bool {
+        guard let current = audioFile else { return false }
+        if queuedURL == url { return true }
+        cancelQueued()
+        guard let next = try? AVAudioFile(forReading: url),
+              next.length > 0,
+              next.processingFormat == current.processingFormat else { return false }
+        segmentCounter &+= 1
+        pending = (next, segmentCounter)
+        queuedURL = url
+        scheduleSegment(file: next, from: 0, segment: segmentCounter)
+        return true
+    }
+
+    /** Drops the queued file; the current one keeps playing from where it is. */
+    func cancelQueued() {
+        guard pending != nil else { return }
+        reconcileBoundary()
+        guard pending != nil else { return }
+        pending = nil
+        queuedURL = nil
+        // A scheduled buffer can't be unscheduled; reschedule the current file from the playhead.
+        guard let file = audioFile else { return }
+        let frame = currentFrame(of: file)
+        let wasPlaying = isPlaying
+        generation &+= 1
+        playerNode.stop()
+        seekFrameOffset = frame
+        schedule(fromFrame: frame)
+        if wasPlaying {
+            if !engine.isRunning { try? engine.start() }
+            playerNode.play()
+        }
+    }
+
     func play() {
         guard audioFile != nil else { return }
         if !engine.isRunning {
@@ -182,14 +265,10 @@ final class AudioEnginePlayer {
 
     func pause() {
         guard isPlaying else { return }
+        reconcileBoundary()
         // Snapshot current frame before stopping the node so resume continues from here.
         if let file = audioFile {
-            let sampleRate = file.processingFormat.sampleRate
-            if sampleRate > 0,
-               let nodeTime = playerNode.lastRenderTime,
-               let playerTime = playerNode.playerTime(forNodeTime: nodeTime) {
-                seekFrameOffset = min(file.length, max(0, seekFrameOffset + playerTime.sampleTime))
-            }
+            seekFrameOffset = currentFrame(of: file)
         }
         generation &+= 1
         playerNode.stop()
@@ -206,7 +285,11 @@ final class AudioEnginePlayer {
         isPlaying = false
         stopTimer()
         audioFile = nil
+        currentURL = nil
+        pending = nil
+        queuedURL = nil
         seekFrameOffset = 0
+        nodeSampleBase = 0
         duration = 0
         if engine.isRunning {
             engine.pause()
@@ -214,6 +297,7 @@ final class AudioEnginePlayer {
     }
 
     func seek(to seconds: Double) {
+        reconcileBoundary()
         guard let file = audioFile else { return }
         let sampleRate = file.processingFormat.sampleRate
         guard sampleRate > 0 else { return }
@@ -237,6 +321,12 @@ final class AudioEnginePlayer {
         engine.mainMixerNode.outputVolume = self.volume
     }
 
+    /** Positive gain (dB, 0...12) for ReplayGain boosts, applied through the EQ unit's global gain. */
+    func setGainBoost(_ db: Float) {
+        gainBoostDb = max(0, min(12, db))
+        updateEQ(enabled: eqEnabled, preampDb: preampDb, bands: bandGains)
+    }
+
     func setRate(_ rate: Float, keepPitch: Bool) {
         self.rate = rate
         self.keepPitch = keepPitch
@@ -252,19 +342,18 @@ final class AudioEnginePlayer {
     func setMonoAudio(_ mono: Bool) {
         guard mono != monoAudio else { return }
         monoAudio = mono
+        reconcileBoundary()
         guard let file = audioFile else { return }
 
-        let resumeTime = currentTime
+        let resumeFrame = currentFrame(of: file)
         let wasPlaying = isPlaying
         generation &+= 1
         playerNode.stop()
         connectGraph(format: file.processingFormat)
         applyAllParameters()
 
-        let sampleRate = file.processingFormat.sampleRate
-        let frame = sampleRate > 0 ? min(file.length, max(0, AVAudioFramePosition(resumeTime * sampleRate))) : 0
-        seekFrameOffset = frame
-        schedule(fromFrame: frame)
+        seekFrameOffset = resumeFrame
+        schedule(fromFrame: resumeFrame)
 
         if wasPlaying {
             if !engine.isRunning { try? engine.start() }
@@ -277,7 +366,7 @@ final class AudioEnginePlayer {
         self.preampDb = max(-12, min(12, preampDb))
         self.bandGains = Self.normalizeBands(bands)
 
-        eq.globalGain = enabled ? self.preampDb : 0
+        eq.globalGain = max(-96, min(24, (enabled ? self.preampDb : 0) + gainBoostDb))
         for i in 0..<Self.frequencies.count {
             let band = eq.bands[i]
             band.gain = enabled ? self.bandGains[i] : 0
@@ -311,16 +400,58 @@ final class AudioEnginePlayer {
         updateEQ(enabled: eqEnabled, preampDb: preampDb, bands: bandGains)
     }
 
+    /** Frame within [file] the node is playing now, counting from the file's start. */
+    private func currentFrame(of file: AVAudioFile) -> AVAudioFramePosition {
+        guard isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else {
+            return min(file.length, max(0, seekFrameOffset))
+        }
+        return min(file.length, max(0, seekFrameOffset + playerTime.sampleTime - nodeSampleBase))
+    }
+
+    /** Schedules the current file from [startFrame], then the queued file after it. Resets node time. */
     private func schedule(fromFrame startFrame: AVAudioFramePosition) {
+        nodeSampleBase = 0
         guard let file = audioFile else { return }
         let remaining = file.length - startFrame
+        segmentCounter &+= 1
+        currentSegment = segmentCounter
         guard remaining > 0 else {
+            if let pending {
+                // At the very end with a song lined up: hand over now.
+                audioFile = pending.file
+                currentURL = queuedURL
+                self.pending = nil
+                queuedURL = nil
+                seekFrameOffset = 0
+                let sampleRate = pending.file.processingFormat.sampleRate
+                duration = sampleRate > 0 ? Double(pending.file.length) / sampleRate : 0
+                currentSegment = pending.segment
+                scheduleSegment(file: pending.file, from: 0, segment: pending.segment)
+                let gen = generation
+                Task { @MainActor [weak self] in
+                    guard let self, gen == self.generation else { return }
+                    self.onGaplessAdvance?()
+                }
+                return
+            }
             let gen = generation
+            let segment = currentSegment
             Task { @MainActor [weak self] in
-                self?.handleSegmentCompleted(gen: gen)
+                self?.handleSegmentCompleted(gen: gen, segment: segment)
             }
             return
         }
+        scheduleSegment(file: file, from: startFrame, segment: currentSegment)
+        if let pending {
+            scheduleSegment(file: pending.file, from: 0, segment: pending.segment)
+        }
+    }
+
+    private func scheduleSegment(file: AVAudioFile, from startFrame: AVAudioFramePosition, segment: Int) {
+        let remaining = file.length - startFrame
+        guard remaining > 0 else { return }
         let gen = generation
         playerNode.scheduleSegment(
             file,
@@ -330,13 +461,43 @@ final class AudioEnginePlayer {
             completionCallbackType: .dataPlayedBack
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleSegmentCompleted(gen: gen)
+                self?.handleSegmentCompleted(gen: gen, segment: segment)
             }
         }
     }
 
-    private func handleSegmentCompleted(gen: Int) {
-        guard gen == generation, isPlaying else { return }
+    /**
+     * If the playhead has run past the end of the current file into the queued
+     * one, make the queued one current. Safe to call any time; idempotent.
+     */
+    private func reconcileBoundary() {
+        guard let file = audioFile, let pending, isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
+        let consumed = seekFrameOffset + playerTime.sampleTime - nodeSampleBase
+        guard consumed >= file.length else { return }
+        advanceToPending(pending, fileEndNodeSample: nodeSampleBase + (file.length - seekFrameOffset))
+    }
+
+    private func advanceToPending(_ next: (file: AVAudioFile, segment: Int), fileEndNodeSample: AVAudioFramePosition) {
+        nodeSampleBase = fileEndNodeSample
+        seekFrameOffset = 0
+        audioFile = next.file
+        currentURL = queuedURL
+        currentSegment = next.segment
+        pending = nil
+        queuedURL = nil
+        let sampleRate = next.file.processingFormat.sampleRate
+        duration = sampleRate > 0 ? Double(next.file.length) / sampleRate : 0
+        onGaplessAdvance?()
+    }
+
+    private func handleSegmentCompleted(gen: Int, segment: Int) {
+        guard gen == generation, isPlaying, segment == currentSegment else { return }
+        if let pending, let file = audioFile {
+            advanceToPending(pending, fileEndNodeSample: nodeSampleBase + (file.length - seekFrameOffset))
+            return
+        }
         isPlaying = false
         stopTimer()
         if let file = audioFile {
@@ -350,6 +511,7 @@ final class AudioEnginePlayer {
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
+                self.reconcileBoundary()
                 self.onTimeUpdate?(self.currentTime)
             }
         }
@@ -377,8 +539,22 @@ final class AudioEnginePlayer {
  */
 @MainActor
 final class Player: ObservableObject {
+    /** The queue with its bookkeeping (hand-queued songs, unshuffled order). */
+    @Published private(set) var queueState = QueueState() {
+        didSet {
+            // Published mirrors, so `$queue`/`$index`/`$shuffled` subscribers keep working.
+            let songs = queueState.songs
+            if queue != songs { queue = songs }
+            if index != queueState.index { index = queueState.index }
+            if shuffled != queueState.isShuffled { shuffled = queueState.isShuffled }
+        }
+    }
+    /** Mirror of `queueState.songs`. */
     @Published private(set) var queue: [Song] = []
+    /** Mirror of `queueState.index`. */
     @Published private(set) var index: Int = 0
+    /** Mirror of `queueState.isShuffled`. */
+    @Published private(set) var shuffled = false
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
     /** Playhead, mirrored into `progress`; not published so ticks don't redraw every observer of the player. */
@@ -398,7 +574,10 @@ final class Player: ObservableObject {
     @Published private(set) var canUndoQueue = false
 
     @Published var repeatMode: RepeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "player.repeat") ?? "") ?? .off {
-        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
+        didSet {
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat")
+            refreshGapless()
+        }
     }
     /** How fast songs play, 0.5 to 2. */
     @Published var speed: Float = Player.savedSpeed {
@@ -419,8 +598,18 @@ final class Player: ObservableObject {
     @Published private(set) var sleepAt: Date?
     /** The sleep timer stops the music when this song ends. */
     @Published private(set) var sleepAtSongEnd = false
-    @Published var autoplay = true
-    @Published private(set) var shuffled = false
+    /** Keep playing similar songs once the queue runs out. */
+    @Published var autoplay: Bool = UserDefaults.standard.object(forKey: "player.autoplay") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoplay, forKey: "player.autoplay") }
+    }
+    /** How long the sleep timer fades the music out before stopping: 0, 10, 30 or 60 seconds. */
+    @Published var sleepFadeSeconds: Int = SleepFade.normalized(UserDefaults.standard.object(forKey: "player.sleepFadeSeconds") as? Int) {
+        didSet {
+            let normalized = SleepFade.normalized(sleepFadeSeconds)
+            if normalized != sleepFadeSeconds { sleepFadeSeconds = normalized; return }
+            UserDefaults.standard.set(sleepFadeSeconds, forKey: "player.sleepFadeSeconds")
+        }
+    }
 
     // MARK: Equalizer & Audio Preferences
 
@@ -469,12 +658,24 @@ final class Player: ObservableObject {
             let clamped = max(0, min(12, crossfadeDuration))
             if clamped != crossfadeDuration { crossfadeDuration = clamped; return }
             UserDefaults.standard.set(crossfadeDuration, forKey: "player.crossfadeDuration")
+            refreshGapless()
+        }
+    }
+    /** The shape of the crossfade's fade-in and fade-out ramps. */
+    @Published var crossfadeCurve: CrossfadeCurve = CrossfadeCurve(rawValue: UserDefaults.standard.string(forKey: "player.crossfadeCurve") ?? "") ?? .equalPower {
+        didSet { UserDefaults.standard.set(crossfadeCurve.rawValue, forKey: "player.crossfadeCurve") }
+    }
+    /** Local files that follow each other play without a gap (when crossfade is off). */
+    @Published var gaplessEnabled: Bool = UserDefaults.standard.object(forKey: "player.gapless") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(gaplessEnabled, forKey: "player.gapless")
+            refreshGapless()
         }
     }
     @Published var loudnessNormalization: Bool = UserDefaults.standard.object(forKey: "player.loudnessNormalization") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(loudnessNormalization, forKey: "player.loudnessNormalization")
-            setLoudness(currentLoudnessDb)
+            applyNormalization()
         }
     }
     @Published var wifiOnlyQuality: String = UserDefaults.standard.string(forKey: "player.wifiOnlyQuality") ?? "high" {
@@ -489,8 +690,8 @@ final class Player: ObservableObject {
     /** True ONLY when EQ is enabled and the current track is playing through AVAudioEngine (local/offline file). */
     var isEqualizerActive: Bool { eqEnabled && isUsingAudioEngine }
 
-    var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
-    var upNext: ArraySlice<Song> { queue.indices.contains(index + 1) ? queue[(index + 1)...] : [] }
+    var current: Song? { queueState.current }
+    var upNext: ArraySlice<Song> { queueState.upNext }
 
     private var player = AVPlayer()
     private let audioEnginePlayer = AudioEnginePlayer()
@@ -507,7 +708,6 @@ final class Player: ObservableObject {
     private var resourceLoader: StreamResourceLoader?
     private var countedPlay = false
     private var artworkFor: String?
-    private var unshuffled: [Song]?
 
     // Crossfade state
     private var crossfadePlayer: AVPlayer?
@@ -515,9 +715,18 @@ final class Player: ObservableObject {
     private var crossfadeTask: Task<Void, Never>?
     private var isCrossfading = false
 
-    // Queue tracking & undo
-    private var manualIds: Set<String> = []
-    private var queueUndoSnapshot: (queue: [Song], index: Int, shuffled: Bool, unshuffled: [Song]?, manualIds: Set<String>)?
+    // Queue undo
+    private var queueUndoSnapshot: QueueState?
+
+    // Gapless: the queue entry lined up on the audio engine after the current one.
+    private var gaplessEntryId: Int?
+    /** A next entry whose file couldn't be lined up (format mismatch); not retried until the next load. */
+    private var gaplessRejectedEntryId: Int?
+
+    // ReplayGain read from local files' tags, by file URL (nil = read, none found).
+    private var replayGainCache: [URL: ReplayGainInfo?] = [:]
+    private var replayGainTask: Task<Void, Never>?
+    private var currentReplayGain: ReplayGainInfo?
 
     // Lyrics state
     private var rawLyrics: Lyrics?
@@ -558,6 +767,9 @@ final class Player: ObservableObject {
         return max(0, min(12, v.doubleValue))
     }
 
+    /** Edits to imported tracks, mirrored into the queue so titles and artwork stay current. */
+    private var libraryCancellable: AnyCancellable?
+
     init(library: Library) {
         self.library = library
         configureAVPlayer(player)
@@ -565,6 +777,18 @@ final class Player: ObservableObject {
         configureSession()
         configureRemoteCommands()
         updateDiagnostics()
+        libraryCancellable = library.$importedTracks
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] tracks in
+                guard let self else { return }
+                let before = self.current
+                if self.queueState.updateSongs(tracks) {
+                    if before != self.current { self.artworkFor = nil }
+                    self.updateNowPlaying()
+                    self.saveSession()
+                }
+            }
     }
 
     private func configureAVPlayer(_ target: AVPlayer) {
@@ -600,6 +824,9 @@ final class Player: ObservableObject {
         audioEnginePlayer.onEnded = { [weak self] in
             self?.handleCurrentTrackEnded()
         }
+        audioEnginePlayer.onGaplessAdvance = { [weak self] in
+            self?.handleGaplessAdvance()
+        }
     }
 
     // MARK: Equalizer
@@ -630,7 +857,7 @@ final class Player: ObservableObject {
     // MARK: Queue
 
     func isManuallyQueued(_ song: Song) -> Bool {
-        manualIds.contains(song.videoId)
+        queueState.isManual(song)
     }
 
     /** Plays [songs] from [start]; a lone song gets a radio queue after it. */
@@ -638,28 +865,30 @@ final class Player: ObservableObject {
         guard songs.indices.contains(start) else { return }
         cancelCrossfade()
         radioTask?.cancel()
-        manualIds.removeAll()
-        queue = songs
-        index = start
-        unshuffled = nil
-        shuffled = false
+        radioTask = nil
+        queueState.replace(songs, start: start)
         load()
         if songs.count == 1 { extendWithRadio() }
+        applyDefaultSleepTimerIfNeeded()
+    }
+
+    /** Settings › Playback › Default sleep timer: starts a timer with each new listening session. */
+    private func applyDefaultSleepTimerIfNeeded() {
+        let minutes = UserDefaults.standard.integer(forKey: "player.defaultSleepMinutes")
+        guard minutes > 0, sleepAt == nil, !sleepAtSongEnd else { return }
+        sleep(inMinutes: minutes)
     }
 
     func playNext(_ song: Song) {
         guard current != nil else { return play([song]) }
-        manualIds.insert(song.videoId)
-        queue.removeAll { $0.videoId == song.videoId && $0.videoId != current?.videoId }
-        queue.insert(song, at: min(index + 1, queue.count))
-        saveSession()
+        queueState.playNext(song)
+        queueChanged()
     }
 
     func addToQueue(_ song: Song) {
         guard current != nil else { return play([song]) }
-        manualIds.insert(song.videoId)
-        queue.append(song)
-        saveSession()
+        queueState.append(song)
+        queueChanged()
     }
 
     func jump(to i: Int) {
@@ -667,78 +896,78 @@ final class Player: ObservableObject {
         cancelCrossfade()
         recordSkipIfEarly()
         if let cur = current { recordQueueHistory(cur) }
-        index = i
+        queueState.jump(to: i)
         load()
     }
 
+    /** Removes songs from up next; [offsets] count from the song after the current one. */
     func remove(at offsets: IndexSet) {
+        guard !offsets.isEmpty, index + 1 < queue.count else { return }
         saveUndoSnapshot()
-        // Offsets are within upNext.
-        let absolute = IndexSet(offsets.map { $0 + index + 1 })
-        for idx in absolute where queue.indices.contains(idx) {
-            manualIds.remove(queue[idx].videoId)
-        }
-        queue.remove(atOffsets: absolute)
-        saveSession()
+        queueState.removeUpcoming(at: offsets)
+        queueChanged()
     }
 
+    /** Reorders up next; [source] and [destination] count from the song after the current one. */
     func move(from source: IndexSet, to destination: Int) {
+        guard index + 1 < queue.count else { return }
         saveUndoSnapshot()
-        let base = index + 1
-        guard base <= queue.count else { return }
-        var tail = Array(queue[base...])
-        tail.move(fromOffsets: source, toOffset: destination)
-        queue.replaceSubrange(base..., with: tail)
-        saveSession()
+        queueState.moveUpcoming(from: source, to: destination)
+        queueChanged()
     }
 
     func clearUpcoming() {
         guard index + 1 < queue.count else { return }
         saveUndoSnapshot()
-        let removed = queue[(index + 1)...]
-        for song in removed { manualIds.remove(song.videoId) }
-        queue.removeSubrange((index + 1)...)
-        saveSession()
+        queueState.clearUpcoming()
+        queueChanged()
+    }
+
+    /**
+     * Replaces up next with [songs] as autoplay (not hand-queued) tracks, e.g. a radio
+     * started from Shortcuts. Undoable. Returns how many songs were added.
+     */
+    @discardableResult
+    func replaceUpcomingWithRadio(_ songs: [Song]) -> Int {
+        guard current != nil else { return 0 }
+        radioTask?.cancel()
+        radioTask = nil
+        saveUndoSnapshot()
+        queueState.clearUpcoming()
+        let added = queueState.appendAutoplay(songs)
+        queueChanged()
+        return added
     }
 
     func undoQueueChange() {
         guard let snapshot = queueUndoSnapshot else { return }
-        queue = snapshot.queue
-        index = snapshot.index
-        shuffled = snapshot.shuffled
-        unshuffled = snapshot.unshuffled
-        manualIds = snapshot.manualIds
+        let playingId = queueState.currentEntry?.id
         queueUndoSnapshot = nil
         canUndoQueue = false
-        saveSession()
+        queueState = snapshot
+        // Undo restores the queue around what's playing; if the playing song changed since, load it.
+        if queueState.currentEntry?.id != playingId {
+            load()
+        } else {
+            queueChanged()
+        }
     }
 
     func toggleShuffle() {
-        guard let cur = current else { return }
-        if shuffled, let original = unshuffled {
-            queue = original
-            index = original.firstIndex { $0.videoId == cur.videoId } ?? 0
-            unshuffled = nil
-            shuffled = false
-        } else {
-            unshuffled = queue
-            var rest = queue.enumerated().filter { $0.offset != index }.map(\.element)
-            rest.shuffle()
-            queue = [cur] + rest
-            index = 0
-            shuffled = true
-        }
-        saveSession()
+        guard current != nil else { return }
+        queueState.toggleShuffle()
+        queueChanged()
     }
 
     func saveSession() {
-        guard !queue.isEmpty else { return }
+        guard !queueState.isEmpty else { return }
         let state = PlaybackSessionState(
             queue: queue,
             index: index,
             position: position,
             shuffled: shuffled,
-            repeatMode: repeatMode.rawValue
+            repeatMode: repeatMode.rawValue,
+            queueState: queueState
         )
         library.saveSession(state)
     }
@@ -748,17 +977,21 @@ final class Player: ObservableObject {
               !state.queue.isEmpty,
               state.queue.indices.contains(state.index) else { return }
         cancelCrossfade()
-        queue = state.queue
-        index = state.index
-        shuffled = state.shuffled
+        queueState = state.restoredQueue
         if let mode = RepeatMode(rawValue: state.repeatMode) {
             repeatMode = mode
         }
         load(autoplay: false, seekTo: state.position)
     }
 
+    /** After a change to what's upcoming: re-check the gapless hand-over and persist. */
+    private func queueChanged() {
+        refreshGapless()
+        saveSession()
+    }
+
     private func saveUndoSnapshot() {
-        queueUndoSnapshot = (queue, index, shuffled, unshuffled, manualIds)
+        queueUndoSnapshot = queueState
         canUndoQueue = true
     }
 
@@ -812,13 +1045,9 @@ final class Player: ObservableObject {
     func next() {
         cancelCrossfade()
         recordSkipIfEarly()
-        if index + 1 < queue.count {
-            if let cur = current { recordQueueHistory(cur) }
-            index += 1
-            load()
-        } else if repeatMode == .all, !queue.isEmpty {
-            if let cur = current { recordQueueHistory(cur) }
-            index = 0
+        let outgoing = current
+        if queueState.advance(repeatMode: repeatMode) {
+            if let outgoing { recordQueueHistory(outgoing) }
             load()
         } else if autoplay {
             extendWithRadio(thenAdvance: true)
@@ -831,8 +1060,9 @@ final class Player: ObservableObject {
         if position > 3 || index == 0 {
             seek(to: 0)
         } else {
-            if let cur = current { recordQueueHistory(cur) }
-            index -= 1
+            let outgoing = current
+            guard queueState.retreat() else { return seek(to: 0) }
+            if let outgoing { recordQueueHistory(outgoing) }
             load()
         }
     }
@@ -858,6 +1088,10 @@ final class Player: ObservableObject {
         guard let song = current else { return }
         cancelCrossfade()
         loadTask?.cancel()
+        replayGainTask?.cancel()
+        currentReplayGain = nil
+        gaplessEntryId = nil
+        gaplessRejectedEntryId = nil
         error = nil
         countedPlay = false
         position = max(0, initialPosition ?? 0)
@@ -875,10 +1109,12 @@ final class Player: ObservableObject {
 
         // A saved song plays from its local file via AVAudioEngine (with real 10-band EQ).
         if let offline = library.offline(song.videoId) {
-            setLoudness(offline.loudnessDb)
+            setLoudness(offline.loudnessDb, replayGain: cachedReplayGain(offline.url))
             do {
                 try audioEnginePlayer.load(url: offline.url, autoplay: play)
                 isUsingAudioEngine = true
+                applyNormalization()
+                readReplayGainIfNeeded(offline.url, for: song.videoId)
                 if audioEnginePlayer.duration > 0 {
                     duration = audioEnginePlayer.duration
                 }
@@ -908,6 +1144,8 @@ final class Player: ObservableObject {
                     isOffline: true,
                     loudnessDb: offline.loudnessDb
                 )
+                applyNormalization()
+                readReplayGainIfNeeded(offline.url, for: song.videoId)
                 start(item, playing: play, seekTo: initialPosition)
                 return
             }
@@ -972,14 +1210,90 @@ final class Player: ObservableObject {
     }
 
     /** YouTube's loudness measure: loud masters come down when normalization is enabled. */
-    private func setLoudness(_ db: Double?) {
+    private func setLoudness(_ db: Double?, replayGain: ReplayGainInfo? = nil) {
         currentLoudnessDb = db
-        if loudnessNormalization {
-            baseVolume = Self.volumeFactor(forLoudnessDb: db)
+        currentReplayGain = replayGain
+        applyNormalization()
+    }
+
+    /**
+     * The song's level with normalization on: a file's ReplayGain tag wins
+     * over YouTube's loudness figure. Cuts go to the player volume; a boost is
+     * only possible on the audio engine (AVPlayer's volume stops at 1) and only
+     * as far as the tagged peak allows.
+     */
+    private func applyNormalization() {
+        var boostDb: Float = 0
+        if loudnessNormalization, let gain = currentReplayGain {
+            let factor = gain.linearFactor(allowBoost: isUsingAudioEngine)
+            if factor > 1 {
+                baseVolume = 1
+                boostDb = Float(20 * log10(factor))
+            } else {
+                baseVolume = Float(factor)
+            }
+        } else if loudnessNormalization {
+            baseVolume = Self.volumeFactor(forLoudnessDb: currentLoudnessDb)
         } else {
             baseVolume = 1
         }
+        audioEnginePlayer.setGainBoost(isUsingAudioEngine ? boostDb : 0)
         applyVolume()
+        updateDiagnostics()
+    }
+
+    private func volumeFactor(loudnessDb: Double?, replayGain: ReplayGainInfo?) -> Float {
+        guard loudnessNormalization else { return 1 }
+        if let replayGain { return Float(min(1, replayGain.linearFactor(allowBoost: false))) }
+        return Self.volumeFactor(forLoudnessDb: loudnessDb)
+    }
+
+    // MARK: ReplayGain
+
+    /** The file's ReplayGain if its tags were read already (nil when unread or untagged). */
+    private func cachedReplayGain(_ url: URL) -> ReplayGainInfo? {
+        replayGainCache[url] ?? nil
+    }
+
+    /** Reads [url]'s ReplayGain tags in the background and applies them if [videoId] is still playing. */
+    private func readReplayGainIfNeeded(_ url: URL, for videoId: String) {
+        guard replayGainCache[url] == nil else { return }
+        replayGainTask = Task { [weak self] in
+            guard let self else { return }
+            let info = await self.replayGain(for: url)
+            guard !Task.isCancelled, self.current?.videoId == videoId, let info else { return }
+            self.currentReplayGain = info
+            self.applyNormalization()
+        }
+    }
+
+    private func replayGain(for url: URL) async -> ReplayGainInfo? {
+        if let cached = replayGainCache[url] { return cached }
+        let info = await Self.readReplayGain(url)
+        replayGainCache[url] = .some(info)
+        return info
+    }
+
+    /** ReplayGain/iTunNORM from ID3 TXXX, iTunes freeform and other tag formats AVFoundation exposes. */
+    nonisolated private static func readReplayGain(_ url: URL) async -> ReplayGainInfo? {
+        let asset = AVURLAsset(url: url)
+        var items = (try? await asset.load(.metadata)) ?? []
+        if let formats = try? await asset.load(.availableMetadataFormats) {
+            for format in formats {
+                if let more = try? await asset.loadMetadata(for: format) { items.append(contentsOf: more) }
+            }
+        }
+        var tags: [(key: String, value: String)] = []
+        for item in items {
+            guard let value = try? await item.load(.stringValue), !value.isEmpty else { continue }
+            var keys: [String] = []
+            if let id = item.identifier?.rawValue { keys.append(id) }
+            if let key = item.key as? String { keys.append(key) }
+            // ID3 TXXX frames carry their description ("REPLAYGAIN_TRACK_GAIN") here.
+            if let extra = try? await item.load(.extraAttributes), let info = extra[.info] as? String { keys.append(info) }
+            for key in keys { tags.append((key, value)) }
+        }
+        return ReplayGain.info(fromTags: tags)
     }
 
     private static func volumeFactor(forLoudnessDb db: Double?) -> Float {
@@ -1004,26 +1318,26 @@ final class Player: ObservableObject {
     // MARK: Crossfade
 
     private func startCrossfadeIfNeeded(at seconds: Double) {
-        guard crossfadeDuration > 0,
-              !isUsingAudioEngine,
-              repeatMode != .one,
-              !sleepAtSongEnd,
-              crossfadeTask == nil,
-              isPlaying,
-              duration > crossfadeDuration + 1,
-              duration - seconds <= crossfadeDuration,
-              let outgoingSong = current else { return }
+        let input = CrossfadePlanner.Input(
+            crossfadeDuration: crossfadeDuration,
+            pipelineSupportsCrossfade: !isUsingAudioEngine,
+            repeatMode: repeatMode,
+            sleepAtSongEnd: sleepAtSongEnd,
+            sleepTimerRemaining: sleepAt?.timeIntervalSinceNow,
+            alreadyCrossfading: crossfadeTask != nil,
+            isPlaying: isPlaying,
+            duration: duration,
+            position: seconds,
+            index: index,
+            queueCount: queue.count
+        )
+        guard let plan = CrossfadePlanner.plan(input),
+              let outgoingSong = current,
+              queueState.entries.indices.contains(plan.targetIndex) else { return }
 
-        let targetIndex: Int
-        if index + 1 < queue.count {
-            targetIndex = index + 1
-        } else if repeatMode == .all, !queue.isEmpty {
-            targetIndex = 0
-        } else {
-            return
-        }
-
-        let incomingSong = queue[targetIndex]
+        let incomingEntryId = queueState.entries[plan.targetIndex].id
+        let incomingSong = queueState.entries[plan.targetIndex].song
+        let curve = crossfadeCurve
         isCrossfading = true
         updateDiagnostics()
 
@@ -1046,27 +1360,34 @@ final class Player: ObservableObject {
                 self.crossfadeResourceLoader = prepared.loader
                 incomingPlayer.play()
 
-                let incomingBaseVolume = self.loudnessNormalization ? Self.volumeFactor(forLoudnessDb: prepared.loudnessDb) : Float(1)
-                let fadeSeconds = max(0.5, min(self.crossfadeDuration, self.duration - self.position))
+                let incomingBaseVolume = self.volumeFactor(loudnessDb: prepared.loudnessDb, replayGain: prepared.replayGain)
+                // The stream took time to prepare; fade over what's left of the outgoing song.
+                let fadeSeconds = max(CrossfadePlanner.minimumFade, min(plan.fadeSeconds, self.duration - self.position))
                 let steps = max(10, Int(fadeSeconds * 20))
                 let stepNs = UInt64((fadeSeconds / Double(steps)) * 1_000_000_000)
 
                 for step in 1...steps {
                     try await Task.sleep(nanoseconds: stepNs)
                     guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else { return }
-                    let progress = Float(step) / Float(steps)
-                    self.player.volume = self.baseVolume * self.fade * (1 - progress)
-                    incomingPlayer.volume = incomingBaseVolume * self.fade * progress
+                    let progress = Double(step) / Double(steps)
+                    self.player.volume = self.baseVolume * self.fade * Float(curve.fadeOut(progress))
+                    incomingPlayer.volume = incomingBaseVolume * self.fade * Float(curve.fadeIn(progress))
                 }
 
                 guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else { return }
+                // The incoming song may have been removed from the queue during the fade.
+                guard let targetIndex = self.queueState.entries.firstIndex(where: { $0.id == incomingEntryId }) else {
+                    self.cancelCrossfade()
+                    return
+                }
 
                 // Hand over cleanly to incomingPlayer as the primary player.
                 let oldPlayer = self.player
                 self.recordQueueHistory(outgoingSong)
-                self.index = targetIndex
+                self.queueState.jump(to: targetIndex)
                 self.countedPlay = false
                 self.currentLoudnessDb = prepared.loudnessDb
+                self.currentReplayGain = self.loudnessNormalization ? prepared.replayGain : nil
                 self.baseVolume = incomingBaseVolume
                 self.configureAVPlayer(incomingPlayer)
                 self.resourceLoader = prepared.loader
@@ -1111,11 +1432,13 @@ final class Player: ObservableObject {
         codec: String?,
         bitrateKbps: Int?,
         isHLS: Bool,
-        isOffline: Bool
+        isOffline: Bool,
+        replayGain: ReplayGainInfo?
     ) {
         if let offline = library.offline(song.videoId) {
             let item = AVPlayerItem(url: offline.url)
             let dur = Double(song.durationMs) / 1000
+            let gain = await replayGain(for: offline.url)
             return (
                 item,
                 nil,
@@ -1124,7 +1447,8 @@ final class Player: ObservableObject {
                 Self.inferLocalCodec(from: offline.url),
                 Self.inferLocalBitrateKbps(url: offline.url, duration: dur),
                 false,
-                true
+                true,
+                gain
             )
         }
 
@@ -1155,7 +1479,8 @@ final class Player: ObservableObject {
             Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
             stream.bitrate.map { max(1, $0 / 1000) },
             stream.isHLS,
-            false
+            false,
+            nil
         )
     }
 
@@ -1173,11 +1498,107 @@ final class Player: ObservableObject {
         }
     }
 
+    // MARK: Gapless
+
+    /**
+     * Keeps the engine's lined-up next file in step with the queue and the
+     * settings: queues the next local file near the end of this one, and
+     * withdraws it when the next song, repeat, crossfade or sleep timer change.
+     */
+    private func refreshGapless() {
+        guard isUsingAudioEngine else {
+            gaplessEntryId = nil
+            return
+        }
+        let entries = queueState.entries
+        let target = GaplessPlanner.targetIndex(
+            enabled: gaplessEnabled,
+            crossfadeDuration: crossfadeDuration,
+            repeatMode: repeatMode,
+            sleepAtSongEnd: sleepAtSongEnd,
+            currentIsLocal: true,
+            nextIsLocal: { [library] i in
+                entries.indices.contains(i) && library.offline(entries[i].song.videoId) != nil
+            },
+            index: index,
+            queueCount: entries.count,
+            duration: duration,
+            position: position
+        )
+        let targetEntry = target.map { entries[$0] }
+        if let gaplessEntryId, gaplessEntryId == targetEntry?.id, audioEnginePlayer.queuedURL != nil { return }
+
+        let wasQueued = gaplessEntryId != nil || audioEnginePlayer.queuedURL != nil
+        if wasQueued {
+            let playingId = queueState.currentEntry?.id
+            // Withdrawing may find the boundary already passed, which hands over to the queued song.
+            audioEnginePlayer.cancelQueued()
+            gaplessEntryId = nil
+            if queueState.currentEntry?.id != playingId {
+                updateDiagnostics()
+                return
+            }
+        }
+        if let targetEntry, targetEntry.id != gaplessRejectedEntryId,
+           let offline = library.offline(targetEntry.song.videoId) {
+            if audioEnginePlayer.queueNext(url: offline.url) {
+                gaplessEntryId = targetEntry.id
+                // Have its ReplayGain ready for the hand-over.
+                let url = offline.url
+                Task { [weak self] in _ = await self?.replayGain(for: url) }
+            } else {
+                gaplessRejectedEntryId = targetEntry.id
+            }
+        }
+        if wasQueued || gaplessEntryId != nil { updateDiagnostics() }
+    }
+
+    /** The engine moved on to the lined-up file: the queue, playhead, level, lyrics and now-playing follow. */
+    private func handleGaplessAdvance() {
+        let outgoing = current
+        guard let entryId = gaplessEntryId,
+              let newIndex = queueState.entries.firstIndex(where: { $0.id == entryId }) else {
+            // The engine played on into a file the queue no longer expects; load what the queue says is next.
+            gaplessEntryId = nil
+            if queueState.advance(repeatMode: repeatMode) {
+                if let outgoing { recordQueueHistory(outgoing) }
+                load()
+            } else {
+                pause()
+            }
+            return
+        }
+        if let outgoing { recordQueueHistory(outgoing) }
+        gaplessEntryId = nil
+        gaplessRejectedEntryId = nil
+        queueState.jump(to: newIndex)
+        guard let song = current else { return }
+        countedPlay = false
+        error = nil
+        duration = audioEnginePlayer.duration > 0 ? audioEnginePlayer.duration : Double(song.durationMs) / 1000
+        position = audioEnginePlayer.currentTime
+        let offline = library.offline(song.videoId)
+        setLoudness(offline?.loudnessDb, replayGain: offline.flatMap { cachedReplayGain($0.url) })
+        if let offline { readReplayGainIfNeeded(offline.url, for: song.videoId) }
+        updateDiagnostics(
+            codec: offline.flatMap { Self.inferLocalCodec(from: $0.url) },
+            bitrateKbps: offline.flatMap { Self.inferLocalBitrateKbps(url: $0.url, duration: duration) },
+            isHLS: false,
+            isOffline: true
+        )
+        diagnostics.loudnessDb = offline?.loudnessDb
+        loadLyrics(for: song)
+        updateNowPlaying()
+        saveSession()
+    }
+
     // MARK: Sleep timer
 
     /** Stops the music in [minutes], with the last seconds faded out; nil turns the timer off. */
     func sleep(inMinutes minutes: Int?) {
+        let wasAtSongEnd = sleepAtSongEnd
         sleepAtSongEnd = false
+        defer { if wasAtSongEnd { refreshGapless() } }
         sleepAt = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
         fade = 1
         applyVolume()
@@ -1189,6 +1610,8 @@ final class Player: ObservableObject {
         sleepAtSongEnd = true
         fade = 1
         applyVolume()
+        // The music stops at this song's end, so nothing may follow it gaplessly.
+        refreshGapless()
     }
 
     private func sleepNow() {
@@ -1223,7 +1646,7 @@ final class Player: ObservableObject {
             // Ready on the next song for the morning, but quiet.
             if index + 1 < queue.count {
                 if let cur = current { recordQueueHistory(cur) }
-                index += 1
+                queueState.jump(to: index + 1)
                 load(autoplay: false)
             } else {
                 seek(to: 0)
@@ -1249,11 +1672,21 @@ final class Player: ObservableObject {
             countedPlay = true
             library.recordPlay(song)
         }
-        // The sleep timer: the last ten seconds fade out, then the music stops.
+        // The sleep timer: the last seconds (per `sleepFadeSeconds`) fade out, then the music stops.
         if let sleepAt {
             let left = sleepAt.timeIntervalSinceNow
-            if left <= 0 { sleepNow() } else if left < 10 { fade = Float(left / 10); applyVolume() }
+            if left <= 0 {
+                sleepNow()
+            } else if sleepFadeSeconds > 0, left < Double(sleepFadeSeconds) {
+                fade = Float(SleepFade.factor(remaining: left, fadeSeconds: sleepFadeSeconds))
+                applyVolume()
+            } else if fade != 1 {
+                fade = 1
+                applyVolume()
+            }
         }
+        // Line the next local file up on the engine so it follows without a gap.
+        if isUsingAudioEngine { refreshGapless() }
         // Near the end of the queue, have the radio's next songs ready.
         if autoplay, repeatMode != .all, index == queue.count - 1, duration > 0, duration - seconds < 25, radioTask == nil {
             extendWithRadio()
@@ -1267,10 +1700,8 @@ final class Player: ObservableObject {
         radioTask = Task { [weak self] in
             defer { Task { @MainActor in self?.radioTask = nil } }
             guard let more = try? await MusicRepository.radio(after: seed), let self, !Task.isCancelled else { return }
-            let known = Set(self.queue.map(\.videoId))
-            let fresh = more.filter { !known.contains($0.videoId) }
-            guard !fresh.isEmpty else { return }
-            self.queue.append(contentsOf: fresh)
+            guard self.queueState.appendAutoplay(more) > 0 else { return }
+            self.queueChanged()
             if thenAdvance { self.next() }
         }
     }
@@ -1283,6 +1714,18 @@ final class Player: ObservableObject {
             library.setLyricOffset(ms, for: song.videoId)
         }
         lyrics = rawLyrics?.applyingOffset(ms)
+    }
+
+    /** Shows lyrics the listener picked (e.g. another LRCLIB version), keeping their real source. */
+    func applyLyrics(_ text: String, source: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let song = current else { return }
+        let parsed = LrcParser.parse(trimmed, durationMs: Int64(duration * 1000))
+        let chosen: Lyrics = parsed.isEmpty ? .plain(trimmed, source: source) : .synced(parsed, source: source)
+        rawLyrics = chosen
+        lyrics = chosen.applyingOffset(lyricOffsetMs)
+        lyricsLoading = false
+        customLyricsByVideoId[song.videoId] = chosen
     }
 
     func importCustomLyrics(_ lrcText: String) {
@@ -1349,7 +1792,11 @@ final class Player: ObservableObject {
             outputRoute: route,
             isEqualizerActive: isEqualizerActive,
             isCrossfadeActive: isCrossfading,
-            loudnessDb: loudnessDb ?? diagnostics.loudnessDb
+            loudnessDb: loudnessDb ?? diagnostics.loudnessDb,
+            replayGainDb: loudnessNormalization ? currentReplayGain?.gainDb : nil,
+            replayGainPeak: loudnessNormalization ? currentReplayGain?.peak : nil,
+            replayGainSource: loudnessNormalization ? currentReplayGain?.source : nil,
+            isGaplessQueued: isUsingAudioEngine && gaplessEntryId != nil
         )
     }
 
@@ -1399,13 +1846,15 @@ final class Player: ObservableObject {
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            // Read everything from the notification here; only Sendable values cross into the main actor.
+            let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
             MainActor.assumeIsolated {
                 guard let self else { return }
                 switch type {
                 case .began:
                     if self.isPlaying { self.pause() }
                 case .ended:
-                    if let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                    if let opts,
                        AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
                         if self.isUsingAudioEngine {
                             self.audioEnginePlayer.play()

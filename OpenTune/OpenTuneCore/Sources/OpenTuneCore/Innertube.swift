@@ -70,10 +70,13 @@ public actor Innertube {
         case unplayable(String)
         case badResponse(Int)
         case noStream
+        /** HTTP 429 that didn't pass after retrying; how long the server asked to wait, if it said. */
+        case rateLimited(retryAfterSeconds: Int?)
 
         public var description: String {
             switch self {
             case let .unplayable(r): return r
+            case let .rateLimited(seconds): return seconds.map { "YouTube asked to wait \($0) seconds" } ?? "YouTube is limiting requests"
             case let .badResponse(code): return "YouTube answered \(code)"
             case .noStream: return "No stream this phone can play"
             }
@@ -117,6 +120,11 @@ public actor Innertube {
         var body: [String: Any] = ["query": query]
         if let params { body["params"] = params }
         return try await postMusic("search", body)
+    }
+
+    /** The next page of a search, from the token its previous page ended with. */
+    public func searchContinuation(_ token: String) async throws -> JSON {
+        try await postMusic("search", [:], query: ["ctoken": token, "continuation": token, "type": "next"])
     }
 
     public func searchSuggestions(_ input: String) async throws -> JSON {
@@ -207,27 +215,50 @@ public actor Innertube {
         let body: [String: Any] = ["context": ["client": client], "videoId": videoId, "contentCheckOk": true, "racyCheckOk": true]
         var headers = ["User-Agent": c.userAgent, "X-YouTube-Client-Name": c.id, "X-YouTube-Client-Version": c.version]
         if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
-        return try await post("\(Self.youtubeBase)/player", body: body, headers: headers, query: [:], timeout: 8)
+        return try await post("\(Self.youtubeBase)/player", body: body, headers: headers, query: [:], timeout: 8, retry: .quick)
     }
 
-    private func post(_ url: String, body: [String: Any], headers: [String: String], query: [String: String], timeout: TimeInterval = 15) async throws -> JSON {
-        var components = URLComponents(string: url)!
+    private func post(
+        _ url: String,
+        body: [String: Any],
+        headers: [String: String],
+        query: [String: String],
+        timeout: TimeInterval = 15,
+        retry: RetryPolicy = .default
+    ) async throws -> JSON {
+        guard var components = URLComponents(string: url) else { throw Failure.badResponse(0) }
         components.queryItems = [URLQueryItem(name: "prettyPrint", value: "false")] + query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        var request = URLRequest(url: components.url!, timeoutInterval: timeout)
+        guard let requestURL = components.url else { throw Failure.badResponse(0) }
+        var request = URLRequest(url: requestURL, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("\(language)-\(region),\(language);q=0.9", forHTTPHeaderField: "Accept-Language")
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        // A busy moment (429/5xx) usually passes; a short wait and two more tries.
+        // Throttling, server trouble and dropped connections usually pass: back off and try again.
         var attempt = 0
         while true {
-            let (data, response) = try await session.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if (code == 429 || code >= 500), attempt < 2 {
+            try Task.checkCancellation()
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request)
+            } catch {
                 attempt += 1
-                try await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
+                guard retry.isRetryable(error: error), let wait = retry.delay(forAttempt: attempt) else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 continue
+            }
+            let http = response as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
+            if retry.isRetryable(status: code) {
+                attempt += 1
+                let retryAfter = RetryPolicy.parseRetryAfter(http?.value(forHTTPHeaderField: "Retry-After"))
+                if let wait = retry.delay(forAttempt: attempt, retryAfter: retryAfter) {
+                    try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    continue
+                }
+                if code == 429 { throw Failure.rateLimited(retryAfterSeconds: retryAfter.map { Int($0.rounded(.up)) }) }
             }
             guard (200..<300).contains(code) else { throw Failure.badResponse(code) }
             guard let json = JSON.parse(data) else { throw Failure.badResponse(code) }
@@ -238,6 +269,22 @@ public actor Innertube {
 
 /** The calls the screens make, already parsed. */
 public enum MusicRepository {
+    private static let collectionCache = ResponseCache<String, CollectionPage>(capacity: 48, ttl: 600)
+    private static let artistCache = ResponseCache<String, ArtistPage>(capacity: 32, ttl: 600)
+    private static let searchCache = ResponseCache<String, [SearchResult]>(capacity: 40, ttl: 180)
+    private static let suggestionCache = ResponseCache<String, [String]>(capacity: 80, ttl: 300)
+    private static let collectionRequests = AsyncRequestDeduplicator<String, CollectionPage>()
+    private static let artistRequests = AsyncRequestDeduplicator<String, ArtistPage>()
+    private static let searchRequests = AsyncRequestDeduplicator<String, [SearchResult]>()
+
+    /** Forgets cached pages, e.g. after the locale changes or on memory pressure. */
+    public static func clearCaches() async {
+        await collectionCache.removeAll()
+        await artistCache.removeAll()
+        await searchCache.removeAll()
+        await suggestionCache.removeAll()
+    }
+
     public static func home() async throws -> (shelves: [HomeShelf], continuation: String?) {
         let json = try await Innertube.shared.home()
         return (InnertubeParser.parseHome(json), InnertubeParser.sectionListContinuation(json))
@@ -249,19 +296,50 @@ public enum MusicRepository {
     }
 
     public static func search(_ query: String) async throws -> [SearchResult] {
-        InnertubeParser.parseSearch(try await Innertube.shared.search(query))
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return try await searchCache.value(for: key) {
+            try await searchRequests.execute(key: key) {
+                InnertubeParser.parseSearch(try await Innertube.shared.search(query))
+            }
+        }
+    }
+
+    /**
+     * A filtered search page (songs, albums, …) and the token for the page after it.
+     * Only filtered pages continue; the mixed "top results" page doesn't.
+     */
+    public static func searchPage(_ query: String, params: String) async throws -> (results: [SearchResult], continuation: String?) {
+        let json = try await Innertube.shared.search(query, params: params)
+        return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
+    }
+
+    /** The page after [token], and the token after that. */
+    public static func moreSearch(_ token: String) async throws -> (results: [SearchResult], continuation: String?) {
+        let json = try await Innertube.shared.searchContinuation(token)
+        return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
     }
 
     public static func suggestions(_ input: String) async throws -> [String] {
-        InnertubeParser.parseSearchSuggestions(try await Innertube.shared.searchSuggestions(input))
+        let key = input.lowercased()
+        return try await suggestionCache.value(for: key) {
+            InnertubeParser.parseSearchSuggestions(try await Innertube.shared.searchSuggestions(input))
+        }
     }
 
     public static func collection(_ browseId: String) async throws -> CollectionPage {
-        InnertubeParser.parseCollection(try await Innertube.shared.browse(browseId))
+        try await collectionCache.value(for: browseId) {
+            try await collectionRequests.execute(key: browseId) {
+                InnertubeParser.parseCollection(try await Innertube.shared.browse(browseId))
+            }
+        }
     }
 
     public static func artist(_ browseId: String) async throws -> ArtistPage {
-        InnertubeParser.parseArtist(try await Innertube.shared.browse(browseId))
+        try await artistCache.value(for: browseId) {
+            try await artistRequests.execute(key: browseId) {
+                InnertubeParser.parseArtist(try await Innertube.shared.browse(browseId))
+            }
+        }
     }
 
     /** More songs like [song], for the queue once it runs out. */

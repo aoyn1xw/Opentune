@@ -1,4 +1,5 @@
 import AVKit
+import MediaPlayer
 import OpenTuneCore
 import SwiftUI
 
@@ -21,6 +22,13 @@ struct PlayerView: View {
     @State private var showingAudioSettings = false
     @State private var showingTrackInfo = false
     @State private var animateBackdropPhase = false
+    @State private var presentedRoute: PresentedRoute?
+
+    /** An album or artist page opened from the player, shown in its own navigation sheet. */
+    struct PresentedRoute: Identifiable {
+        let route: Route
+        var id: Route { route }
+    }
 
     init(initialPane: Pane = .cover) {
         _pane = State(initialValue: initialPane)
@@ -91,13 +99,14 @@ struct PlayerView: View {
                             .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), tint: activeTint.opacity(0.25), interactive: true)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Open lyrics: \(lines[at].text)")
+                        .accessibilityLabel(Text("Open lyrics: \(lines[at].text)"))
                     }
                     }
                 }
 
                 seekBar
                 controls
+                VolumeBar(tint: activeTint)
                 bottomBar
             }
             .padding(.horizontal, AppSpacing.lg)
@@ -114,8 +123,15 @@ struct PlayerView: View {
         .sheet(isPresented: $showingTrackInfo) {
             TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
         }
+        .sheet(item: $presentedRoute) { item in
+            PlayerRouteSheet(route: item.route)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
             pane = .lyrics
+        }
+        // The player is a sheet outside the tabs' stacks, so album / artist links open here.
+        .environment(\.openRoute) { route in
+            presentedRoute = PresentedRoute(route: route)
         }
     }
 
@@ -164,6 +180,15 @@ struct PlayerView: View {
             guard animatedBackground, !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
                 animateBackdropPhase = true
+            }
+        }
+        .onChange(of: reduceMotion) { reduced in
+            if reduced {
+                animateBackdropPhase = false
+            } else if animatedBackground {
+                withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
+                    animateBackdropPhase = true
+                }
             }
         }
         .onChange(of: animatedBackground) { enabled in
@@ -238,7 +263,7 @@ struct PlayerView: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: item.icon)
                                         .font(.caption.weight(.semibold))
-                                    Text(item.rawValue)
+                                    Text(LocalizedStringKey(item.rawValue))
                                         .font(.caption.weight(.semibold))
                                 }
                                 .foregroundStyle(pane == item ? .black : .white.opacity(0.85))
@@ -250,6 +275,7 @@ struct PlayerView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(Text(LocalizedStringKey(item.rawValue)))
                             .accessibilityAddTraits(pane == item ? [.isSelected] : [])
                         }
                     }
@@ -278,10 +304,26 @@ struct PlayerView: View {
                         }
                     }
 
-                    if let song = player.current,
-                       let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
-                        ShareLink(item: shareURL, subject: Text(song.title), message: Text("\(song.title) — \(song.artist)")) {
-                            Label("Share Track", systemImage: "square.and.arrow.up")
+                    if let song = player.current {
+                        if let albumId = song.albumId {
+                            Button {
+                                presentedRoute = PresentedRoute(route: .collection(browseId: albumId, title: song.albumName))
+                            } label: {
+                                Label("View Album", systemImage: "square.stack")
+                            }
+                        }
+                        if let artistId = song.artistId {
+                            Button {
+                                presentedRoute = PresentedRoute(route: .artist(browseId: artistId))
+                            } label: {
+                                Label("View Artist", systemImage: "person")
+                            }
+                        }
+                        if !song.isLocalTrack,
+                           let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                            ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
+                                Label("Share Track", systemImage: "square.and.arrow.up")
+                            }
                         }
                     }
                 } label: {
@@ -318,7 +360,7 @@ struct PlayerView: View {
                     Haptics.impact(.medium)
                     library.toggleLike(song)
                 }
-                .accessibilityLabel(player.current.map { "Album artwork for \($0.title) by \($0.artist)" } ?? "Album artwork")
+                .accessibilityLabel(player.current.map { Text("Album artwork for \($0.title) by \($0.artist)") } ?? Text("Album artwork"))
                 .accessibilityHint("Double tap to like or unlike")
         }
     }
@@ -353,14 +395,14 @@ struct PlayerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
 
-                    if let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
-                        ShareLink(item: shareURL, subject: Text(song.title), message: Text("\(song.title) — \(song.artist)")) {
+                    if !song.isLocalTrack, let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.title3)
                                 .foregroundStyle(.white.opacity(0.85))
                                 .frame(width: 34, height: 38)
                         }
-                        .accessibilityLabel("Share \(song.title)")
+                        .accessibilityLabel(Text("Share \(song.title)"))
                     }
 
                     SongMenu(song: song)
@@ -410,7 +452,7 @@ struct PlayerView: View {
             }
             .tint(scrub != nil ? activeTint : .white)
             .accessibilityLabel("Playback position")
-            .accessibilityValue("\(formatTime(activePosition)) of \(formatTime(duration))")
+            .accessibilityValue(Text("\(formatTime(activePosition)) of \(formatTime(duration))"))
             .accessibilityAdjustableAction { direction in
                 let delta: Double = direction == .increment ? 10 : -10
                 let target = min(max(position + delta, 0), safeDuration)
@@ -446,7 +488,8 @@ struct PlayerView: View {
                     .foregroundStyle(player.shuffled ? activeTint : .white.opacity(0.75))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel(player.shuffled ? "Shuffle on" : "Shuffle off")
+            .accessibilityLabel("Shuffle")
+            .accessibilityValue(player.shuffled ? Text("On") : Text("Off"))
 
             Spacer()
 
@@ -484,6 +527,7 @@ struct PlayerView: View {
                 }
             }
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .accessibilityValue(player.isBuffering && !player.isPlaying ? Text("Loading") : Text(""))
 
             Spacer()
 
@@ -508,10 +552,11 @@ struct PlayerView: View {
                     .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.75) : activeTint)
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel(
+            .accessibilityLabel("Repeat")
+            .accessibilityValue(
                 player.repeatMode == .off
-                    ? "Repeat off"
-                    : player.repeatMode == .all ? "Repeat all" : "Repeat this song"
+                    ? Text("Off")
+                    : player.repeatMode == .all ? Text("All songs") : Text("This song")
             )
         }
         .buttonStyle(.plain)
@@ -529,7 +574,8 @@ struct PlayerView: View {
                 Spacer(minLength: 2)
                 AirPlayButton(activeTint: UIColor(activeTint))
                     .frame(width: 36, height: 36)
-                    .accessibilityLabel("AirPlay output")
+                    .accessibilityLabel("Audio output")
+                    .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
                 Spacer(minLength: 2)
                 SpeedMenu()
                 Spacer(minLength: 2)
@@ -572,7 +618,9 @@ struct PlayerView: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(pane == target ? "Close \(label)" : "Open \(label)")
+        .accessibilityLabel(Text(LocalizedStringKey(label)))
+        .accessibilityValue(pane == target ? Text("Showing") : Text(""))
+        .accessibilityAddTraits(pane == target ? [.isSelected] : [])
     }
 }
 
@@ -854,24 +902,45 @@ private struct TrackDiagnosticsSheet: View {
                         if let album = song.albumName, !album.isEmpty {
                             LabeledContent("Album", value: album)
                         }
-                        LabeledContent("Source", value: library.isDownloaded(song) ? "Offline Download" : "YouTube Music Stream")
-                        LabeledContent("Video ID", value: song.videoId)
+                        if let genre = song.genre, !genre.isEmpty {
+                            LabeledContent("Genre", value: genre)
+                        }
+                        if let year = song.releaseYear {
+                            LabeledContent("Year", value: String(year))
+                        }
+                        if let duration = song.durationText, !duration.isEmpty {
+                            LabeledContent("Duration", value: duration)
+                        }
+                        LabeledContent("Source", value: sourceDescription(for: song))
+                        if !song.isLocalTrack {
+                            LabeledContent("Video ID", value: song.videoId)
+                        }
                     }
                 }
 
-                Section("Audio Pipeline Diagnostics") {
-                    let info = DiagnosticsInspector.read(
-                        from: player.diagnostics,
-                        isEqualizerActive: player.isEqualizerActive,
-                        crossfadeDuration: player.crossfadeDuration
-                    )
-                    LabeledContent("Codec", value: info.codec)
-                    LabeledContent("Bitrate", value: info.bitrate)
-                    LabeledContent("Output Route", value: info.outputRoute)
-                    LabeledContent("Equalizer Active", value: info.eqActive ? "Active (AVAudioEngine)" : "Bypassed")
-                    LabeledContent("Crossfade", value: info.crossfadeActive ? String(format: "Active (%.1fs)", player.crossfadeDuration) : "Off")
-                    LabeledContent("Loudness Normalization", value: player.loudnessNormalization ? "On" : "Off")
-                    LabeledContent("Mono Audio", value: player.monoAudio ? "On" : "Off")
+                Section {
+                    let d = player.diagnostics
+                    LabeledContent("Codec", value: d.codec?.isEmpty == false ? d.codec! : String(localized: "Not reported"))
+                    LabeledContent("Bitrate", value: d.bitrateKbps.map { String(localized: "\($0) kbps") } ?? String(localized: "Not reported"))
+                    LabeledContent("Delivery", value: deliveryDescription(d))
+                    LabeledContent("Output Route", value: d.outputRoute)
+                    LabeledContent("Equalizer", value: player.isEqualizerActive ? String(localized: "Active") : String(localized: "Bypassed"))
+                    LabeledContent("Crossfade", value: player.crossfadeDuration > 0 ? String(localized: "\(String(format: "%.1f", player.crossfadeDuration)) s") : String(localized: "Off"))
+                    LabeledContent("Loudness Normalization", value: player.loudnessNormalization ? String(localized: "On") : String(localized: "Off"))
+                    if let loudness = d.loudnessDb {
+                        LabeledContent("Track Loudness", value: String(format: "%+.1f dB", loudness))
+                    }
+                    if let gain = d.replayGainDb {
+                        LabeledContent(d.replayGainSource ?? "ReplayGain", value: String(format: "%+.2f dB", gain))
+                    }
+                    if d.isGaplessQueued {
+                        LabeledContent("Next Track", value: String(localized: "Queued gapless"))
+                    }
+                    LabeledContent("Mono Audio", value: player.monoAudio ? String(localized: "On") : String(localized: "Off"))
+                } header: {
+                    Text("Audio Pipeline")
+                } footer: {
+                    Text("Values are reported by the playback pipeline for the current stream. Streams are lossy-compressed; values that aren't reported are shown as such.")
                 }
             }
             .navigationTitle("Track & Audio Info")
@@ -885,52 +954,39 @@ private struct TrackDiagnosticsSheet: View {
         .tint(artworkTint)
         .presentationDetents([.medium, .large])
     }
+
+    private func sourceDescription(for song: Song) -> String {
+        if song.isLocalTrack { return String(localized: "Imported File") }
+        if library.isDownloaded(song) { return String(localized: "Offline Download") }
+        return String(localized: "YouTube Music Stream")
+    }
+
+    private func deliveryDescription(_ d: AudioDiagnostics) -> String {
+        if d.isOffline { return String(localized: "Local file") }
+        return d.isHLS ? String(localized: "Adaptive stream (HLS)") : String(localized: "Progressive stream")
+    }
 }
 
-// MARK: - Diagnostics Reflection Helper
+// MARK: - Diagnostics Summary Helper
 
+/** A display summary of `AudioDiagnostics`; nothing is assumed when the pipeline doesn't report it. */
 enum DiagnosticsInspector {
     struct Snapshot {
-        var codec: String = "AAC / Opus"
-        var bitrate: String = "Adaptive"
-        var outputRoute: String = "System Output"
-        var eqActive: Bool = false
-        var crossfadeActive: Bool = false
+        var codec: String
+        var bitrate: String
+        var outputRoute: String
+        var eqActive: Bool
+        var crossfadeActive: Bool
     }
 
-    static func read(from diagnostics: Any, isEqualizerActive: Bool, crossfadeDuration: Double) -> Snapshot {
-        var result = Snapshot()
-        result.eqActive = isEqualizerActive
-        result.crossfadeActive = crossfadeDuration > 0
-
-        let mirror = Mirror(reflecting: diagnostics)
-        for child in mirror.children {
-            guard let label = child.label?.lowercased() else { continue }
-            let unwrapped = unwrap(child.value)
-
-            if label.contains("codec"), let str = unwrapped as? String, !str.isEmpty {
-                result.codec = str
-            } else if label.contains("bitrate") {
-                if let kbps = unwrapped as? Int, kbps > 0 {
-                    result.bitrate = kbps > 1000 ? "\(kbps / 1000) kbps" : "\(kbps) kbps"
-                } else if let str = unwrapped as? String, !str.isEmpty {
-                    result.bitrate = str
-                }
-            } else if label.contains("route"), let str = unwrapped as? String, !str.isEmpty {
-                result.outputRoute = str
-            } else if label.contains("eq") || label.contains("equalizer"), let flag = unwrapped as? Bool {
-                result.eqActive = flag
-            } else if label.contains("crossfade"), let flag = unwrapped as? Bool {
-                result.crossfadeActive = flag
-            }
-        }
-        return result
-    }
-
-    private static func unwrap(_ value: Any) -> Any? {
-        let m = Mirror(reflecting: value)
-        if m.displayStyle != .optional { return value }
-        return m.children.first?.value
+    static func read(from diagnostics: AudioDiagnostics, isEqualizerActive: Bool, crossfadeDuration: Double) -> Snapshot {
+        Snapshot(
+            codec: diagnostics.codec.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Not reported"),
+            bitrate: diagnostics.bitrateKbps.map { String(localized: "\($0) kbps") } ?? String(localized: "Not reported"),
+            outputRoute: diagnostics.outputRoute,
+            eqActive: isEqualizerActive,
+            crossfadeActive: crossfadeDuration > 0
+        )
     }
 }
 
@@ -960,7 +1016,8 @@ struct SpeedMenu: View {
                     in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
                 )
         }
-        .accessibilityLabel("Playback speed \(Self.label(player.speed))")
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(Text(verbatim: Self.label(player.speed)) + Text(player.keepPitch ? ", pitch preserved" : ""))
     }
 
     static func label(_ v: Float) -> String {
@@ -977,7 +1034,7 @@ struct SleepMenu: View {
     var body: some View {
         Menu {
             ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                Button("\(minutes) minutes") {
+                Button(String(localized: "\(minutes) minutes")) {
                     Haptics.selection()
                     player.sleep(inMinutes: minutes)
                 }
@@ -1008,7 +1065,11 @@ struct SleepMenu: View {
             .foregroundStyle(on ? accentTint : .white.opacity(0.85))
             .frame(minWidth: 38, minHeight: 34)
         }
-        .accessibilityLabel(player.sleepAt != nil || player.sleepAtSongEnd ? "Sleep timer on" : "Sleep timer")
+        .accessibilityLabel("Sleep timer")
+        .accessibilityValue(
+            player.sleepAtSongEnd ? Text("At end of song")
+                : player.sleepAt.map { Text("Stops at \($0, style: .time)") } ?? Text("Off")
+        )
     }
 }
 
@@ -1046,5 +1107,95 @@ final class AVRoutePickerViewWrapper: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         picker.frame = bounds
+    }
+}
+
+// MARK: - System Volume
+
+/** The system volume slider (MPVolumeView), flanked by speaker glyphs, styled for the player. */
+struct VolumeBar: View {
+    var tint: Color
+
+    var body: some View {
+        HStack(spacing: AppSpacing.sm) {
+            Image(systemName: "speaker.fill")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityHidden(true)
+            SystemVolumeSlider(tint: UIColor(tint))
+                .frame(height: 34)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/** Wraps `MPVolumeView`, which drives the device's real output volume and also exposes hardware-button changes. */
+struct SystemVolumeSlider: UIViewRepresentable {
+    var tint: UIColor
+
+    func makeUIView(context: Context) -> SystemVolumeContainer {
+        SystemVolumeContainer()
+    }
+
+    func updateUIView(_ uiView: SystemVolumeContainer, context: Context) {
+        uiView.apply(tint: tint)
+    }
+}
+
+final class SystemVolumeContainer: UIView {
+    private let volumeView = MPVolumeView(frame: .zero)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        volumeView.tintColor = .white
+        addSubview(volumeView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(tint: UIColor) {
+        volumeView.tintColor = tint
+        configureSlider()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        volumeView.frame = bounds
+        configureSlider()
+    }
+
+    private func configureSlider() {
+        guard let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first else { return }
+        slider.minimumTrackTintColor = .white
+        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
+        slider.accessibilityLabel = String(localized: "Volume")
+    }
+}
+
+// MARK: - Album / Artist From the Player
+
+/** Album and artist pages opened from Now Playing, with their own navigation stack. */
+private struct PlayerRouteSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let route: Route
+
+    var body: some View {
+        RoutedStack {
+            Group {
+                switch route {
+                case let .collection(id, title): CollectionView(browseId: id, initialTitle: title)
+                case let .artist(id): ArtistView(browseId: id)
+                case let .playlist(id): LocalPlaylistView(id: id)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }

@@ -96,6 +96,10 @@ public struct SmartPlaylistRule: Codable, Hashable, Sendable {
         case dateAdded
         case lastPlayed
         case releaseYear
+        /** Average plays per week over the last 28 days. */
+        case listeningFrequency
+        /** When the song was first played; "within N days" means recently discovered. */
+        case recentlyDiscovered
     }
 
     public enum Comparison: String, Codable, Hashable, CaseIterable, Sendable {
@@ -196,6 +200,11 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
     public var shuffled: Bool
     public var repeatMode: String
     public var savedAt: Date
+    /**
+     * The full queue bookkeeping (hand-queued songs, the unshuffled order).
+     * Absent from sessions saved before it existed; those restore from the fields above.
+     */
+    public var queueState: QueueState?
 
     public init(
         queue: [Song],
@@ -203,7 +212,8 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
         position: Double,
         shuffled: Bool,
         repeatMode: String,
-        savedAt: Date = Date()
+        savedAt: Date = Date(),
+        queueState: QueueState? = nil
     ) {
         self.queue = queue
         self.index = index
@@ -211,6 +221,34 @@ public struct PlaybackSessionState: Codable, Hashable, Sendable {
         self.shuffled = shuffled
         self.repeatMode = repeatMode
         self.savedAt = savedAt
+        self.queueState = queueState
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case queue, index, position, shuffled, repeatMode, savedAt, queueState
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queue = try c.decode([Song].self, forKey: .queue)
+        index = try c.decode(Int.self, forKey: .index)
+        position = try c.decode(Double.self, forKey: .position)
+        shuffled = try c.decode(Bool.self, forKey: .shuffled)
+        repeatMode = try c.decode(String.self, forKey: .repeatMode)
+        savedAt = try c.decode(Date.self, forKey: .savedAt)
+        // A queue state that fails to decode shouldn't lose the rest of the session.
+        queueState = (try? c.decodeIfPresent(QueueState.self, forKey: .queueState)) ?? nil
+    }
+
+    /**
+     * The queue to restore: the saved queue state when it matches the saved
+     * song list, otherwise one rebuilt from the plain fields.
+     */
+    public var restoredQueue: QueueState {
+        if let queueState, queueState.songs.map(\.videoId) == queue.map(\.videoId), !queueState.isEmpty {
+            return queueState
+        }
+        return QueueState(songs: queue, index: index, shuffled: shuffled)
     }
 }
 

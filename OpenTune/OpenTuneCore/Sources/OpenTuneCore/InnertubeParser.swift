@@ -40,6 +40,13 @@ public enum InnertubeParser {
         return out
     }
 
+    /** The token for a search page's next page: a filtered page's shelf, or a continuation's. */
+    public static func searchContinuation(_ response: JSON) -> String? {
+        let shelf = response.o("continuationContents").o("musicShelfContinuation")
+            ?? response.collect("musicShelfRenderer").first
+        return shelf.a("continuations")?.first.o("nextContinuationData").s("continuation")
+    }
+
     public static func parseSearchSuggestions(_ response: JSON) -> [String] {
         var seen = Set<String>()
         return response.collect("searchSuggestionRenderer").compactMap { r in

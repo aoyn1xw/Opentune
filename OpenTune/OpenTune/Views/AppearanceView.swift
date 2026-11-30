@@ -1,5 +1,6 @@
 import OpenTuneCore
 import SwiftUI
+import UIKit
 
 /** Complete Settings screen for OpenTune (keeps `AppearanceView` symbol for existing navigation links). */
 struct AppearanceView: View {
@@ -16,21 +17,18 @@ struct AppearanceView: View {
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "dark"
     @AppStorage(AppTheme.accentStorageKey) private var accentPresetRaw = AppTheme.AccentPreset.crimson.rawValue
     @AppStorage("appearance.artworkColors") private var artworkColors = true
-    @AppStorage("appearance.animatedBackgrounds") private var animatedBackgrounds = true
+    @AppStorage("player.animatedBackground") private var animatedBackgrounds = true
     @AppStorage(Haptics.enabledKey) private var hapticsEnabled = true
-    @AppStorage("appearance.libraryLayout") private var libraryLayout = "list"
-    @AppStorage("appearance.lyricsSize") private var lyricsSize = "standard"
+    @AppStorage("library.layoutGrid") private var libraryGrid = false
+    @AppStorage("lyrics.fontSize") private var lyricsSize = LyricsFontSize.medium.rawValue
     @AppStorage("appearance.font") private var font = "system"
     @AppStorage("appearance.weight") private var weight = "medium"
     @AppStorage("player.background") private var playerBackground = "artwork"
     @AppStorage("player.lyricsPreview") private var lyricsPreview = true
 
     // Playback & Audio
-    @AppStorage("player.crossfadeDuration") private var crossfadeDuration: Double = 0
-    @AppStorage("player.loudnessNormalization") private var loudnessNormalization = true
     @AppStorage("player.defaultSleepMinutes") private var defaultSleepMinutes = 0
-    @AppStorage("audio.wifiQuality") private var wifiQuality = "high"
-    @AppStorage("audio.cellularQuality") private var cellularQuality = "medium"
+    @AppStorage(Library.recordHistoryKey) private var recordHistory = true
 
     // Downloads & Discovery
     @AppStorage("downloads.wifiOnly") private var wifiOnlyDownloads = false
@@ -68,12 +66,6 @@ struct AppearanceView: View {
         ("KR", "South Korea"),
         ("BR", "Brazil")
     ]
-
-    private var storeDirectory: URL {
-        FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OpenTune")
-    }
 
     var body: some View {
         Form {
@@ -158,7 +150,7 @@ struct AppearanceView: View {
             }
 
             Picker("Startup tab", selection: $startupTab) {
-                ForEach(AppTab.allCases) { tab in
+                ForEach(AppTab.primary) { tab in
                     Text(tab.title).tag(tab.rawValue)
                 }
             }
@@ -191,9 +183,9 @@ struct AppearanceView: View {
             Toggle("Animated backgrounds", isOn: $animatedBackgrounds)
             Toggle("Haptic feedback", isOn: $hapticsEnabled)
 
-            Picker("Library layout", selection: $libraryLayout) {
-                Text("List").tag("list")
-                Text("Grid").tag("grid")
+            Picker("Library layout", selection: $libraryGrid) {
+                Text("List").tag(false)
+                Text("Grid").tag(true)
             }
 
             Picker("Player background", selection: $playerBackground) {
@@ -203,9 +195,9 @@ struct AppearanceView: View {
             }
 
             Picker("Lyrics text size", selection: $lyricsSize) {
-                Text("Compact").tag("compact")
-                Text("Standard").tag("standard")
-                Text("Large").tag("large")
+                ForEach(LyricsFontSize.allCases) { size in
+                    Text(size.displayName).tag(size.rawValue)
+                }
             }
 
             Toggle("Lyrics preview", isOn: $lyricsPreview)
@@ -233,14 +225,40 @@ struct AppearanceView: View {
                 HStack {
                     Text("Crossfade")
                     Spacer()
-                    Text(crossfadeDuration == 0 ? "Off" : "\(Int(crossfadeDuration))s")
+                    Text(player.crossfadeDuration == 0 ? "Off" : "\(Int(player.crossfadeDuration))s")
                         .foregroundStyle(AppTheme.subtle)
                         .monospacedDigit()
                 }
-                Slider(value: $crossfadeDuration, in: 0...12, step: 1)
+                Slider(value: $player.crossfadeDuration, in: 0...12, step: 1)
+                    .accessibilityLabel("Crossfade duration")
+                    .accessibilityValue(player.crossfadeDuration == 0 ? "Off" : "\(Int(player.crossfadeDuration)) seconds")
             }
 
-            Toggle("Loudness normalization", isOn: $loudnessNormalization)
+            if player.crossfadeDuration > 0 {
+                Picker("Crossfade curve", selection: $player.crossfadeCurve) {
+                    ForEach(CrossfadeCurve.allCases, id: \.self) { curve in
+                        Text(curve.title).tag(curve)
+                    }
+                }
+            }
+
+            Toggle(isOn: $player.gaplessEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Gapless playback")
+                    Text("For downloaded and imported songs when crossfade is off.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            }
+
+            Toggle(isOn: $player.loudnessNormalization) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Loudness normalization")
+                    Text("Uses ReplayGain tags in your files, or the loudness YouTube Music reports.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            }
 
             Picker("Default sleep timer", selection: $defaultSleepMinutes) {
                 Text("Off").tag(0)
@@ -248,6 +266,12 @@ struct AppearanceView: View {
                 Text("30 minutes").tag(30)
                 Text("45 minutes").tag(45)
                 Text("60 minutes").tag(60)
+            }
+
+            Picker("Sleep timer fade-out", selection: $player.sleepFadeSeconds) {
+                ForEach(SleepFade.choices, id: \.self) { seconds in
+                    Text(seconds == 0 ? String(localized: "None") : String(localized: "\(seconds) seconds")).tag(seconds)
+                }
             }
         }
     }
@@ -279,14 +303,14 @@ struct AppearanceView: View {
 
             Toggle("Keep pitch when changing speed", isOn: $player.keepPitch)
 
-            Picker("Wi-Fi quality", selection: $wifiQuality) {
+            Picker("Wi-Fi quality", selection: $player.wifiOnlyQuality) {
                 Text("Auto").tag("auto")
                 Text("High").tag("high")
                 Text("Medium").tag("medium")
                 Text("Low").tag("low")
             }
 
-            Picker("Cellular quality", selection: $cellularQuality) {
+            Picker("Cellular quality", selection: $player.cellularQuality) {
                 Text("Auto").tag("auto")
                 Text("High").tag("high")
                 Text("Medium").tag("medium")
@@ -316,9 +340,13 @@ struct AppearanceView: View {
             }
 
             Button {
-                let removed = LibraryStore(directory: storeDirectory).cleanupOrphanedDownloads()
-                cleanupMessage = removed == 0 ? "No orphaned files found." : "Removed \(removed) orphaned file(s)."
+                let before = library.storageUsageBytes
+                library.cleanupStorage()
                 refreshStorage()
+                let freed = max(0, before - storageBytes)
+                cleanupMessage = freed == 0
+                    ? String(localized: "No orphaned files found.")
+                    : String(localized: "Freed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)).")
             } label: {
                 Label("Clean up orphaned files", systemImage: "sparkles")
             }
@@ -351,7 +379,8 @@ struct AppearanceView: View {
     }
 
     private var privacySection: some View {
-        Section("Privacy") {
+        Section {
+            Toggle("Record listening history", isOn: $recordHistory)
             Button {
                 exportLibraryBackup()
             } label: {
@@ -375,8 +404,12 @@ struct AppearanceView: View {
             Button(role: .destructive) {
                 confirmResetAll = true
             } label: {
-                Label("Reset all data", systemImage: "exclamationmark.triangle")
+                Label("Reset history, downloads & settings", systemImage: "exclamationmark.triangle")
             }
+        } header: {
+            Text("Privacy")
+        } footer: {
+            Text("Listening history powers statistics, recommendations, smart playlists and collections. It stays on this device.")
         }
     }
 
@@ -397,8 +430,24 @@ struct AppearanceView: View {
                     .foregroundStyle(AppTheme.subtle)
             }
 
-            NavigationLink("Open-source licenses") {
+            NavigationLink("Open-source licenses & acknowledgments") {
                 OpenSourceLicensesView()
+            }
+
+            NavigationLink("Provider privacy") {
+                ProviderPrivacyView()
+            }
+
+            if let feedback = URL(string: "https://github.com/dylans2010/Opentune/issues") {
+                Link(destination: feedback) {
+                    Label("Send feedback", systemImage: "envelope")
+                }
+            }
+
+            if let releases = URL(string: "https://github.com/dylans2010/Opentune/commits/main") {
+                Link(destination: releases) {
+                    Label("Release notes", systemImage: "doc.text")
+                }
             }
 
             NavigationLink("Diagnostics") {
@@ -416,11 +465,11 @@ struct AppearanceView: View {
     }
 
     private func refreshStorage() {
-        storageBytes = LibraryStore(directory: storeDirectory).storageUsageBytes()
+        storageBytes = library.storageUsageBytes
     }
 
     private func exportLibraryBackup() {
-        let data = LibraryStore(directory: storeDirectory).exportBackup()
+        let data = library.exportBackup()
         let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         try? data.write(to: url, options: .atomic)
@@ -455,12 +504,42 @@ private struct OpenSourceLicensesView: View {
                     .foregroundStyle(AppTheme.subtle)
             }
             Section("LRCLIB") {
-                Text("Synchronized and plain lyrics provided by LRCLIB (lrclib.net).")
+                Text("Synchronized and plain lyrics provided by LRCLIB (lrclib.net), a community lyrics database. Lyrics remain the property of their respective rights holders and are shown for personal use only.")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+            Section("Apple frameworks") {
+                Text("SwiftUI, AVFoundation, MediaPlayer, WidgetKit, ActivityKit, App Intents, Core Spotlight, Swift Charts and the Translation framework.")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+            Section("Third-party code") {
+                Text("OpenTune ships no third-party packages. OpenTuneCore is written from scratch for this project.")
                     .font(.footnote)
                     .foregroundStyle(AppTheme.subtle)
             }
         }
         .navigationTitle("Licenses")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ProviderPrivacyView: View {
+    var body: some View {
+        List {
+            Section("YouTube Music") {
+                Text("Search, browsing, radio and streaming requests go directly from this device to YouTube Music's servers through unofficial web endpoints. They include your search terms, the tracks you open, your language and region, and a visitor identifier YouTube issues. OpenTune does not sign you in and sends no account data. These endpoints can change or stop working without notice; YouTube's own terms and privacy policy apply to these requests.")
+            }
+            Section("LRCLIB") {
+                Text("To find lyrics, the title, artist and duration of the playing track are sent to lrclib.net. Reporting incorrect lyrics lets you pick another LRCLIB version, fix the timing, or open lrclib.net to correct them there; OpenTune itself sends no report.")
+            }
+            Section("On this device") {
+                Text("Your library, playlists, listening history, statistics, equalizer presets and settings are stored only in OpenTune's app container on this device. Recommendations, smart playlists and listening statistics are computed on-device. OpenTune has no analytics, tracking or advertising SDKs. Translation and on-device intelligence features use Apple frameworks that run locally where the system supports it.")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(AppTheme.subtle)
+        .navigationTitle("Provider privacy")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -490,6 +569,16 @@ private struct DiagnosticsView: View {
                 LabeledContent("Storage used", value: ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
             }
 
+            Section("Audio") {
+                LabeledContent("Output", value: player.diagnostics.outputRoute)
+                LabeledContent("Codec", value: player.diagnostics.codec ?? String(localized: "Unknown"))
+                LabeledContent("Bitrate", value: player.diagnostics.bitrateKbps.map { "\($0) kbps" } ?? String(localized: "Unknown"))
+                LabeledContent("Source", value: player.diagnostics.isOffline ? String(localized: "Local file") : (player.diagnostics.isHLS ? "HLS stream" : String(localized: "Progressive stream")))
+                LabeledContent("Pipeline", value: player.diagnostics.isOffline ? "AVAudioEngine" : "AVPlayer")
+                LabeledContent("Equalizer processing", value: player.diagnostics.isEqualizerActive ? String(localized: "Active") : String(localized: "Inactive"))
+                LabeledContent("Loudness", value: player.diagnostics.loudnessDb.map { String(format: "%+.1f dB", $0) } ?? String(localized: "Not reported"))
+            }
+
             Section("Playback") {
                 LabeledContent("Queue length", value: "\(player.queue.count)")
                 LabeledContent("Speed", value: String(format: "%.2gx", player.speed))
@@ -499,6 +588,8 @@ private struct DiagnosticsView: View {
 
             Section("System") {
                 LabeledContent("iOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
+                LabeledContent("Build", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+                LabeledContent("Device", value: UIDevice.current.model)
             }
         }
         .navigationTitle("Diagnostics")

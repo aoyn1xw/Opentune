@@ -1,6 +1,9 @@
 import OpenTuneCore
 import SwiftUI
 import UniformTypeIdentifiers
+#if canImport(Translation)
+import Translation
+#endif
 
 // MARK: - Lyrics Font Size Preference
 
@@ -14,9 +17,9 @@ enum LyricsFontSize: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .small: return "Small"
-        case .medium: return "Medium"
-        case .large: return "Large"
+        case .small: return String(localized: "Small")
+        case .medium: return String(localized: "Medium")
+        case .large: return String(localized: "Large")
         }
     }
 
@@ -46,6 +49,7 @@ struct LyricsPane: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var progress: PlaybackProgress
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @AppStorage("lyrics.fontSize") private var fontSizeRaw: String = LyricsFontSize.medium.rawValue
     @ScaledMetric(relativeTo: .title2) private var dynamicScale: CGFloat = 1.0
@@ -58,6 +62,42 @@ struct LyricsPane: View {
     @State private var importErrorMessage: String?
     @State private var showReportDialog = false
     @State private var showReportConfirmation = false
+    @State private var reportMessage = ""
+
+    // Translation (on-device, Apple Translation framework). Never written to disk.
+    @AppStorage("lyrics.showTranslation") private var showTranslation = false
+    @State private var translations: [Int: String] = [:]
+    @State private var translationStatus: TranslationStatus = .idle
+    @State private var showSystemTranslation = false
+
+    // Alternate versions from LRCLIB.
+    @State private var showVersionPicker = false
+    @State private var candidates: [LyricsCandidate] = []
+    @State private var loadingCandidates = false
+    @State private var candidateError: String?
+    @State private var appliedCandidate: LyricsCandidate?
+
+    enum TranslationStatus: Equatable {
+        case idle
+        case translating
+        case done
+        case failed(String)
+    }
+
+    /** Batch translation on iOS 18+; the system translation sheet on 17.4–17.x; nothing earlier. */
+    private var translationMode: TranslationMode {
+        #if canImport(Translation)
+        if #available(iOS 18.0, *) { return .inline }
+        if #available(iOS 17.4, *) { return .systemSheet }
+        #endif
+        return .unavailable
+    }
+
+    enum TranslationMode { case inline, systemSheet, unavailable }
+
+    private var inlineTranslationActive: Bool {
+        translationMode == .inline && showTranslation && player.lyrics != nil
+    }
 
     private static let instrumentalGapThresholdMs: Int64 = 4_000
     private static let minOffsetMs: Int64 = -2_000
@@ -126,18 +166,47 @@ struct LyricsPane: View {
             isPresented: $showReportDialog,
             titleVisibility: .visible
         ) {
-            Button("Wrong Song or Artist") { submitLyricsReport() }
-            Button("Lyrics Out of Sync") { submitLyricsReport() }
-            Button("Missing or Incomplete Lyrics") { submitLyricsReport() }
+            Button("Wrong Song or Artist") { openVersionPicker() }
+            if case .synced = player.lyrics {
+                Button("Lyrics Out of Sync") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        showOffsetControls = true
+                    }
+                    showBanner(String(localized: "Use the timing controls to shift the lyrics. The offset is saved for this song."))
+                }
+            }
+            Button("Missing or Incomplete Lyrics") {
+                if let url = URL(string: "https://lrclib.net") { openURL(url) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Let us know what's wrong with these lyrics.")
+            Text("Lyrics come from LRCLIB, a free community database. Pick another version, fix the timing here, or correct the lyrics on LRCLIB.")
         }
         .onChange(of: player.current?.videoId) { _ in
             isUserScrolling = false
             searchQuery = ""
             isSearching = false
+            translations = [:]
+            translationStatus = .idle
+            candidates = []
+            candidateError = nil
+            appliedCandidate = nil
         }
+        .onChange(of: player.lyrics) { _ in
+            translations = [:]
+            translationStatus = .idle
+        }
+        .sheet(isPresented: $showVersionPicker) {
+            versionPicker
+        }
+        .modifier(LyricsTranslationModifier(
+            enabled: inlineTranslationActive,
+            lines: player.lyrics?.lineTexts ?? [],
+            translations: $translations,
+            status: $translationStatus,
+            showSystemSheet: $showSystemTranslation,
+            fullText: player.lyrics?.fullText ?? ""
+        ))
     }
 
     // MARK: - Controls Header
@@ -189,21 +258,81 @@ struct LyricsPane: View {
 
             Spacer()
 
+            if translationMode != .unavailable {
+                Button {
+                    Haptics.selection()
+                    if translationMode == .inline {
+                        showTranslation.toggle()
+                    } else {
+                        showSystemTranslation = true
+                    }
+                } label: {
+                    Group {
+                        if translationStatus == .translating && inlineTranslationActive {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "translate")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(inlineTranslationActive ? AppTheme.accent : AppTheme.primaryText)
+                    .frame(width: 34, height: 34)
+                }
+                .liquidGlass(in: Circle(), interactive: true)
+                .accessibilityLabel("Translate lyrics")
+                .accessibilityValue(translationMode == .inline ? (showTranslation ? Text("On") : Text("Off")) : Text(""))
+                .accessibilityHint("Shows an on-device translation into your preferred language")
+            }
+
             Menu {
                 Picker("Text Size", selection: $fontSizeRaw) {
                     ForEach(LyricsFontSize.allCases) { size in
                         Text(size.displayName).tag(size.rawValue)
                     }
                 }
+                if translationMode == .inline {
+                    Toggle(isOn: $showTranslation) {
+                        Label("Show Translation", systemImage: "translate")
+                    }
+                } else if translationMode == .systemSheet {
+                    Button {
+                        showSystemTranslation = true
+                    } label: {
+                        Label("Translate Lyrics", systemImage: "translate")
+                    }
+                }
+                Divider()
+                Button {
+                    openVersionPicker()
+                } label: {
+                    Label("Choose Different Version", systemImage: "rectangle.stack")
+                }
+                Button {
+                    appliedCandidate = nil
+                    player.refreshLyrics()
+                } label: {
+                    Label("Search Again", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    isImportingLRC = true
+                } label: {
+                    Label("Import .lrc File", systemImage: "doc.badge.plus")
+                }
+                Divider()
+                Button {
+                    showReportDialog = true
+                } label: {
+                    Label("Report a Problem", systemImage: "exclamationmark.bubble")
+                }
             } label: {
-                Image(systemName: "textformat.size")
+                Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.primaryText)
                     .frame(width: 34, height: 34)
             }
             .liquidGlass(in: Circle(), interactive: true)
-            .accessibilityLabel("Lyrics text size")
-            .accessibilityValue(fontSize.displayName)
+            .accessibilityLabel("Lyrics options")
+            .accessibilityValue(Text("Text size \(fontSize.displayName)"))
 
             Button {
                 Haptics.selection()
@@ -500,13 +629,14 @@ struct LyricsPane: View {
         .lineSpacing(4)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(TranslatedLineModifier(translation: inlineTranslationActive ? translations[index] : nil, font: plainFont))
         .contentShape(Rectangle())
         .opacity(baseOpacity)
         .scaleEffect(isActive || (hasActiveFilter && isSearchMatch) ? 1.0 : 0.96, anchor: .leading)
         .blur(radius: blurRadius)
         .adaptiveAnimation(.spring(response: 0.42, dampingFraction: 0.92), value: isActive, reduceMotion: reduceMotion)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(line.text)
+        .accessibilityLabel(Text(verbatim: [line.text, inlineTranslationActive ? translations[index] : nil].compactMap { $0 }.joined(separator: ". ")))
         .accessibilityHint("Double-tap to jump to this line")
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
     }
@@ -549,6 +679,16 @@ struct LyricsPane: View {
                                 .opacity(isMatch || line.isEmpty ? 1.0 : 0.3)
                         }
                     }
+                } else if inlineTranslationActive && !translations.isEmpty {
+                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            Text(line)
+                                .font(plainFont)
+                                .foregroundStyle(AppTheme.primaryText)
+                                .modifier(TranslatedLineModifier(translation: translations[index], font: plainFont))
+                        }
+                    }
+                    .textSelection(.enabled)
                 } else {
                     Text(text)
                         .font(plainFont)
@@ -607,6 +747,16 @@ struct LyricsPane: View {
             }
             .liquidGlassButton(prominent: false)
             .accessibilityLabel("Import LRC lyrics file")
+
+            if player.current != nil {
+                Button {
+                    openVersionPicker()
+                } label: {
+                    Label("Browse LRCLIB Versions", systemImage: "rectangle.stack")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .liquidGlassButton(prominent: false)
+            }
         }
         .padding(AppSpacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -616,9 +766,20 @@ struct LyricsPane: View {
 
     private func attributionFooter(source: String) -> some View {
         HStack(spacing: AppSpacing.sm) {
-            Text("Lyrics from \(source)")
-                .font(.caption)
-                .foregroundStyle(AppTheme.subtle)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Lyrics from \(source)")
+                if let appliedCandidate, source == "LRCLIB" {
+                    Text("Version: \(appliedCandidate.trackName) — \(appliedCandidate.artistName)")
+                }
+                if inlineTranslationActive, translationStatus == .done, !translations.isEmpty {
+                    Text("Translated on device")
+                }
+                if case let .failed(reason) = translationStatus, inlineTranslationActive {
+                    Text(reason).foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(AppTheme.subtle)
 
             Spacer()
 
@@ -626,7 +787,7 @@ struct LyricsPane: View {
                 Haptics.selection()
                 showReportDialog = true
             } label: {
-                Label("Report Incorrect Lyrics", systemImage: "exclamationmark.bubble")
+                Label("Report a Problem", systemImage: "exclamationmark.bubble")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.subtle)
             }
@@ -640,7 +801,7 @@ struct LyricsPane: View {
         HStack(spacing: AppSpacing.xs) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(AppTheme.success)
-            Text("Thanks — lyrics feedback recorded.")
+            Text(reportMessage)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppTheme.primaryText)
         }
@@ -651,6 +812,114 @@ struct LyricsPane: View {
     }
 
     // MARK: - Helpers
+
+    private func openVersionPicker() {
+        showVersionPicker = true
+        guard let song = player.current, candidates.isEmpty, !loadingCandidates else { return }
+        loadingCandidates = true
+        candidateError = nil
+        Task {
+            do {
+                let found = try await Lrclib.candidates(title: song.title, artist: song.artist, durationMs: song.durationMs)
+                guard player.current?.videoId == song.videoId else { return }
+                candidates = found
+            } catch is CancellationError {
+            } catch {
+                candidateError = error.localizedDescription
+            }
+            loadingCandidates = false
+        }
+    }
+
+    private func apply(_ candidate: LyricsCandidate) {
+        guard let text = candidate.lrcText, !text.isEmpty else { return }
+        player.applyLyrics(text, source: "LRCLIB")
+        appliedCandidate = candidate
+        Haptics.notification(.success)
+        showVersionPicker = false
+    }
+
+    private var versionPicker: some View {
+        NavigationStack {
+            List {
+                if loadingCandidates {
+                    LoadingState(message: String(localized: "Searching LRCLIB…"))
+                        .listRowBackground(Color.clear)
+                } else if let candidateError {
+                    ErrorState(message: candidateError) {
+                        candidates = []
+                        openVersionPicker()
+                    }
+                    .listRowBackground(Color.clear)
+                } else if candidates.isEmpty {
+                    EmptyState(systemImage: "quote.bubble", title: "No other versions", message: "LRCLIB has no other lyrics for this track.")
+                        .listRowBackground(Color.clear)
+                } else {
+                    Section {
+                        ForEach(candidates) { candidate in
+                            Button {
+                                apply(candidate)
+                            } label: {
+                                candidateRow(candidate)
+                            }
+                            .disabled(candidate.lrcText?.isEmpty ?? true)
+                        }
+                    } footer: {
+                        Text("Your choice applies until the song is played again or you choose Search Again.")
+                    }
+                }
+            }
+            .navigationTitle("Lyrics Versions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showVersionPicker = false }
+                }
+                if appliedCandidate != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Automatic") {
+                            appliedCandidate = nil
+                            player.refreshLyrics()
+                            showVersionPicker = false
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func candidateRow(_ c: LyricsCandidate) -> some View {
+        HStack(alignment: .top, spacing: AppSpacing.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(c.trackName.isEmpty ? String(localized: "Untitled") : c.trackName)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryText)
+                Text([c.artistName, c.albumName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " • "))
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+                HStack(spacing: AppSpacing.xs) {
+                    if c.isInstrumental {
+                        Text("Instrumental")
+                    } else if c.hasSyncedLyrics {
+                        Text("Synced")
+                    } else {
+                        Text("Plain text")
+                    }
+                    if let d = c.durationS {
+                        Text(verbatim: formatTime(d))
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AppTheme.accent)
+            }
+            Spacer()
+            if appliedCandidate?.id == c.id {
+                Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     private func scrollToLine(_ target: Int, with proxy: ScrollViewProxy) {
         if reduceMotion {
@@ -666,14 +935,16 @@ struct LyricsPane: View {
         guard !query.isEmpty else {
             return Text(sourceText).foregroundColor(AppTheme.primaryText)
         }
+        typealias Foreground = AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute
+        typealias Background = AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute
         var attributed = AttributedString(sourceText)
-        attributed.foregroundColor = AppTheme.primaryText
+        attributed[Foreground.self] = AppTheme.primaryText
 
         var searchStart = attributed.startIndex
         while searchStart < attributed.endIndex,
               let range = attributed[searchStart...].range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) {
-            attributed[range].foregroundColor = AppTheme.accent
-            attributed[range].backgroundColor = AppTheme.accent.opacity(0.22)
+            attributed[range][Foreground.self] = AppTheme.accent
+            attributed[range][Background.self] = AppTheme.accent.opacity(0.22)
             searchStart = range.upperBound
         }
         return Text(attributed)
@@ -711,7 +982,8 @@ struct LyricsPane: View {
         }
     }
 
-    private func submitLyricsReport() {
+    private func showBanner(_ message: String) {
+        reportMessage = message
         Haptics.notification(.success)
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
             showReportConfirmation = true
@@ -753,3 +1025,144 @@ private struct InstrumentalBreakView: View {
         .accessibilityLabel("Instrumental break")
     }
 }
+
+// MARK: - Translation
+
+/** Shows a translated line under the original, in a lighter, smaller style. */
+private struct TranslatedLineModifier: ViewModifier {
+    let translation: String?
+    let font: Font
+
+    func body(content: Content) -> some View {
+        if let translation, !translation.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                content
+                Text(translation)
+                    .font(font)
+                    .foregroundStyle(AppTheme.subtle)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            content
+        }
+    }
+}
+
+/**
+ * Wires Apple's on-device Translation into the lyrics: batch translation of every
+ * line on iOS 18+, or the system translation sheet for the full text on 17.4–17.x.
+ * Results live only in view state; nothing is persisted.
+ */
+private struct LyricsTranslationModifier: ViewModifier {
+    let enabled: Bool
+    let lines: [String]
+    @Binding var translations: [Int: String]
+    @Binding var status: LyricsPane.TranslationStatus
+    @Binding var showSystemSheet: Bool
+    let fullText: String
+
+    func body(content: Content) -> some View {
+        #if canImport(Translation)
+        if #available(iOS 18.0, *) {
+            content.modifier(BatchLyricsTranslation(enabled: enabled, lines: lines, translations: $translations, status: $status))
+        } else if #available(iOS 17.4, *) {
+            content.translationPresentation(isPresented: $showSystemSheet, text: fullText)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if canImport(Translation)
+/**
+ * Carries the session handed to `translationTask` into a nonisolated helper. The session
+ * is only used inside that task's lifetime, as the framework requires.
+ */
+@available(iOS 18.0, *)
+private struct SessionBox: @unchecked Sendable {
+    let session: TranslationSession
+}
+
+@available(iOS 18.0, *)
+private struct BatchLyricsTranslation: ViewModifier {
+    /** One batch request for every line; returns (line index, source, translation). */
+    nonisolated private static func translate(_ box: SessionBox, lines: [(Int, String)]) async throws -> [(Int, String, String)] {
+        let requests = lines.map { TranslationSession.Request(sourceText: $0.1, clientIdentifier: String($0.0)) }
+        let responses = try await box.session.translations(from: requests)
+        return responses.compactMap { response in
+            guard let id = response.clientIdentifier, let index = Int(id) else { return nil }
+            return (index, response.sourceText, response.targetText)
+        }
+    }
+
+    let enabled: Bool
+    let lines: [String]
+    @Binding var translations: [Int: String]
+    @Binding var status: LyricsPane.TranslationStatus
+    @State private var configuration: TranslationSession.Configuration?
+
+    private var target: Locale.Language {
+        Locale.Language(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .translationTask(configuration) { session in
+                await translate(with: session)
+            }
+            .onAppear(perform: refresh)
+            .onChange(of: enabled) { _ in refresh() }
+            .onChange(of: lines) { _ in refresh() }
+    }
+
+    private func refresh() {
+        guard enabled, !lines.isEmpty, translations.isEmpty else {
+            if !enabled { configuration = nil }
+            return
+        }
+        if configuration == nil {
+            configuration = TranslationSession.Configuration(source: nil, target: target)
+        } else {
+            configuration?.invalidate()
+        }
+    }
+
+    private func translate(with session: TranslationSession) async {
+        let indexed = lines.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !indexed.isEmpty else { return }
+        status = .translating
+
+        // Check the pair first so an unsupported language fails clearly instead of hanging.
+        let sample = indexed.prefix(8).map(\.element).joined(separator: "\n")
+        if let availability = try? await LanguageAvailability().status(for: sample, to: target), availability == .unsupported {
+            status = .failed(String(localized: "Translation isn't available for this language."))
+            return
+        }
+
+        do {
+            let pairs = try await Self.translate(SessionBox(session: session), lines: indexed.map { ($0.offset, $0.element) })
+            var result: [Int: String] = [:]
+            for (index, source, target) in pairs {
+                let translated = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Lines already in the target language come back unchanged; don't repeat them.
+                if translated.caseInsensitiveCompare(source.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+                    result[index] = translated
+                }
+            }
+            guard !Task.isCancelled else { return }
+            translations = result
+            status = result.isEmpty
+                ? .failed(String(localized: "These lyrics are already in your language."))
+                : .done
+        } catch is CancellationError {
+            status = .idle
+        } catch {
+            status = .failed(String(localized: "Couldn't translate these lyrics: \(error.localizedDescription)"))
+        }
+    }
+}
+#endif

@@ -76,6 +76,8 @@ public final class LibraryStore: @unchecked Sendable {
     public static let historyLimit = 500
     /** How many skips history keeps. */
     public static let skipLimit = 500
+    /** The window, in days, that the listening-frequency rule averages plays over. */
+    public static let frequencyWindowDays = 28
     /** How many recent searches are kept. */
     public static let searchLimit = 20
 
@@ -403,6 +405,9 @@ public final class LibraryStore: @unchecked Sendable {
             let downloadedIds = Set(doc.downloads.map(\.song.videoId))
             var playCounts: [String: Int] = [:]
             var lastPlayedMap: [String: Date] = [:]
+            var firstPlayedMap: [String: Date] = [:]
+            var recentPlays: [String: Int] = [:]
+            let frequencyWindowStart = now.addingTimeInterval(-Double(Self.frequencyWindowDays) * 86_400)
             for record in doc.history {
                 let vid = record.song.videoId
                 playCounts[vid, default: 0] += 1
@@ -410,6 +415,14 @@ public final class LibraryStore: @unchecked Sendable {
                     if record.playedAt > existing { lastPlayedMap[vid] = record.playedAt }
                 } else {
                     lastPlayedMap[vid] = record.playedAt
+                }
+                if let existing = firstPlayedMap[vid] {
+                    if record.playedAt < existing { firstPlayedMap[vid] = record.playedAt }
+                } else {
+                    firstPlayedMap[vid] = record.playedAt
+                }
+                if record.playedAt >= frequencyWindowStart && record.playedAt <= now {
+                    recentPlays[vid, default: 0] += 1
                 }
             }
             var skipCounts: [String: Int] = [:]
@@ -428,6 +441,8 @@ public final class LibraryStore: @unchecked Sendable {
                         isDownloaded: downloadedIds.contains(song.videoId),
                         dateAdded: doc.songAddedDates[song.videoId],
                         lastPlayed: lastPlayedMap[song.videoId],
+                        firstPlayed: firstPlayedMap[song.videoId],
+                        playsPerWeek: Double(recentPlays[song.videoId] ?? 0) / (Double(Self.frequencyWindowDays) / 7),
                         now: now
                     )
                 }
@@ -445,6 +460,8 @@ public final class LibraryStore: @unchecked Sendable {
         isDownloaded: Bool,
         dateAdded: Date?,
         lastPlayed: Date?,
+        firstPlayed: Date?,
+        playsPerWeek: Double,
         now: Date
     ) -> Bool {
         switch rule.field {
@@ -474,6 +491,12 @@ public final class LibraryStore: @unchecked Sendable {
             return matchDate(dateAdded, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
         case .lastPlayed:
             return matchDate(lastPlayed, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
+        case .listeningFrequency:
+            return matchNumber(playsPerWeek, comparison: rule.comparison, target: Double(rule.value) ?? 0)
+        case .recentlyDiscovered:
+            // Never-played songs haven't been discovered yet, so neither comparison matches them.
+            guard firstPlayed != nil else { return false }
+            return matchDate(firstPlayed, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
         }
     }
 
@@ -578,6 +601,47 @@ public final class LibraryStore: @unchecked Sendable {
             recordAddedIfNeeded(song.videoId, at: date)
             save()
         }
+    }
+
+    /**
+     * Replaces an imported track's metadata (title, artist, album, artwork, genre, year)
+     * and every copy of it kept in liked songs, playlists, history and the saved session,
+     * so the edit shows up everywhere. The file and the track's id never change.
+     * Returns false when [song] isn't an imported track.
+     */
+    @discardableResult
+    public func updateImportedTrack(_ song: Song) -> Bool {
+        queue.sync {
+            guard let i = doc.importedTracks.firstIndex(where: { $0.videoId == song.videoId }) else { return false }
+            var updated = song
+            // The audio file is owned by the import; an edit can't point it elsewhere.
+            updated.localFileName = doc.importedTracks[i].localFileName
+            doc.importedTracks[i] = updated
+            for j in doc.liked.indices where doc.liked[j].videoId == song.videoId {
+                doc.liked[j] = updated
+            }
+            for p in doc.playlists.indices {
+                for k in doc.playlists[p].songs.indices where doc.playlists[p].songs[k].videoId == song.videoId {
+                    doc.playlists[p].songs[k] = updated
+                }
+            }
+            for h in doc.history.indices where doc.history[h].song.videoId == song.videoId {
+                doc.history[h].song = updated
+            }
+            if var session = doc.playbackSession {
+                for q in session.queue.indices where session.queue[q].videoId == song.videoId {
+                    session.queue[q] = updated
+                }
+                doc.playbackSession = session
+            }
+            save()
+            return true
+        }
+    }
+
+    /** Groups of different library entries that are the same recording (same normalized title and artist). */
+    public func duplicateSongGroups() -> [[Song]] {
+        LibraryDuplicates.groups(in: allLibrarySongs())
     }
 
     public func removeImportedTrack(_ videoId: String) {

@@ -61,6 +61,17 @@ public enum Lyrics: Codable, Hashable, Sendable {
         }
     }
 
+    /** Each displayed line's text, in order: synced lines, or the plain text split at newlines. */
+    public var lineTexts: [String] {
+        switch self {
+        case let .synced(lines, _): return lines.map(\.text)
+        case let .plain(text, _): return text.components(separatedBy: .newlines)
+        }
+    }
+
+    /** All the words as one block of text, one lyric per line. */
+    public var fullText: String { lineTexts.joined(separator: "\n") }
+
     /** Indices of lines matching [query] (case-insensitive). */
     public func search(_ query: String) -> [Int] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,33 +112,66 @@ public enum LrcParser {
         let ns = lrc as NSString
         let offset = offsetTag.firstMatch(in: lrc, range: NSRange(location: 0, length: ns.length))
             .flatMap { Int64(ns.substring(with: $0.range(at: 1))) } ?? 0
-        var raw: [(Int64, String)] = []
+        var raw: [(start: Int64, order: Int, body: String)] = []
         for line in lrc.components(separatedBy: .newlines) {
-            let l = line as NSString
-            let tags = lineTag.matches(in: line, range: NSRange(location: 0, length: l.length))
-            guard let first = tags.first, first.range.location == 0, let last = tags.last else { continue }
-            let text = l.substring(from: last.range.location + last.range.length)
-            for t in tags { raw.append((max(0, ms(t, in: l) - offset), text)) }
+            let l = line.trimmingCharacters(in: .whitespaces) as NSString
+            let tags = leadingTags(in: l)
+            guard let last = tags.last else { continue }
+            let tail = l.substring(from: last.range.location + last.range.length)
+            // Stray line tags inside the text carry no meaning for display.
+            let text = lineTag.stringByReplacingMatches(in: tail, range: NSRange(location: 0, length: (tail as NSString).length), withTemplate: "")
+            // `[00:01.00][00:05.00]text`: one lyric shown at every listed time.
+            for t in tags { raw.append((max(0, ms(t, in: l) - offset), raw.count, text)) }
         }
-        raw.sort { $0.0 < $1.0 }
-        var out: [LyricLine] = []
-        for (i, (start, body)) in raw.enumerated() {
-            let end = i + 1 < raw.count ? raw[i + 1].0 : (durationMs > start ? min(durationMs, start + lastLineMs * 2) : start + lastLineMs)
-            let bodyNs = body as NSString
-            let wordMatches = wordTag.matches(in: body, range: NSRange(location: 0, length: bodyNs.length))
-            let stripped = wordTag.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: bodyNs.length), withTemplate: "")
-            let text = stripped.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
-            if text.isEmpty { continue } // an instrumental gap
+        // Stable: equal timestamps keep their order in the file.
+        raw.sort { $0.start != $1.start ? $0.start < $1.start : $0.order < $1.order }
 
-            let parsedWords: [LyricWord]?
-            if !wordMatches.isEmpty {
-                parsedWords = parseWords(wordMatches, in: bodyNs, offset: offset, lineEndMs: end)
+        // Several lines on one timestamp (often an original plus its translation)
+        // become one multi-line lyric instead of zero-length lines nobody sees.
+        var grouped: [(start: Int64, bodies: [String])] = []
+        for entry in raw {
+            if let lastIndex = grouped.indices.last, grouped[lastIndex].start == entry.start {
+                grouped[lastIndex].bodies.append(entry.body)
             } else {
-                parsedWords = nil
+                grouped.append((entry.start, [entry.body]))
             }
-            out.append(LyricLine(startMs: start, endMs: end, text: text, words: parsedWords))
+        }
+
+        var out: [LyricLine] = []
+        for (i, group) in grouped.enumerated() {
+            let start = group.start
+            let end = i + 1 < grouped.count ? grouped[i + 1].start : (durationMs > start ? min(durationMs, start + lastLineMs * 2) : start + lastLineMs)
+            var texts: [String] = []
+            var parsedWords: [LyricWord]?
+            for body in group.bodies {
+                let bodyNs = body as NSString
+                let wordMatches = wordTag.matches(in: body, range: NSRange(location: 0, length: bodyNs.length))
+                let stripped = wordTag.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: bodyNs.length), withTemplate: "")
+                let text = stripped.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
+                guard !text.isEmpty else { continue }
+                texts.append(text)
+                if texts.count == 1, !wordMatches.isEmpty {
+                    parsedWords = parseWords(wordMatches, in: bodyNs, offset: offset, lineEndMs: end)
+                }
+            }
+            if texts.isEmpty { continue } // an instrumental gap
+            // Word timings only describe a single line of text; drop them once lines merge.
+            out.append(LyricLine(startMs: start, endMs: end, text: texts.joined(separator: "\n"), words: texts.count == 1 ? parsedWords : nil))
         }
         return out
+    }
+
+    /** The run of `[mm:ss.xx]` tags at the very start of a line, allowing spaces between them. */
+    private static func leadingTags(in line: NSString) -> [NSTextCheckingResult] {
+        var tags: [NSTextCheckingResult] = []
+        var cursor = 0
+        for match in lineTag.matches(in: line as String, range: NSRange(location: 0, length: line.length)) {
+            let gap = line.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            guard gap.trimmingCharacters(in: .whitespaces).isEmpty else { break }
+            tags.append(match)
+            cursor = match.range.location + match.range.length
+        }
+        return tags
     }
 
     private static func parseWords(_ matches: [NSTextCheckingResult], in body: NSString, offset: Int64, lineEndMs: Int64) -> [LyricWord]? {
@@ -247,6 +291,55 @@ public enum Lrclib {
         return plain
     }
 
+    /**
+     * Every usable LRCLIB match for a track, best first: synced results closest in
+     * length, then plain ones, then instrumental markers. Used to let the listener
+     * pick a different version when the automatic match is wrong.
+     */
+    public static func candidates(title: String, artist: String, durationMs: Int64, session: URLSession = .shared) async throws -> [LyricsCandidate] {
+        let cleaned = TrackNameCleaner.clean(title: title, artist: artist)
+        async let byFields: JSON? = try? request("search", ["track_name": cleaned.title, "artist_name": cleaned.artist], session)
+        async let byQuery: JSON? = try? request("search", ["q": "\(cleaned.artist) \(cleaned.title)"], session)
+        let merged = ((await byFields)?.arrayValue ?? []) + ((await byQuery)?.arrayValue ?? [])
+        try Task.checkCancellation()
+        return rankCandidates(merged.compactMap { candidate(from: $0, durationMs: durationMs) }, durationMs: durationMs)
+    }
+
+    /** De-duplicates by LRCLIB id and orders synced → plain → instrumental, each by closeness in length. */
+    public static func rankCandidates(_ items: [LyricsCandidate], durationMs: Int64) -> [LyricsCandidate] {
+        var seen = Set<Int>()
+        let unique = items.filter { seen.insert($0.id).inserted }
+        let durationS = Double(durationMs) / 1000
+        func rank(_ c: LyricsCandidate) -> Int {
+            if c.isInstrumental { return 2 }
+            return c.hasSyncedLyrics ? 0 : 1
+        }
+        func gap(_ c: LyricsCandidate) -> Double {
+            guard durationS > 0, let d = c.durationS else { return 0 }
+            return abs(d - durationS)
+        }
+        return unique.sorted { lhs, rhs in
+            rank(lhs) != rank(rhs) ? rank(lhs) < rank(rhs) : gap(lhs) < gap(rhs)
+        }
+    }
+
+    static func candidate(from o: JSON, durationMs: Int64) -> LyricsCandidate? {
+        guard let id = o["id"]?.doubleValue.map({ Int($0) }) else { return nil }
+        let instrumental = o["instrumental"]?.boolValue ?? false
+        let lyrics = toLyrics(o, durationMs)
+        guard lyrics != nil || instrumental else { return nil }
+        return LyricsCandidate(
+            id: id,
+            trackName: o.s("trackName") ?? "",
+            artistName: o.s("artistName") ?? "",
+            albumName: o.s("albumName"),
+            durationS: o["duration"]?.doubleValue,
+            isInstrumental: instrumental,
+            lyrics: lyrics,
+            lrcText: o.s("syncedLyrics").flatMap { $0.isEmpty ? nil : $0 } ?? o.s("plainLyrics")
+        )
+    }
+
     /** The synced result closest in length (within 2 s, else within 8 s), else the closest plain one. */
     static func pick(_ results: JSON?, durationS: Double) -> JSON? {
         let all = results?.arrayValue ?? []
@@ -299,6 +392,38 @@ public enum Lrclib {
             return JSON.parse(data)
         }
         return nil
+    }
+}
+
+/** One LRCLIB result offered as an alternative version of a track's lyrics. */
+public struct LyricsCandidate: Hashable, Identifiable, Sendable {
+    public var id: Int
+    public var trackName: String
+    public var artistName: String
+    public var albumName: String?
+    public var durationS: Double?
+    public var isInstrumental: Bool
+    public var lyrics: Lyrics?
+    /** The raw LRC (or plain text) as published, to apply through the custom-lyrics path. */
+    public var lrcText: String?
+
+    public init(
+        id: Int, trackName: String, artistName: String, albumName: String? = nil, durationS: Double? = nil,
+        isInstrumental: Bool = false, lyrics: Lyrics? = nil, lrcText: String? = nil
+    ) {
+        self.id = id
+        self.trackName = trackName
+        self.artistName = artistName
+        self.albumName = albumName
+        self.durationS = durationS
+        self.isInstrumental = isInstrumental
+        self.lyrics = lyrics
+        self.lrcText = lrcText
+    }
+
+    public var hasSyncedLyrics: Bool {
+        if case .synced = lyrics { return true }
+        return false
     }
 }
 

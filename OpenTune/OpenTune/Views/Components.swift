@@ -298,6 +298,7 @@ struct SongMenu: View {
     /** The playlist this row is in, for a "Remove from playlist" item. */
     var inPlaylist: String?
     @State private var choosingPlaylist = false
+    @State private var editingInfo = false
 
     private var shareURL: URL {
         URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")!
@@ -323,7 +324,11 @@ struct SongMenu: View {
                 Haptics.impact(.light)
                 player.play([song])
             } label: {
-                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                if song.isLocalTrack {
+                    Label("Play", systemImage: "play")
+                } else {
+                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                }
             }
 
             Button {
@@ -347,7 +352,12 @@ struct SongMenu: View {
                 }
             }
 
-            if library.isDownloaded(song) {
+            if song.isLocalTrack {
+                // Imported files are already on the device: no download, but their tags can be edited.
+                Button { editingInfo = true } label: {
+                    Label("Edit Info", systemImage: "pencil")
+                }
+            } else if library.isDownloaded(song) {
                 Button(role: .destructive) {
                     library.removeDownload(song.videoId)
                 } label: {
@@ -379,16 +389,20 @@ struct SongMenu: View {
                 }
             }
 
-            ShareLink(item: shareURL, subject: Text(song.title), message: Text("\(song.title) — \(song.artist)")) {
-                Label("Share", systemImage: "square.and.arrow.up")
+            if !song.isLocalTrack {
+                // A local file has no public link to share.
+                ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
                 .frame(minWidth: 36, minHeight: 36)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("More options for \(song.title)")
+        .accessibilityLabel(Text("More options for \(song.title)"))
         .sheet(isPresented: $choosingPlaylist) { PlaylistPicker(song: song) }
+        .sheet(isPresented: $editingInfo) { TrackMetadataEditor(videoId: song.videoId) }
     }
 }
 
@@ -449,10 +463,13 @@ struct PlaylistCover: View {
 
     var body: some View {
         let covers = playlist.covers
+        let custom = Library.customArtworkURL(for: playlist)
         GeometryReader { geo in
             let half = geo.size.width / 2
             Group {
-                if covers.count >= 4 {
+                if let custom {
+                    Artwork(url: custom.absoluteString, size: Art.card, corner: 0)
+                } else if covers.count >= 4 {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) { tile(covers[0], half); tile(covers[1], half) }
                         HStack(spacing: 0) { tile(covers[2], half); tile(covers[3], half) }
@@ -479,7 +496,7 @@ struct PlaylistCover: View {
     }
 }
 
-func songCount(_ n: Int) -> String { n == 1 ? "1 song" : "\(n) songs" }
+func songCount(_ n: Int) -> String { String(localized: "\(n) songs", comment: "Number of songs; pluralized in the string catalog") }
 
 // MARK: - Cards & Section Headers
 
@@ -601,7 +618,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 // MARK: - Navigation from anywhere
 
 private struct OpenRouteKey: EnvironmentKey {
-    static let defaultValue: ((Route) -> Void)? = nil
+    // Computed so no shared mutable non-Sendable closure is stored (Swift 6 concurrency safety).
+    static var defaultValue: ((Route) -> Void)? { nil }
 }
 
 extension EnvironmentValues {

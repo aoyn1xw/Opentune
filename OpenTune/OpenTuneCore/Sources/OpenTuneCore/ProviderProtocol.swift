@@ -88,6 +88,8 @@ public enum StructuredNetworkError: Error, LocalizedError, CustomStringConvertib
                 }
             case .noStream:
                 return .noStream
+            case let .rateLimited(seconds):
+                return .rateLimited(retryAfterSeconds: seconds)
             }
         }
         let urlError = error as? URLError

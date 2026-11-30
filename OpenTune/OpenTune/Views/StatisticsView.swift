@@ -174,7 +174,7 @@ struct StatisticsView: View {
                 SectionTitle(title: "Listening Activity")
                 Picker("Period", selection: $activityPeriod) {
                     ForEach(ActivityPeriod.allCases) { period in
-                        Text(period.rawValue).tag(period)
+                        Text(LocalizedStringKey(period.rawValue)).tag(period)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -229,7 +229,7 @@ struct StatisticsView: View {
                 SectionTitle(title: "Most Played")
                 Picker("Category", selection: $topCategory) {
                     ForEach(TopCategory.allCases) { cat in
-                        Text(cat.rawValue).tag(cat)
+                        Text(LocalizedStringKey(cat.rawValue)).tag(cat)
                     }
                 }
                 .pickerStyle(.segmented)

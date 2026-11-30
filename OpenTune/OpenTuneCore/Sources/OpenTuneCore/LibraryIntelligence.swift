@@ -114,14 +114,9 @@ public enum LibraryIntelligence {
             )
         }
 
-        // Free-text fallback across title, artist, album, and genre
-        let tokens = lower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        let all = store.allLibrarySongs()
-        let matches = all.filter { song in
-            let haystack = [song.title, song.artist, song.albumName ?? "", song.genre ?? ""]
-                .joined(separator: " ")
-                .lowercased()
-            return tokens.allSatisfy { haystack.contains($0) }
+        // Typo-tolerant free-text fallback across title, artist, album, and genre
+        let matches = FuzzyMatcher.rank(store.allLibrarySongs(), query: trimmed) { song in
+            [song.title, song.artist, song.albumName ?? "", song.genre ?? ""]
         }
         return LibraryQueryResult(
             matchedSongs: matches,
@@ -163,6 +158,12 @@ public enum LibraryIntelligence {
         }
         if lower.contains("late night") || lower.contains("chill") || lower.contains("relax") {
             rules.append(SmartPlaylistRule(field: .skipCount, comparison: .atMost, value: "1"))
+        }
+        if lower.contains("recently discovered") || lower.contains("new discoveries") {
+            rules.append(SmartPlaylistRule(field: .recentlyDiscovered, comparison: .withinDays, value: "30"))
+        }
+        if lower.contains("on repeat") || lower.contains("frequently played") {
+            rules.append(SmartPlaylistRule(field: .listeningFrequency, comparison: .atLeast, value: "2"))
         }
         if lower.contains(" or ") {
             matchAll = false
@@ -238,5 +239,129 @@ public enum LibraryIntelligence {
         }
         #endif
         return search(query, in: store, now: now)
+    }
+}
+
+// MARK: - Typo-tolerant matching
+
+/**
+ * Small, dependency-free fuzzy matcher for offline library search. Every query
+ * token must appear in the fields, either as a substring or as a word within a
+ * small edit distance (1 for tokens up to 4 characters, 2 for longer ones).
+ * Case, diacritics and punctuation are ignored.
+ */
+public enum FuzzyMatcher {
+    /** Folds case and diacritics so "Beyoncé" and "beyonce" compare equal. */
+    public static func normalize(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func matches(query: String, in fields: [String]) -> Bool {
+        score(query: query, in: fields) != nil
+    }
+
+    /**
+     * Lower is better: 0 for an exact substring of the whole query, then the summed
+     * edit distance of each token's best word. nil when some token has no close word.
+     */
+    public static func score(query: String, in fields: [String]) -> Int? {
+        let q = normalize(query)
+        guard !q.isEmpty else { return nil }
+        let haystack = normalize(fields.joined(separator: " "))
+        if haystack.contains(q) { return 0 }
+
+        let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let words = haystack.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        guard !tokens.isEmpty, !words.isEmpty else { return nil }
+
+        var total = 1
+        for token in tokens {
+            if haystack.contains(token) { continue }
+            let allowed = maxDistance(for: token)
+            // Partly typed words ("beatels" → "beatles", "queeen" → "queen") match at the
+            // full allowance; a misspelt prefix of a longer word ("beatl" → "beatles") at one less.
+            let prefixAllowed = max(0, allowed - 1)
+            var best: Int?
+            for word in words {
+                if abs(word.count - token.count) <= allowed {
+                    let d = levenshtein(token, word, limit: allowed)
+                    if d <= allowed { best = min(best ?? .max, d) }
+                }
+                if word.count > token.count, prefixAllowed > 0 {
+                    let d = levenshtein(token, String(word.prefix(token.count)), limit: prefixAllowed)
+                    if d <= prefixAllowed { best = min(best ?? .max, d) }
+                }
+            }
+            guard let found = best else { return nil }
+            total += found
+        }
+        return total
+    }
+
+    /** The items that match [query], best match first; ties keep their original order. */
+    public static func rank<T>(_ items: [T], query: String, fields: (T) -> [String]) -> [T] {
+        items.enumerated()
+            .compactMap { offset, item in score(query: query, in: fields(item)).map { (offset, item, $0) } }
+            .sorted { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0 < $1.0 }
+            .map(\.1)
+    }
+
+    static func maxDistance(for token: String) -> Int {
+        switch token.count {
+        case 0...2: return 0
+        case 3...4: return 1
+        default: return 2
+        }
+    }
+
+    /** Edit distance between two strings, giving up early (returning limit + 1) once it exceeds [limit]. */
+    public static func levenshtein(_ lhs: String, _ rhs: String, limit: Int = .max) -> Int {
+        let a = Array(lhs), b = Array(rhs)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        var curr = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            curr[0] = i
+            var rowMin = curr[0]
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                rowMin = min(rowMin, curr[j])
+            }
+            if limit != .max && rowMin > limit { return limit + 1 }
+            swap(&prev, &curr)
+        }
+        return prev[b.count]
+    }
+}
+
+// MARK: - Duplicate detection
+
+/** Finds library entries that are the same recording under different ids (e.g. a catalogue track and an import). */
+public enum LibraryDuplicates {
+    /** "Song (Official Audio)" by "Artist - Topic" and "song" by "artist" share one key. */
+    public static func key(for song: Song) -> String {
+        let cleaned = TrackNameCleaner.clean(title: song.title, artist: song.artist)
+        let title = FuzzyMatcher.normalize(cleaned.title).filter { $0.isLetter || $0.isNumber }
+        let artist = FuzzyMatcher.normalize(cleaned.artist).filter { $0.isLetter || $0.isNumber }
+        return artist + "\u{1F}" + title
+    }
+
+    /** Groups of two or more distinct ids sharing a key, in first-seen order. */
+    public static func groups(in songs: [Song]) -> [[Song]] {
+        var order: [String] = []
+        var buckets: [String: [Song]] = [:]
+        for song in songs {
+            let k = key(for: song)
+            guard !k.hasSuffix("\u{1F}") else { continue } // no usable title
+            if buckets[k] == nil { order.append(k) }
+            if !(buckets[k]?.contains { $0.videoId == song.videoId } ?? false) {
+                buckets[k, default: []].append(song)
+            }
+        }
+        return order.compactMap { buckets[$0] }.filter { $0.count > 1 }
     }
 }
