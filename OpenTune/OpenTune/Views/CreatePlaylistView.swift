@@ -83,7 +83,7 @@ struct CreatePlaylistView: View {
                                     SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
                                 }
                                 Spacer(minLength: 0)
-                                previewButton(for: song)
+                                PreviewButton(song: song, previews: previews)
                             }
                         }
                         .onDelete { offsets in selected.remove(atOffsets: offsets) }
@@ -124,7 +124,7 @@ struct CreatePlaylistView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                     } else if recommendations.isEmpty {
-                        Text("No suggestions yet — describe the playlist above or search for songs below.")
+                        Text("No suggestions for this playlist yet — try describing it above, or search below.")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.subtle)
                     } else {
@@ -295,7 +295,7 @@ struct CreatePlaylistView: View {
                 SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
             }
             Spacer(minLength: 0)
-            previewButton(for: song)
+            PreviewButton(song: song, previews: previews)
             Button {
                 if added {
                     selected.removeAll { $0.videoId == song.videoId }
@@ -306,35 +306,10 @@ struct CreatePlaylistView: View {
             } label: {
                 Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(added ? AppTheme.accent : AppTheme.subtle)
+                    .foregroundStyle(added ? AppTheme.textAccent : AppTheme.subtle)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(added ? "Remove \(song.title)" : "Add \(song.title)")
-        }
-    }
-
-    @ViewBuilder
-    private func previewButton(for song: Song) -> some View {
-        if previews.supportsPreview(song) {
-            Button {
-                previews.preview(song, player: player, localURL: library.offline(song.videoId)?.url)
-            } label: {
-                ZStack {
-                    if previews.isPreviewing(song) {
-                        Circle()
-                            .trim(from: 0, to: max(0.03, previews.progress))
-                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 28, height: 28)
-                    }
-                    Image(systemName: previews.isPreviewing(song) ? "stop.fill" : "play.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.primaryText)
-                }
-                .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(previews.isPreviewing(song) ? "Stop preview of \(song.title)" : "Preview \(song.title), 15 seconds")
         }
     }
 

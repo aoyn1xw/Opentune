@@ -140,9 +140,7 @@ struct SearchView: View {
             List {
                 if query.isEmpty, searched.isEmpty {
                     recentSearchesSection
-                    if library.searches.isEmpty {
-                        browseCategoriesSection
-                    }
+                    browseCategoriesSection
                 }
 
                 if scope == .inLibrary {
@@ -197,9 +195,10 @@ struct SearchView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(AppTheme.textAccent)
                             } else {
-                                // The row must exist for auto-pagination's
-                                // onAppear; idle, it takes no space.
-                                Color.clear.frame(height: 1)
+                                // An explicit footer row, like Home's: the
+                                // spinner shows while the next page loads;
+                                // the row's onAppear below fires loadMore.
+                                ProgressView("Loading more…")
                             }
                             Spacer()
                         }
@@ -530,7 +529,7 @@ struct SearchView: View {
                     Spacer(minLength: 0)
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 28))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                 }
                 .contentShape(Rectangle())
             }

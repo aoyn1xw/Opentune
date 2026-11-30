@@ -183,7 +183,7 @@ struct HomeView: View {
     private var offlineBanner: some View {
         HStack(spacing: AppSpacing.sm) {
             Image(systemName: "wifi.slash")
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.textAccent)
                 .accessibilityHidden(true)
             Text("Offline mode — showing your recent & downloaded music")
                 .font(.footnote.weight(.medium))
@@ -263,7 +263,7 @@ struct HomeView: View {
     // MARK: - Recently Played Grouping
 
     private var recentlyPlayedShelf: some View {
-        ShelfSection(title: "Recently Played", strapline: "Listen again", seeAll: { showingAllRecentlyPlayed = true }) {
+        ShelfSection(title: "Recently Played", seeAll: { showingAllRecentlyPlayed = true }) {
             ForEach(recentlyPlayedEntries) { entry in
                 switch entry {
                 case .song(let song):
@@ -428,11 +428,7 @@ struct RecentCollectionCard: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
-                )
+                .background(.black.opacity(0.65), in: Capsule())
                 .padding(8)
             }
 
@@ -600,7 +596,7 @@ struct RecentCollectionSheet: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(AppTheme.background)
-            .navigationTitle("Album")
+            .navigationTitle(collection.title.isEmpty ? "Recently Played" : collection.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

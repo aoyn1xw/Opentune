@@ -122,7 +122,7 @@ struct DiscoverView: View {
             VStack(alignment: .leading, spacing: AppSpacing.md) {
                 HStack(spacing: AppSpacing.xs) {
                     Image(systemName: "wand.and.stars")
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                         .accessibilityHidden(true)
 
                     TextField("Try \"new for me\", \"chill indie\", or \"workout\"…", text: $intelligenceQuery)
@@ -154,7 +154,7 @@ struct DiscoverView: View {
                         } else {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title3)
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                         }
                     }
                     .buttonStyle(.plain)
@@ -269,11 +269,11 @@ struct DiscoverView: View {
                     HStack(spacing: AppSpacing.sm) {
                         Image(systemName: "list.bullet.rectangle")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(AppTheme.textAccent)
                             .frame(width: 40, height: 40)
                             .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("View as Smart Playlist")
+                            Text("Save as Smart Playlist")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.primaryText)
                                 .lineLimit(1)
@@ -351,7 +351,7 @@ struct DiscoverView: View {
     // MARK: - Personalized Mixes
 
     private var mixesSection: some View {
-        ShelfSection(title: "Made For You", strapline: "Personalized mixes", seeAll: {
+        ShelfSection(title: "Made For You", seeAll: {
             mixListSheet = MixListSelection(title: "Made For You", mixes: library.intelligentMixes.map(MixListEntry.init(mix:)))
         }) {
             ForEach(library.intelligentMixes) { mix in
@@ -378,7 +378,7 @@ struct DiscoverView: View {
     // MARK: - Automatic Collections
 
     private var collectionsSection: some View {
-        ShelfSection(title: "Smart Collections", strapline: "From your listening", seeAll: {
+        ShelfSection(title: "Smart Collections", seeAll: {
             mixListSheet = MixListSelection(title: "Smart Collections", mixes: collections.map(MixListEntry.init(collection:)))
         }) {
             ForEach(collections) { collection in
@@ -457,14 +457,7 @@ private struct MixCover: View {
             } else if let first = thumbs.first {
                 Artwork(url: first, size: Art.card, corner: 0)
             } else {
-                ZStack {
-                    LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    // One oversized glyph, clipped by the tile: it reads as a
-                    // large note at any tile size without measuring the tile.
-                    Image(systemName: "music.note.list")
-                        .font(.system(size: 100, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                }
+                EmptyCoverFallback()
             }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -508,7 +501,7 @@ private struct MixCover: View {
 
     private var moodRadioSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Mood & Genre Radios", strapline: "Instant stations")
+            SectionTitle(title: "Mood & Genre Radios")
                 .padding(.horizontal)
 
             VStack(spacing: 0) {
@@ -624,7 +617,7 @@ private struct MoodRadioRow: View {
                             AppTheme.card
                             Image(systemName: icon)
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                         }
                     }
                 }

@@ -256,7 +256,7 @@ struct SongRow: View {
                     if let isSelected {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
-                            .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.subtle)
+                            .foregroundStyle(isSelected ? AppTheme.textAccent : AppTheme.subtle)
                             .accessibilityHidden(true)
                     }
 
@@ -288,7 +288,7 @@ struct SongRow: View {
                             if library.isDownloaded(song) {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.caption2)
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.textAccent)
                                     .accessibilityLabel("Downloaded")
                             }
                             SubtitleLine(text: subtitleText, explicit: song.isExplicit == true)
@@ -512,7 +512,7 @@ struct PlaylistPicker: View {
                                 Text(songCount(p.songs.count)).font(.caption).foregroundStyle(AppTheme.subtle)
                             }
                             Spacer()
-                            if there { Image(systemName: "checkmark").foregroundStyle(AppTheme.accent) }
+                            if there { Image(systemName: "checkmark").foregroundStyle(AppTheme.textAccent) }
                         }
                     }
                     .disabled(there)
@@ -532,6 +532,53 @@ struct PlaylistPicker: View {
 }
 
 /** A playlist's tile: four covers in a square, one when there's one, a note when there are none. */
+/** The shared no-artwork cover fallback for PlaylistCover and MixCover: a tinted gradient with a dark scrim behind the glyph, so the white glyph reads on a light canvas too (without the scrim the gradient's bottom half is near-white in light mode and the glyph washes out). */
+struct EmptyCoverFallback: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Color.black.opacity(0.35)
+            // One oversized glyph, clipped by the tile: it reads as a
+            // large note at any tile size without measuring the tile.
+            Image(systemName: "music.note.list")
+                .font(.system(size: 100, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+}
+
+/** The 15-second preview button shared by CreatePlaylistView and PlaylistExpansionSection: a progress ring around a play/stop glyph. Kept in one place so the two call sites cannot drift. */
+struct PreviewButton: View {
+    let song: Song
+    @ObservedObject var previews: PreviewCoordinator
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+
+    var body: some View {
+        if previews.supportsPreview(song) {
+            Button {
+                previews.preview(song, player: player, localURL: library.offline(song.videoId)?.url)
+            } label: {
+                ZStack {
+                    if previews.isPreviewing(song) {
+                        Circle()
+                            .trim(from: 0, to: max(0.03, previews.progress))
+                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 28, height: 28)
+                    }
+                    Image(systemName: previews.isPreviewing(song) ? "stop.fill" : "play.fill")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.primaryText)
+                }
+                .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(previews.isPreviewing(song) ? "Stop preview of \(song.title)" : "Preview \(song.title), 15 seconds")
+        }
+    }
+}
+
 struct PlaylistCover: View {
     let playlist: LocalPlaylist
     var corner: CGFloat = AppRadius.sm
@@ -551,14 +598,7 @@ struct PlaylistCover: View {
             } else if let first = covers.first {
                 Artwork(url: first, size: Art.card, corner: 0)
             } else {
-                ZStack {
-                    LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    // One oversized glyph, clipped by the tile: it reads as a
-                    // large note at any tile size without measuring the tile.
-                    Image(systemName: "music.note.list")
-                        .font(.system(size: 100, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                }
+                EmptyCoverFallback()
             }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -591,7 +631,9 @@ struct MosaicGridLayout: Layout {
 /**
  * One chip treatment for every filter row in the app (Library categories and
  * Search scopes were two different components with two selected states).
- * Selected is the accent pill; unselected is the card surface.
+ * Selected is a tinted accent treatment, not a filled pill: white text on a
+ * vivid accent fill fails WCAG AA 4.5:1 for every preset in light mode.
+ * Unselected is the card surface.
  */
 struct FilterChip: View {
     let title: String
@@ -605,11 +647,11 @@ struct FilterChip: View {
         } label: {
             Text(LocalizedStringKey(title))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? .white : AppTheme.primaryText)
+                .foregroundStyle(isSelected ? AppTheme.textAccent : AppTheme.primaryText)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
                 .background(
-                    isSelected ? AnyShapeStyle(AppTheme.accent) : AnyShapeStyle(AppTheme.card),
+                    isSelected ? AnyShapeStyle(AppTheme.accent.opacity(0.15)) : AnyShapeStyle(AppTheme.card),
                     in: Capsule()
                 )
         }
