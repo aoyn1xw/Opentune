@@ -10,6 +10,14 @@ public struct LibraryQueryResult: Sendable {
     public var suggestedSmartPlaylist: SmartPlaylist?
     public var explanation: String
     public var usedFoundationModels: Bool
+    /**
+     * Recommended songs the recording verifier excluded, with the reason each
+     * was dropped — a live / remix / cover version of a song already in the
+     * library, the same recording under a different id, or a track with no
+     * usable title or artist. Kept on the result for diagnostics; the songs
+     * themselves never reach `recommendedSongs` or `generatedPlaylists`.
+     */
+    public var excludedRecommendations: [ExcludedRecommendation]
 
     public init(
         matchedSongs: [Song],
@@ -17,7 +25,8 @@ public struct LibraryQueryResult: Sendable {
         generatedPlaylists: [IntelligentMix] = [],
         suggestedSmartPlaylist: SmartPlaylist? = nil,
         explanation: String,
-        usedFoundationModels: Bool = false
+        usedFoundationModels: Bool = false,
+        excludedRecommendations: [ExcludedRecommendation] = []
     ) {
         self.matchedSongs = matchedSongs
         self.recommendedSongs = recommendedSongs
@@ -25,6 +34,7 @@ public struct LibraryQueryResult: Sendable {
         self.suggestedSmartPlaylist = suggestedSmartPlaylist
         self.explanation = explanation
         self.usedFoundationModels = usedFoundationModels
+        self.excludedRecommendations = excludedRecommendations
     }
 }
 
@@ -215,6 +225,12 @@ public enum LibraryIntelligence {
     /**
      * Generates ready-made, activity-based playlists and fresh recommendations from the user's
      * listening history using real catalog tracks, strictly excluding songs already in the library.
+     * Fresh (unowned) recommendations are verified through `RecordingMetadataVerifier` first:
+     * a live / remix / cover version of a song already owned, or the same recording under a
+     * different id, is dropped from the mixes instead of being presented as a discovery.
+     * Library-owned mixes are untouched — the user's own recordings are not substitutions.
+     * The excluded songs and their reasons ride on the `WithVerification` variant; this
+     * function keeps the original signature and returns the verified mixes.
      */
     public static func generateActivityPlaylists(
         for store: LibraryStore,
@@ -222,13 +238,54 @@ public enum LibraryIntelligence {
         now: Date = Date(),
         limitPerPlaylist: Int = 20
     ) async -> [IntelligentMix] {
+        await generateActivityPlaylistsWithVerification(
+            for: store, source: source, now: now, limitPerPlaylist: limitPerPlaylist
+        ).mixes
+    }
+
+    /** `generateActivityPlaylists`, plus the verified-out recommendations and why each was dropped. */
+    public static func generateActivityPlaylistsWithVerification(
+        for store: LibraryStore,
+        source: RecommendationCatalogSource = InnertubeRecommendationSource(),
+        now: Date = Date(),
+        limitPerPlaylist: Int = 20
+    ) async -> (mixes: [IntelligentMix], excluded: [ExcludedRecommendation]) {
         let (mixes, _) = await RecommendationEngine.generatePersonalizedMixes(
             from: store,
             source: source,
             now: now,
             limitPerMix: limitPerPlaylist
         )
-        return mixes
+        let profile = RecommendationEngine.buildTasteProfile(from: store, now: now)
+        return verifyFreshMixes(mixes, seeds: profile.seedSongs)
+    }
+
+    /**
+     * Verifies the fresh (unowned) mixes in [mixes] against [seeds] and rebuilds
+     * them with only the verified songs; mixes left empty are dropped. Only the
+     * fresh mix types are gated — library-owned mixes pass through untouched.
+     */
+    private static func verifyFreshMixes(
+        _ mixes: [IntelligentMix], seeds: [Song]
+    ) -> (mixes: [IntelligentMix], excluded: [ExcludedRecommendation]) {
+        let freshTypes: Set<IntelligentMixType> = [
+            .recommendedForYou, .discoveryMix, .activityMix, .artistRadioMix, .genreExplorerMix,
+        ]
+        var verified: [IntelligentMix] = []
+        var excluded: [ExcludedRecommendation] = []
+        for mix in mixes {
+            guard freshTypes.contains(mix.type) else {
+                verified.append(mix)
+                continue
+            }
+            let (kept, dropped) = RecordingMetadataVerifier.verifyRecommendations(mix.songs, againstSeeds: seeds)
+            excluded.append(contentsOf: dropped)
+            guard !kept.isEmpty else { continue }
+            verified.append(IntelligentMix(
+                id: mix.id, type: mix.type, title: mix.title, subtitle: mix.subtitle, songs: kept, seedArtists: mix.seedArtists
+            ))
+        }
+        return (verified, excluded)
     }
 
     /**
@@ -335,25 +392,36 @@ public enum LibraryIntelligence {
             let unownedMixes = mixes.filter {
                 $0.type == .recommendedForYou || $0.type == .discoveryMix || $0.type == .activityMix || $0.type == .artistRadioMix || $0.type == .genreExplorerMix
             }
+            // Verify the fresh recommendations before presenting them: a live /
+            // remix / cover version of a song already in the library, or the same
+            // recording under a different id, is not a discovery.
+            let (verifiedFresh, excludedFresh) = RecordingMetadataVerifier.verifyRecommendations(fresh, againstSeeds: profile.seedSongs)
+            let (verifiedMixes, excludedFromMixes) = verifyFreshMixes(unownedMixes, seeds: profile.seedSongs)
+            // The same song can be excluded from both the flat list and a mix; keep one reason per song.
+            var seenExcluded = Set<String>()
+            let excluded = (excludedFresh + excludedFromMixes).filter { seenExcluded.insert($0.song.videoId).inserted }
             let summaryArtists = profile.topArtists.prefix(2).map(\.artist).joined(separator: " & ")
             let explanation: String
             if fresh.isEmpty {
                 explanation = "Connect to the internet to discover new tracks outside your library."
+            } else if verifiedFresh.isEmpty {
+                explanation = "The new tracks found were versions of songs already in your library."
             } else if summaryArtists.isEmpty {
-                explanation = "Found \(fresh.count) new track(s) not in your library and \(unownedMixes.count) ready-made playlist(s)."
+                explanation = "Found \(verifiedFresh.count) new track(s) not in your library and \(verifiedMixes.count) ready-made playlist(s)."
             } else {
-                explanation = "Picked \(fresh.count) new track(s) based on \(summaryArtists) — excluding songs already in your library."
+                explanation = "Picked \(verifiedFresh.count) new track(s) based on \(summaryArtists) — excluding songs already in your library."
             }
             return LibraryQueryResult(
                 matchedSongs: [],
-                recommendedSongs: fresh,
-                generatedPlaylists: unownedMixes,
+                recommendedSongs: verifiedFresh,
+                generatedPlaylists: verifiedMixes,
                 suggestedSmartPlaylist: nil,
                 explanation: explanation,
                 // FM's queries are not consumed on this path — the mixes come
                 // straight from generatePersonalizedMixes — so the Apple
                 // Intelligence badge must not appear here, even if FM ran.
-                usedFoundationModels: false
+                usedFoundationModels: false,
+                excludedRecommendations: excluded
             )
         }
 
@@ -381,23 +449,32 @@ public enum LibraryIntelligence {
         let freshRecommended = RecommendationEngine.filterNewRecommendations(fetched, excluding: profile, limit: 25)
         let playlistTitle = fmPlaylistTitle ?? derivePlaylistTitle(from: trimmed)
 
+        // Verify the fresh recommendations before presenting them: a live /
+        // remix / cover version of the seed song, or the same recording under a
+        // different id, is a version substitution — not a new recommendation.
+        let (verifiedRecommended, excluded) = RecordingMetadataVerifier.verifyRecommendations(
+            freshRecommended, againstSeeds: seedSong.map { [$0] } ?? []
+        )
+
         var generatedPlaylists: [IntelligentMix] = []
-        if !freshRecommended.isEmpty {
+        if !verifiedRecommended.isEmpty {
             generatedPlaylists.append(
                 IntelligentMix(
                     id: "ai-\(playlistTitle.lowercased().replacingOccurrences(of: " ", with: "-"))",
                     type: .recommendedForYou,
                     title: playlistTitle,
                     subtitle: "Generated from \"\(trimmed)\" — all new tracks",
-                    songs: freshRecommended,
+                    songs: verifiedRecommended,
                     seedArtists: Array(profile.topArtists.prefix(3).map(\.artist))
                 )
             )
         }
 
         let explanation: String
-        if !freshRecommended.isEmpty {
-            explanation = "Recommended \(freshRecommended.count) new track(s) outside your library for \"\(trimmed)\"."
+        if !verifiedRecommended.isEmpty {
+            explanation = "Recommended \(verifiedRecommended.count) new track(s) outside your library for \"\(trimmed)\"."
+        } else if !freshRecommended.isEmpty {
+            explanation = "The new tracks found for \"\(trimmed)\" were versions of songs already in your library."
         } else if !localResult.matchedSongs.isEmpty {
             return localResult
         } else {
@@ -406,11 +483,12 @@ public enum LibraryIntelligence {
 
         return LibraryQueryResult(
             matchedSongs: isExplicitLibraryFilter ? localResult.matchedSongs : [],
-            recommendedSongs: freshRecommended,
+            recommendedSongs: verifiedRecommended,
             generatedPlaylists: generatedPlaylists,
             suggestedSmartPlaylist: localResult.suggestedSmartPlaylist,
             explanation: explanation,
-            usedFoundationModels: usedFM
+            usedFoundationModels: usedFM,
+            excludedRecommendations: excluded
         )
     }
 
