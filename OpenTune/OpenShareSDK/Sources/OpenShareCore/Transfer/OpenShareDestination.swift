@@ -37,10 +37,13 @@ public struct OpenShareDestinationCapabilities: OptionSet, Codable, Hashable, Se
 public struct OpenShareDestinationPlaylist: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
+    /** The transfer that created this playlist, when the destination recorded it; recovery adopts a playlist by this, never by name. */
+    public var transferID: String?
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, transferID: String? = nil) {
         self.id = id
         self.name = name
+        self.transferID = transferID
     }
 }
 
@@ -103,7 +106,12 @@ public protocol OpenShareDestination: OpenShareCatalogSearchProvider {
     /** The user's existing playlists, to avoid name conflicts and to recognise an interrupted creation. */
     func playlists() async throws -> [OpenShareDestinationPlaylist]
 
-    /** Creates an empty playlist and persists it. Called at most once per transfer. */
+    /**
+     * Creates an empty playlist and persists it. Called at most once per transfer.
+     * Record `request.transferID` on the created playlist when the destination can: if the
+     * process dies inside this call, recovery recognises the playlist by that id instead of
+     * guessing by name, and a playlist that merely shares the name is never adopted.
+     */
     func createPlaylist(_ request: OpenSharePlaylistCreationRequest) async throws -> OpenShareDestinationPlaylist
 
     /**

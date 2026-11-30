@@ -82,7 +82,7 @@ public init(
 
 ### Matching policy
 
-`OpenShareMatchingPolicy` has two presets and eight tunable values:
+`OpenShareMatchingPolicy` has two presets and ten tunable values:
 
 | Property | Default | Meaning |
 | --- | --- | --- |
@@ -91,8 +91,10 @@ public init(
 | `highConfidenceThreshold` | `0.85` | Score at or above which a candidate can be high confidence. |
 | `candidateThreshold` | `0.60` | Score below which a candidate is not kept. |
 | `ambiguityMargin` | `0.05` | Two top candidates closer than this, for different recordings, make the match ambiguous. |
-| `durationToleranceMs` | `3_000` | Duration difference still counted as the same recording. |
-| `weakDurationToleranceMs` | `8_000` | Duration difference beyond which a candidate cannot be accepted automatically. The initializer raises it to at least `durationToleranceMs`. |
+| `durationToleranceMs` | `2_000` | Duration difference still counted as the same recording. |
+| `weakDurationToleranceMs` | `5_000` | Duration difference beyond which a candidate cannot be accepted automatically. The initializer raises it to at least `durationToleranceMs`. |
+| `rejectDurationToleranceMs` | `10_000` | Duration difference beyond which a candidate is rejected outright. The initializer raises it to at least `weakDurationToleranceMs`. |
+| `explicitCompatibility` | `.review` | How a clean source matched to an explicit candidate is treated: `.review` (default) leaves it for review, `.accept` accepts at high confidence at most, `.reject` rejects it. |
 | `maxCandidates` | `5` | Most candidates kept per track. |
 
 Scores are heuristics for ordering and thresholds. They are not probabilities.

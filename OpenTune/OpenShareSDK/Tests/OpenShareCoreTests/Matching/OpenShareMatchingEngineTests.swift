@@ -117,13 +117,31 @@ final class OpenShareMatchingEngineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(seen.values.first?.limit ?? 0, OpenShareMatchingPolicy.default.maxCandidates)
     }
 
+    func testQueryPlansIncludeISRCAndAlbum() {
+        let source = mtTrack("Blinding Lights", ["The Weeknd"], album: "After Hours", isrc: "USUG11904206")
+        let plans = OpenShareMatchingEngine.queryPlans(for: source)
+        // The raw fallback duplicates the primary text query, so it is dropped.
+        XCTAssertEqual(plans.map(\.text), ["Blinding Lights The Weeknd", "USUG11904206", "Blinding Lights The Weeknd After Hours"])
+        XCTAssertEqual(plans.map(\.kind), [.text, .isrc, .titleArtistAlbum])
+        XCTAssertTrue(plans.allSatisfy { $0.track == source })
+        XCTAssertEqual(OpenShareMatchingEngine.queries(for: source), plans.map(\.text))
+        // Without an ISRC or an album there is just the text query.
+        XCTAssertEqual(OpenShareMatchingEngine.queryPlans(for: track()).map(\.kind), [.text])
+        // The ISRC is normalized, and an empty album adds no plan.
+        let bare = mtTrack("Song", ["Main"], album: "", isrc: "usug11904206")
+        XCTAssertEqual(OpenShareMatchingEngine.queryPlans(for: bare).map(\.text), ["Song Main", "USUG11904206"])
+        XCTAssertEqual(OpenShareMatchingEngine.queryPlans(for: bare).map(\.kind), [.text, .isrc])
+    }
+
     func testResultsOfBothSearchesAreMergedWithoutDuplicates() async throws {
         let live = mtCatalog("live", "Song (Live at Home)", ["Main"], 200_000)
         let other = mtCatalog("other", "Song (Live in Paris)", ["Main"], 260_000)
         let catalog = MTFakeCatalog(results: ["Song Main": [live], "Song (Official Audio) Main": [live, other]])
         let result = try await engine(catalog).match(mtTrack("Song (Official Audio)", ["Main"], ms: 200_000))
         XCTAssertEqual(result.classification, .ambiguous)
-        XCTAssertEqual(result.candidates.map(\.id), ["live", "other"])
+        XCTAssertEqual(result.candidates.map(\.id), ["live"])
+        // The 60 s-longer cut is rejected as the wrong recording, not kept for review.
+        XCTAssertEqual(result.rejected.map(\.id), ["other"])
     }
 
     // MARK: - Progress callbacks

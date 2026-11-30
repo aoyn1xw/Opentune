@@ -20,8 +20,10 @@ Related pages: [Catalog search and matching](CatalogSearch.md),
 | `highConfidenceThreshold` | `0.85` | Score at or above which a candidate is high confidence. |
 | `candidateThreshold` | `0.60` | Score below which a candidate is not kept at all. |
 | `ambiguityMargin` | `0.05` | Two top candidates closer than this, for different recordings, make the match ambiguous. |
-| `durationToleranceMs` | `3_000` | Duration difference still counted as the same recording. |
-| `weakDurationToleranceMs` | `8_000` | Duration difference beyond which a candidate cannot be auto-accepted. |
+| `durationToleranceMs` | `2_000` | Duration difference still counted as the same recording. |
+| `weakDurationToleranceMs` | `5_000` | Duration difference beyond which a candidate cannot be auto-accepted. |
+| `rejectDurationToleranceMs` | `10_000` | Duration difference beyond which a candidate is rejected outright. |
+| `explicitCompatibility` | `.review` | How a clean source matched to an explicit candidate is treated (`.review`, `.accept`, `.reject`). |
 | `maxCandidates` | `5` | Most candidates kept per track. |
 
 `OpenShareMatchingPolicy.strict` is the same policy with `acceptsHighConfidence` set to `false`:
@@ -39,19 +41,22 @@ candidate's composite score reaches.
 
 ## The tier rules, in priority order
 
-1. **Same ISRC on both sides: exact** — unless the candidate is an unofficial upload, which
-   reaches high confidence instead. A candidate whose ISRC differs from the source's never
-   reaches exact.
+1. **Same ISRC on both sides with title and primary-artist agreement: exact** — also
+   requiring no hard version or explicit conflict and a duration that doesn't contradict
+   it. An unofficial upload with the same ISRC never reaches exact (it caps at review),
+   and a same-ISRC candidate that disagrees on title or artist is rejected. A candidate
+   whose ISRC differs from the source's never reaches exact.
 2. **Exact normalized core title, primary-artist agreement, equal version tags and a duration
    within the strong tolerance** (`durationToleranceMs`): **exact**. This also requires no
    remaster difference, no explicit upgrade (an explicit candidate for a clean source), a
    non-unofficial candidate and an ISRC that does not differ.
-3. **The same without a known source duration, or within the weak tolerance**
-   (`weakDurationToleranceMs`), **or with only a remaster difference and agreeing duration**:
-   **high confidence**. A fuzzy (non-identical) title reaches high confidence only with album
-   and duration corroboration: title similarity at least 0.9, primary-artist agreement, equal
-   version tags, a known duration within the strong tolerance, an album match and no remaster
-   difference.
+3. **The same within the weak tolerance** (`weakDurationToleranceMs`), **or with only a
+   remaster difference and agreeing duration**: **high confidence**. A fuzzy (non-identical)
+   title reaches high confidence only with album and duration corroboration: title similarity
+   at least 0.9, primary-artist agreement, equal version tags, a known duration within the
+   strong tolerance, an album match and no remaster difference. A missing duration never
+   reaches high confidence on its own: without album or ISRC corroboration it caps below
+   auto-accept, and the evidence records that the duration could not be verified.
 4. **Everything else plausible is at most a candidate for review.** Hard caps apply for: a
    live, remix, acoustic, instrumental, cover, karaoke, sped-up, slowed, extended, radio-edit
    or demo difference; a clean candidate for an explicit source; no artist overlap; a duration
@@ -69,7 +74,7 @@ quality = 0.5 × titleSimilarity + 0.3 × artistSimilarity + 0.2 × durationScor
         + 0.02 (album matches) + 0.02 (explicit flag agrees)
 ```
 
-- Same ISRC forces the quality to 1.
+- Same ISRC forces the quality to 1, but only when the title and artist metadata agree and the candidate was not rejected on other grounds.
 - Unofficial results lose 0.1.
 - The result is clamped to 0...1, then placed inside its tier's band so the order the rules
   imposed is kept.
@@ -96,8 +101,8 @@ any candidate artist. Keys are compared both split and unsplit, and with and wit
 
 | Situation | Score |
 | --- | --- |
-| Duration known on both sides, difference within `durationToleranceMs` (3 s) | 1 |
-| Difference within `weakDurationToleranceMs` (8 s) | 0.75 |
+| Duration known on both sides, difference within `durationToleranceMs` (2 s) | 1 |
+| Difference within `weakDurationToleranceMs` (5 s) | 0.75 |
 | Difference up to 20 s | 0.3 |
 | Difference over 20 s | 0 |
 | Duration unknown on either side | 0.6 (neutral) |
@@ -117,6 +122,7 @@ tier and at most `maxCandidates` of them:
 | `.exact` | The top candidate's tier is exact. An exact top candidate is never ambiguous. |
 | `.highConfidence` | The top candidate's tier is high and the top two are not ambiguously close. |
 | `.ambiguous` | The top two candidates are within `ambiguityMargin` (0.05) and are different recordings, or the best candidate is not reliable enough (tier below high). |
+| `.rejected` | All candidates failed verification (wrong recording). |
 | `.unmatched` | Nothing reaches the candidate tier. |
 | `.unavailable` | The built-in engine never produces this; it is reserved for adapters that know a recording cannot be used. |
 | `.unsupported` | The source entry has no title and cannot be matched at all. |
@@ -133,15 +139,17 @@ candidates with the same ISRC are never different recordings.
 | `.exact` | Always. |
 | `.highConfidence` | Only when `acceptsHighConfidence` is true (the default). Otherwise the track fails with reason `ambiguousMatch` and the message "A likely match was found and needs your confirmation." |
 | `.ambiguous`, `.unmatched`, `.unavailable`, `.unsupported` | Never. The track fails and its candidates are kept for manual review. |
+| `.rejected` | Never. The track fails and its candidates are not offered for manual review. |
 
 Acceptance is enforced at the insert boundary: `TransferEngine` inserts only the accepted
 candidate and fails the track otherwise. See [Track verification](TrackVerification.md).
 
 ## What the engine does around the policy
 
-- **Queries.** At most two per track: "core title + version words + primary artist", then the
-  raw "title artists" — and only when the first produced no automatically accepted match. The
-  engine passes `limit: max(20, policy.maxCandidates)` to the catalog.
+- **Queries.** Up to four plans per track, in order: primary text ("core title + version words +
+  primary artist"), ISRC, title + artist + album, then the raw "title artists" — each only
+  when the previous ones produced no automatically accepted match. The engine passes
+  `limit: max(20, policy.maxCandidates)` to the catalog.
 - **De-duplication.** Identical searches from different tracks share one in-flight request.
   Two searches are identical when their query text matches case-insensitively (whitespace
   collapsed) and their source tracks have the same ISRC or both have none.
@@ -153,11 +161,11 @@ candidate and fails the track otherwise. See [Track verification](TrackVerificat
   `OpenShareRetryPolicy` (default: three retries, 0.5 s doubling up to 8 s, 20 % jitter; a
   `Retry-After` of at most 30 s is waited out as given, a longer one ends the retries).
   Cancellation is never retried.
-- **No search by ISRC or album.** The engine issues text queries only. The source ISRC and
-  album are part of the query object (`OpenShareCatalogQuery.track`) for adapters whose
-  catalog can search by them, but the built-in engine never issues an ISRC or album query
-  itself, and the OpenTune adapter searches by text only. See
-  [Track verification](TrackVerification.md#known-gaps).
+- **Search by ISRC and album.** Besides text queries, the engine issues an ISRC query when
+  the source carries one and a title + artist + album query when the source has an album.
+  The OpenTune adapter searches by text only; the query object (`OpenShareCatalogQuery`)
+  carries the kind so adapters that can search by ISRC or album can use it. See
+  [Track verification](TrackVerification.md).
 
 ## Tuning
 

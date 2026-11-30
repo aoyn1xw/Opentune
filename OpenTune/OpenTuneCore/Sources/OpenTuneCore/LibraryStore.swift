@@ -71,6 +71,10 @@ public final class LibraryStore: @unchecked Sendable {
     private let file: URL
     private let queue = DispatchQueue(label: "opentune.library")
     private var doc: Document
+    /** True when the library file on disk couldn't be decoded at launch. */
+    public private(set) var libraryLoadFailed = false
+    /** Where the undecodable library file was kept, when it could be preserved. */
+    public private(set) var corruptLibraryBackupURL: URL?
 
     /** How many plays history keeps. */
     public static let historyLimit = 500
@@ -89,10 +93,32 @@ public final class LibraryStore: @unchecked Sendable {
         file = directory.appendingPathComponent("library.json")
         downloadsFolder = directory.appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: downloadsFolder, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: file), let d = try? JSONDecoder().decode(Document.self, from: data) {
-            doc = d
+        if FileManager.default.fileExists(atPath: file.path) {
+            if let data = try? Data(contentsOf: file), let d = try? JSONDecoder().decode(Document.self, from: data) {
+                doc = d
+            } else {
+                // The file is there but unreadable: never silently throw the library
+                // away. Keep the bytes aside and start empty, so the next save can't
+                // overwrite every playlist with an empty document.
+                doc = Document()
+                libraryLoadFailed = true
+                corruptLibraryBackupURL = Self.quarantineCorruptFile(at: file, in: directory)
+            }
         } else {
             doc = Document()
+        }
+    }
+
+    /** Moves an undecodable library file aside so it survives; nil when even that failed. */
+    private static func quarantineCorruptFile(at file: URL, in directory: URL) -> URL? {
+        let backup = directory.appendingPathComponent("library.json.corrupt-\(Int(Date().timeIntervalSince1970))")
+        if (try? FileManager.default.moveItem(at: file, to: backup)) != nil { return backup }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        do {
+            try data.write(to: backup, options: .atomic)
+            return backup
+        } catch {
+            return nil
         }
     }
 
@@ -234,6 +260,11 @@ public final class LibraryStore: @unchecked Sendable {
         editPlaylist(id) { $0.customArtworkPath = path }
     }
 
+    /** Records which transfer created [id]; crash recovery recognises its own playlist by this. */
+    public func setPlaylistTransferID(_ transferID: String?, forPlaylist id: String) {
+        editPlaylist(id) { $0.transferID = transferID }
+    }
+
     public func movePlaylist(_ playlistId: String, toFolder folderId: String?) {
         editPlaylist(playlistId) { $0.folderId = folderId }
     }
@@ -323,7 +354,7 @@ public final class LibraryStore: @unchecked Sendable {
     /** A new playlist holding exactly [songs] (duplicates kept), written once; its id is returned. */
     @discardableResult
     public func createPlaylist(
-        _ name: String, description: String?, songs: [Song], folderId: String?, at date: Date = Date()
+        _ name: String, description: String?, songs: [Song], folderId: String?, transferID: String? = nil, at date: Date = Date()
     ) -> String {
         let id = "pl-" + UUID().uuidString.prefix(8).lowercased()
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -333,7 +364,8 @@ public final class LibraryStore: @unchecked Sendable {
             doc.playlists.insert(
                 LocalPlaylist(
                     id: id, name: clean.isEmpty ? "New playlist" : clean, songs: songs, createdAt: date,
-                    description: (cleanDescription?.isEmpty == false) ? cleanDescription : nil, folderId: folder
+                    description: (cleanDescription?.isEmpty == false) ? cleanDescription : nil, folderId: folder,
+                    transferID: transferID
                 ),
                 at: 0
             )
@@ -879,8 +911,54 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    private func save() {
-        guard let data = try? JSONEncoder().encode(doc) else { return }
-        try? data.write(to: file, options: .atomic)
+    /** The error from the last save that failed, if any; nil after a successful save. */
+    public var lastSaveError: (any Error)? { queue.sync { _lastSaveError } }
+    private var _lastSaveError: (any Error)?
+
+    /**
+     * Persists the library now, throwing when it can't be written. Mutations save
+     * themselves; use this when the caller must know the write landed.
+     */
+    public func saveNow() throws {
+        let saved = queue.sync { save() }
+        guard saved else {
+            let error = queue.sync { _lastSaveError }
+            throw error ?? NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library couldn't be saved."])
+        }
+    }
+
+    /**
+     * The song ids a playlist holds in the file on disk, read fresh; nil when the file
+     * can't be read or the playlist isn't in it. A caller that must know a write really
+     * landed checks this instead of trusting the in-memory library.
+     */
+    public func persistedSongIDs(forPlaylist id: String) -> [String]? {
+        Self.persistedSongIDs(forPlaylist: id, in: file.deletingLastPathComponent())
+    }
+
+    /** As `persistedSongIDs(forPlaylist:)`, for a library kept in [directory]. */
+    public static func persistedSongIDs(forPlaylist id: String, in directory: URL) -> [String]? {
+        let file = directory.appendingPathComponent("library.json")
+        guard let data = try? Data(contentsOf: file), let doc = try? JSONDecoder().decode(Document.self, from: data) else { return nil }
+        return doc.playlists.first { $0.id == id }?.songs.map(\.videoId)
+    }
+
+    @discardableResult
+    private func save() -> Bool {
+        if libraryLoadFailed, corruptLibraryBackupURL == nil {
+            // The undecodable file is still at library.json and nothing preserved it:
+            // don't let a save destroy it.
+            _lastSaveError = NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library file couldn't be read, and its backup couldn't be written, so nothing was saved."])
+            return false
+        }
+        do {
+            let data = try JSONEncoder().encode(doc)
+            try data.write(to: file, options: .atomic)
+            _lastSaveError = nil
+            return true
+        } catch {
+            _lastSaveError = error
+            return false
+        }
     }
 }

@@ -68,23 +68,39 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
 
     // MARK: Playlists
 
+    /** Where `Library` keeps library.json; the disk checks read the same file the store writes. */
+    private static var libraryDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("OpenTune", isDirectory: true)
+    }
+
     func playlists() async throws -> [OpenShareDestinationPlaylist] {
         await MainActor.run {
-            library.playlists.map { OpenShareDestinationPlaylist(id: $0.id, name: $0.name) }
+            library.playlists.map { playlist in
+                OpenShareDestinationPlaylist(id: playlist.id, name: playlist.name, transferID: playlist.transferID)
+            }
         }
     }
 
     func createPlaylist(_ request: OpenSharePlaylistCreationRequest) async throws -> OpenShareDestinationPlaylist {
         try await MainActor.run {
-            let id = library.createImportedPlaylist(name: request.name, description: request.description, songs: [], folderName: nil)
+            let id = library.createImportedPlaylist(
+                name: request.name, description: request.description, songs: [], folderName: nil,
+                transferID: request.transferID
+            )
             guard let created = library.playlist(id) else {
                 throw OpenShareError.destination("OpenTune couldn't create the playlist.")
+            }
+            // The playlist must be on disk, not just in memory, before the engine may call it created.
+            guard let directory = Self.libraryDirectory,
+                  LibraryStore.persistedSongIDs(forPlaylist: created.id, in: directory) != nil else {
+                throw OpenShareError.destination("OpenTune couldn't save the playlist.")
             }
             if let artwork = request.artwork {
                 // A cover that can't be stored isn't worth failing the transfer for: the playlist shows its songs' covers.
                 try? library.setPlaylistArtwork(id, imageData: artwork.imageData)
             }
-            return OpenShareDestinationPlaylist(id: created.id, name: created.name)
+            return OpenShareDestinationPlaylist(id: created.id, name: created.name, transferID: request.transferID)
         }
     }
 
@@ -101,7 +117,10 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
             updated.insert(contentsOf: songs, at: index)
             // One store write and one library refresh per batch, repeats kept as given.
             library.setSongs(updated, forPlaylist: playlistID)
-            guard library.playlist(playlistID)?.songs.count == updated.count else {
+            // Done means on disk: re-read the file and compare the whole list, instead of
+            // trusting the in-memory library (a failed store write looks identical there).
+            guard let directory = Self.libraryDirectory,
+                  LibraryStore.persistedSongIDs(forPlaylist: playlistID, in: directory) == updated.map(\.videoId) else {
                 throw OpenShareError.destination("OpenTune couldn't save the songs to the playlist.")
             }
         }
@@ -117,6 +136,9 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
     }
 
     func deletePlaylist(id: String) async throws {
-        await MainActor.run { library.deletePlaylist(id) }
+        await MainActor.run {
+            library.deletePlaylist(id)
+        }
     }
 }
+

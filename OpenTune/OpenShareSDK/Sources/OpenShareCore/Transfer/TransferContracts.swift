@@ -73,7 +73,11 @@ public enum OpenShareTrackTransferState: String, Codable, Hashable, Sendable, Ca
         }
     }
 
-    /** The SF Symbol for the state (all available since iOS 14 / macOS 11). */
+    /**
+     * The SF Symbol for the state. "clock", "checkmark.circle.fill" and
+     * "exclamationmark.circle.fill" are available since iOS 14 / macOS 11;
+     * "arrow.triangle.2.circlepath" needs iOS 16 / macOS 13.
+     */
     public var symbolName: String {
         switch self {
         case .queued: return "clock"
@@ -322,6 +326,22 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
     public package(set) var completionDelivered: Bool
     /** Retries run after the first completion. */
     public package(set) var retryCount: Int
+    /** The number of entries the provider said the source playlist has; nil when it never said, so completeness can't be checked. */
+    public package(set) var reportedTotalTracks: Int? = nil
+    /** Entries the provider reported but skipped as non-tracks (episodes, unavailable entries). */
+    public package(set) var skippedEpisodeCount: Int = 0
+    public package(set) var skippedUnavailableCount: Int = 0
+    /** Tracks dropped by the 20,000-track cap before the transfer started. */
+    public package(set) var truncatedTrackCount: Int = 0
+    /** True when the final check against the destination couldn't run, so Done states are unconfirmed. */
+    public package(set) var reconciliationUnverified: Bool = false
+
+    /** True when the source held more than was retrieved: the provider reported a larger total, or the track cap dropped some. */
+    public var retrievalIncomplete: Bool {
+        if truncatedTrackCount > 0 { return true }
+        guard let reported = reportedTotalTracks else { return false }
+        return reported > items.count + skippedEpisodeCount + skippedUnavailableCount
+    }
 
     package init(
         id: String = UUID().uuidString, createdAt: Date = Date(), sourceURL: URL?, reference: OpenSharePlaylistReference?,
@@ -406,6 +426,17 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
     public var sourceProvider: OpenShareProviderID
     public var sourceURL: URL?
     public var totalTracks: Int
+    /** The number of entries the provider said the source playlist has; nil when it never said. */
+    public var reportedTotalTracks: Int?
+    /** Tracks dropped by the 20,000-track cap before the transfer started. */
+    public var truncatedTrackCount: Int
+    /** Entries the provider reported but skipped as non-tracks. */
+    public var skippedEpisodeCount: Int
+    public var skippedUnavailableCount: Int
+    /** True when the source playlist held more than the transfer retrieved. */
+    public var retrievalIncomplete: Bool
+    /** True when the final check against the destination couldn't run, so Done states are unconfirmed. */
+    public var reconciliationUnverified: Bool
     public var transferredTracks: [OpenShareTransferredTrack]
     public var failedTracks: [OpenShareFailedTrack]
     /** Entries never processed because the transfer was cancelled or failed first. */
@@ -424,7 +455,9 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
         transferID: String, outcome: OpenShareTransferOutcome, destinationPlaylistID: String?, destinationPlaylistName: String?,
         sourceProvider: OpenShareProviderID, sourceURL: URL?, totalTracks: Int, transferredTracks: [OpenShareTransferredTrack],
         failedTracks: [OpenShareFailedTrack], skippedTrackCount: Int, documentURL: URL?, duration: TimeInterval,
-        completedAt: Date, failureMessage: String?, revision: Int
+        completedAt: Date, failureMessage: String?, revision: Int,
+        reportedTotalTracks: Int? = nil, truncatedTrackCount: Int = 0, skippedEpisodeCount: Int = 0,
+        skippedUnavailableCount: Int = 0, retrievalIncomplete: Bool = false, reconciliationUnverified: Bool = false
     ) {
         self.transferID = transferID
         self.outcome = outcome
@@ -433,6 +466,12 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
         self.sourceProvider = sourceProvider
         self.sourceURL = sourceURL
         self.totalTracks = totalTracks
+        self.reportedTotalTracks = reportedTotalTracks
+        self.truncatedTrackCount = truncatedTrackCount
+        self.skippedEpisodeCount = skippedEpisodeCount
+        self.skippedUnavailableCount = skippedUnavailableCount
+        self.retrievalIncomplete = retrievalIncomplete
+        self.reconciliationUnverified = reconciliationUnverified
         self.transferredTracks = transferredTracks
         self.failedTracks = failedTracks
         self.skippedTrackCount = skippedTrackCount

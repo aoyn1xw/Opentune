@@ -129,21 +129,23 @@ kept as separate tracks — each occurrence is inserted on its own. A catalog se
 returns nothing suitable classifies the track `.unmatched`; no playlist is created from
 guesses, and the track fails with reason `notFound`.
 
-## Known gaps
+## Former gaps, now fixed
 
-These are gaps in the verification engine found by the audit, under remediation. This
-document describes the behavior the code implements today; it will be updated when the
-code changes land.
+The audit found four gaps in the verification engine; all four are fixed in the code this
+document describes:
 
-1. **Same ISRC auto-accepts with zero corroboration.** A candidate with the same ISRC is
-   accepted as exact (or high confidence when unofficial) on the identifier alone, with
-   the composite quality forced to 1. Nothing else about the candidate is checked.
-2. **A missing duration can still reach high confidence.** Title, artist and version
-   agreement alone reach `.high` when the source duration is unknown, and nothing records
-   that the duration was unverified.
-3. **No structured verification evidence and no Rejected classification.** The only
-   evidence is free-text reasons, and the classification set
-   (`.exact`, `.highConfidence`, `.ambiguous`, `.unmatched`, `.unavailable`,
-   `.unsupported`) has no case for a candidate that was positively rejected.
-4. **No explicit-version policy knob.** A clean source matched to an explicit candidate
-   is accepted at high confidence under the default policy, with no setting to forbid it.
+1. **Same ISRC no longer auto-accepts alone.** A same-ISRC candidate is exact only with
+   title and primary-artist agreement, no hard version or explicit conflict, and a
+   non-contradicting duration. An unofficial upload with the same ISRC never reaches
+   exact, and a same-ISRC candidate that disagrees on title or artist is rejected.
+2. **A missing duration can no longer reach high confidence on its own.** Without a
+   known duration the tier caps below auto-accept unless album or ISRC corroboration
+   exists, and the evidence records `durationVerified == false` with the reason
+   "Duration could not be verified".
+3. **Structured verification evidence and a Rejected classification exist.**
+   `OpenShareVerificationEvidence` records per-signal outcomes, and
+   `.rejected` classifies tracks whose candidates were positively rejected (never
+   offered for manual review).
+4. **An explicit-version policy knob exists.** `OpenShareMatchingPolicy.explicitCompatibility`
+   (default `.review`) decides how a clean source matched to an explicit candidate is
+   treated: review, accept at high confidence at most, or reject.

@@ -6,14 +6,14 @@ import FoundationNetworking
 /**
  * Deterministic, heuristic matching of source tracks against a destination catalog.
  *
- * Per track: at most two catalog searches ("core title + version words + primary
- * artist", and the raw "title artists" only when the first found nothing the policy
- * accepts automatically), scored by fixed rules (ISRC, title, artists, duration,
- * recording version, album). Identical searches from different tracks share one
- * in-flight request and a bounded result cache; a limiter bounds concurrent catalog
- * searches; rate limits and transient network failures are retried with
- * `OpenShareRetryPolicy`; cancellation never is and is reported promptly as
- * `CancellationError`.
+ * Per track: up to four catalog searches (a text query, the source ISRC, a
+ * title + primary artist + album query, and the raw "title artists" fallback, in that
+ * order, stopping as soon as one is accepted), scored by fixed rules (ISRC, title,
+ * artists, duration, recording version, album, disc/track number, release year).
+ * Identical searches from different tracks share one in-flight request and a bounded
+ * result cache; a limiter bounds concurrent catalog searches; rate limits and transient
+ * network failures are retried with `OpenShareRetryPolicy`; cancellation never is and
+ * is reported promptly as `CancellationError`.
  *
  * Scores are internal heuristics for ordering and thresholds, not probabilities.
  * The engine never produces `OpenShareMatchClassification.unavailable`; that tier is
@@ -104,10 +104,9 @@ public actor OpenShareMatchingEngine {
         var scored: [OpenShareMatchScorer.Scored] = []
         var result = OpenShareMatchResult(classification: .unmatched)
         let limit = max(20, policy.maxCandidates)
-        for text in Self.queries(for: track, title: source.title, version: source.version) {
+        for query in Self.queryPlans(for: track, title: source.title, version: source.version, limit: limit) {
             if result.accepted != nil { break }
-            let query = OpenShareCatalogQuery(text: text, track: track, limit: limit)
-            let found = try await sharedSearch(query, key: Self.searchKey(text, isrc: source.isrc), progress: progress)
+            let found = try await sharedSearch(query, key: Self.searchKey(query.text, isrc: source.isrc), progress: progress)
             try Task.checkCancellation()
             progress.scoring()
             for candidate in found where seen.insert(candidate.id).inserted {
@@ -137,31 +136,52 @@ public actor OpenShareMatchingEngine {
     // MARK: - Queries
 
     /**
-     * Search queries the engine would issue for a track, most specific first (max 2):
-     * "core title + version words + primary artist", then the raw "title artists".
-     * Empty for a track without a title.
+     * Search query texts the engine would issue for a track, most useful first (max 4):
+     * "core title + version words + primary artist", the source ISRC, "core title +
+     * version words + primary artist + album", then the raw "title artists". Empty for a
+     * track without a title. See `queryPlans(for:)` for the same searches with their kind.
      */
     public nonisolated static func queries(for track: OpenShareTrack) -> [String] {
-        let parsed = OpenShareTrackNormalizer.parseTitle(track.title)
-        return queries(for: track, title: parsed, version: parsed.version.union(track.recordingVersion ?? []))
+        queryPlans(for: track).map(\.text)
     }
 
-    private static func queries(
-        for track: OpenShareTrack, title parsed: OpenShareTrackNormalizer.ParsedTitle, version: OpenShareRecordingVersion
-    ) -> [String] {
+    /**
+     * Search plans the engine would issue for a track, most useful first (max 4): the
+     * text query, the source ISRC (for adapters that can search by recording
+     * identifier), the title + primary artist + album query, and the raw "title artists"
+     * fallback. Empty for a track without a title. Plans whose text duplicates an
+     * earlier plan are dropped.
+     */
+    public nonisolated static func queryPlans(for track: OpenShareTrack) -> [OpenShareCatalogQuery] {
+        let parsed = OpenShareTrackNormalizer.parseTitle(track.title)
+        return queryPlans(for: track, title: parsed, version: parsed.version.union(track.recordingVersion ?? []), limit: 20)
+    }
+
+    private static func queryPlans(
+        for track: OpenShareTrack, title parsed: OpenShareTrackNormalizer.ParsedTitle, version: OpenShareRecordingVersion,
+        limit: Int
+    ) -> [OpenShareCatalogQuery] {
         guard !track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         let versionWords = queryWords.filter { version.contains($0.0) }.map(\.1)
         let primary = [parsed.displayCore] + versionWords + [track.artists.first?.name ?? ""]
         let fallback = [track.title, track.artistText]
-        var out: [String] = []
-        var keys = Set<String>()
-        for parts in [primary, fallback] {
-            let query = parts.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+        var plans: [OpenShareCatalogQuery] = []
+        var seen = Set<String>()
+        func append(_ parts: [String], kind: OpenShareCatalogQueryKind) {
+            let text = parts.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
                 .filter { !$0.isEmpty }.joined(separator: " ")
-            guard !query.isEmpty, keys.insert(query.lowercased()).inserted else { continue }
-            out.append(query)
+            guard !text.isEmpty, seen.insert(text.lowercased()).inserted else { return }
+            plans.append(OpenShareCatalogQuery(text: text, track: track, limit: limit, kind: kind))
         }
-        return out
+        append(primary, kind: .text)
+        if let isrc = OpenShareTrackNormalizer.normalizedISRC(track.isrc) {
+            append([isrc], kind: .isrc)
+        }
+        if let album = track.album?.title.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
+            append([parsed.displayCore] + versionWords + [track.artists.first?.name ?? "", album], kind: .titleArtistAlbum)
+        }
+        append(fallback, kind: .text)
+        return plans
     }
 
     /**

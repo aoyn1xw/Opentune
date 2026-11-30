@@ -24,6 +24,15 @@ final class OpenShareMatchScoringTests: XCTestCase {
         XCTAssertEqual(result.accepted?.score, 1)
         XCTAssertEqual(result.accepted?.reasons.first, "Same ISRC")
         XCTAssertEqual(result.candidates.map(\.id), ["x"])
+        // The ISRC corroborates the match, so the missing duration doesn't block exactness —
+        // but the evidence still records that the duration was never verified.
+        let evidence = try XCTUnwrap(result.accepted?.evidence)
+        XCTAssertEqual(evidence.isrc, .match)
+        XCTAssertEqual(evidence.title, .match)
+        XCTAssertEqual(evidence.artist, .match)
+        XCTAssertEqual(evidence.durationVerified, false)
+        XCTAssertEqual(evidence.duration, .unknown)
+        XCTAssertEqual(result.evidence, evidence)
     }
 
     func testSameISRCBeatsALookalike() async throws {
@@ -64,27 +73,41 @@ final class OpenShareMatchScoringTests: XCTestCase {
         func cls(_ ms: Int64) async throws -> OpenShareMatchClassification {
             try await classification(mtTrack("Blinding Lights", ["The Weeknd"], ms: ms), [song])
         }
-        let exactHigh = try await cls(203_000)
-        let exactLow = try await cls(197_000)
-        let justOver = try await cls(203_001)
-        let weakEdge = try await cls(208_000)
-        let beyondWeak = try await cls(208_001)
-        let farOff = try await cls(260_000)
-        XCTAssertEqual(exactHigh, .exact)
-        XCTAssertEqual(exactLow, .exact)
-        XCTAssertEqual(justOver, .highConfidence)
-        XCTAssertEqual(weakEdge, .highConfidence)
-        XCTAssertEqual(beyondWeak, .ambiguous)
-        XCTAssertEqual(farOff, .ambiguous)
+        // Strong tolerance is 2 s, weak (conditional) 5 s, reject 10 s.
+        XCTAssertEqual(try await cls(202_000), .exact)
+        XCTAssertEqual(try await cls(202_001), .highConfidence)
+        XCTAssertEqual(try await cls(205_000), .highConfidence)
+        XCTAssertEqual(try await cls(205_001), .ambiguous)
+        XCTAssertEqual(try await cls(210_000), .ambiguous)
+        // Beyond the reject threshold the recording is rejected, not merely ambiguous.
+        XCTAssertEqual(try await cls(210_001), .rejected)
+        XCTAssertEqual(try await cls(260_000), .rejected)
         let reasons = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], ms: 201_500), [song]).candidates[0].reasons
         XCTAssertTrue(reasons.contains("Duration within 2 s"), "\(reasons)")
+        // The rejected result names the reason and carries the evidence.
+        let rejected = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], ms: 260_000), [song])
+        XCTAssertEqual(rejected.rejected.map(\.id), ["a"])
+        XCTAssertEqual(rejected.evidence?.duration, .mismatch)
+        XCTAssertEqual(rejected.evidence?.durationDifferenceMs, 60_000)
+        XCTAssertTrue(rejected.rejected[0].reasons.contains("Duration differs by 60 s"), "\(rejected.rejected[0].reasons)")
     }
 
     func testNoSourceDurationIsHighConfidenceNotExact() async throws {
+        // No duration on either side to verify against, and nothing else corroborates the
+        // match: the recording needs review, and the result says why.
         let result = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"]), [studio])
-        XCTAssertEqual(result.classification, .highConfidence)
-        XCTAssertEqual(result.accepted?.id, "a")
+        XCTAssertEqual(result.classification, .ambiguous)
+        XCTAssertNil(result.accepted)
         XCTAssertEqual(result.candidates.map(\.id), ["a"])
+        XCTAssertTrue(result.candidates[0].reasons.contains("Duration could not be verified"), "\(result.candidates[0].reasons)")
+        XCTAssertEqual(result.candidates[0].evidence?.durationVerified, false)
+        XCTAssertEqual(result.candidates[0].evidence?.duration, .unknown)
+        // The same match with an agreeing album corroborates it: high confidence again.
+        let corroborated = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], album: "After Hours"), [studio])
+        XCTAssertEqual(corroborated.classification, .highConfidence)
+        XCTAssertEqual(corroborated.accepted?.id, "a")
+        XCTAssertEqual(corroborated.candidates[0].evidence?.album, .match)
+        XCTAssertEqual(corroborated.candidates[0].evidence?.durationVerified, false)
     }
 
     func testFuzzyTitle() async throws {
@@ -198,11 +221,13 @@ final class OpenShareMatchScoringTests: XCTestCase {
         // The explicit catalog track ranks above an unbadged one.
         let ranked = try await mtMatch(explicitTrack, [unbadged, explicitCut])
         XCTAssertEqual(ranked.accepted?.id, "e")
-        // A clean source given the explicit recording: accepted by default, but never exact.
+        // A clean source given the explicit recording: review by default, never exact.
         let cleanTrack = mtTrack("HUMBLE.", ["Kendrick Lamar"], ms: 177_000, explicit: false)
         let upgrade = try await mtMatch(cleanTrack, [explicitCut])
-        XCTAssertEqual(upgrade.classification, .highConfidence)
+        XCTAssertEqual(upgrade.classification, .ambiguous)
+        XCTAssertNil(upgrade.accepted)
         XCTAssertTrue(upgrade.candidates[0].reasons.contains("Explicit version differs"))
+        XCTAssertEqual(upgrade.candidates[0].evidence?.explicit, .mismatch)
         let strict = try await mtMatch(cleanTrack, [explicitCut], policy: .strict)
         XCTAssertNil(strict.accepted)
     }
@@ -233,11 +258,11 @@ final class OpenShareMatchScoringTests: XCTestCase {
         XCTAssertEqual(result.classification, .highConfidence)
         XCTAssertLessThan(result.candidates[0].score, policy.exactThreshold)
         XCTAssertTrue(result.candidates[0].reasons.contains("Unofficial upload"))
-        // Even with the same ISRC.
+        // Even with the same ISRC, an unofficial upload needs review: an ISRC alone never auto-accepts.
         let isrcTrack = mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040, isrc: "USUG11904206")
         let isrcUpload = mtCatalog("v", "Blinding Lights", ["The Weeknd"], 200_000, isrc: "USUG11904206", unofficial: true)
         let withISRC = try await classification(isrcTrack, [isrcUpload])
-        XCTAssertEqual(withISRC, .highConfidence)
+        XCTAssertEqual(withISRC, .ambiguous)
         // The catalog track wins over the upload.
         let both = try await mtMatch(blinding, [upload, studio])
         XCTAssertEqual(both.classification, .exact)
@@ -257,16 +282,17 @@ final class OpenShareMatchScoringTests: XCTestCase {
         XCTAssertNil(result.accepted)
         XCTAssertEqual(result.candidates.map(\.id), ["h1", "h2"])
         XCTAssertTrue(result.candidates.allSatisfy { !$0.reasons.isEmpty })
-        // The same recording twice (album and single) is not ambiguous.
+        // The same recording twice (album and single) still needs review without a duration to verify against.
         let twice = try await mtMatch(track, [mtCatalog("h1", "Hello", ["Adele"], 295_000), mtCatalog("h2", "Hello", ["Adele"], 296_000)])
-        XCTAssertEqual(twice.classification, .highConfidence)
-        XCTAssertEqual(twice.accepted?.id, "h1")
+        XCTAssertEqual(twice.classification, .ambiguous)
+        XCTAssertNil(twice.accepted)
         // A known duration settles it.
         let timed = try await mtMatch(mtTrack("Hello", ["Adele"], ms: 295_000), [mtCatalog("h2", "Hello", ["Adele"], 366_000), mtCatalog("h1", "Hello", ["Adele"], 295_000)])
         XCTAssertEqual(timed.classification, .exact)
         XCTAssertEqual(timed.accepted?.id, "h1")
         // A wider margin makes more pairs ambiguous; a zero margin only exact ties.
-        let near = [mtCatalog("h1", "Hello", ["Adele"], 299_500), mtCatalog("h2", "Hello", ["Adele"], 280_000)]
+        // (The second cut is 10 s off: within the reject tolerance, so it stays a candidate for the comparison.)
+        let near = [mtCatalog("h1", "Hello", ["Adele"], 299_500), mtCatalog("h2", "Hello", ["Adele"], 285_000)]
         let weakTrack = mtTrack("Hello", ["Adele"], ms: 295_000)
         let narrow = try await classification(weakTrack, near, policy: OpenShareMatchingPolicy(ambiguityMargin: 0))
         XCTAssertEqual(narrow, .highConfidence)
@@ -311,13 +337,20 @@ final class OpenShareMatchScoringTests: XCTestCase {
     // MARK: - Policy
 
     func testStrictPolicyLeavesHighConfidenceForReview() async throws {
-        let track = mtTrack("Blinding Lights", ["The Weeknd"])
-        let relaxed = try await mtMatch(track, [studio])
-        XCTAssertEqual(relaxed.accepted?.id, "a")
-        let strict = try await mtMatch(track, [studio], policy: .strict)
+        // A remaster difference with agreeing duration is high confidence, not exact…
+        let remastered = mtTrack("Don't Stop Me Now - Remastered 2011", ["Queen"], ms: 209_000)
+        let plain = mtCatalog("q", "Don't Stop Me Now", ["Queen"], 209_000)
+        let relaxed = try await mtMatch(remastered, [plain])
+        XCTAssertEqual(relaxed.classification, .highConfidence)
+        XCTAssertEqual(relaxed.accepted?.id, "q")
+        let strict = try await mtMatch(remastered, [plain], policy: .strict)
         XCTAssertEqual(strict.classification, .highConfidence)
         XCTAssertNil(strict.accepted)
-        XCTAssertEqual(strict.candidates.map(\.id), ["a"])
+        XCTAssertEqual(strict.candidates.map(\.id), ["q"])
+        // …and without a verified duration nothing is auto-accepted at all.
+        let untimed = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"]), [studio])
+        XCTAssertEqual(untimed.classification, .ambiguous)
+        XCTAssertNil(untimed.accepted)
         // Exact matches are accepted under every policy.
         let exact = try await mtMatch(blinding, [studio], policy: .strict)
         XCTAssertEqual(exact.classification, .exact)
@@ -355,6 +388,141 @@ final class OpenShareMatchScoringTests: XCTestCase {
         let live = try await mtMatch(blinding, [mtCatalog("l", "Blinding Lights (Live)", ["The Weeknd"], 200_000)], policy: lax)
         XCTAssertEqual(live.classification, .ambiguous)
         XCTAssertNil(live.accepted)
+    }
+
+    // MARK: - ISRC corroboration, rejection, evidence, explicit policy, disc/track/release
+
+    func testSameISRCNeedsTitleAndArtistAgreement() async throws {
+        // Same ISRC, different song entirely: conflicting metadata rejects the candidate.
+        let wrongTitle = try await mtMatch(
+            mtTrack("Blinding Lights", ["The Weeknd"], isrc: "USUG11904206"),
+            [mtCatalog("x", "Completely Different Song", ["Someone Else"], 200_000, isrc: "USUG11904206")]
+        )
+        XCTAssertEqual(wrongTitle.classification, .rejected)
+        XCTAssertNil(wrongTitle.accepted)
+        XCTAssertTrue(wrongTitle.candidates.isEmpty)
+        XCTAssertEqual(wrongTitle.rejected.map(\.id), ["x"])
+        XCTAssertTrue(wrongTitle.rejected[0].reasons.contains("Same ISRC but title or artist disagree"), "\(wrongTitle.rejected[0].reasons)")
+        XCTAssertEqual(wrongTitle.rejected[0].evidence?.isrc, .match)
+        // Same ISRC, same title, different artist: also rejected.
+        let wrongArtist = try await mtMatch(
+            mtTrack("Blinding Lights", ["The Weeknd"], isrc: "USUG11904206"),
+            [mtCatalog("x", "Blinding Lights", ["Kina Grannis"], 200_000, isrc: "USUG11904206")]
+        )
+        XCTAssertEqual(wrongArtist.classification, .rejected)
+        // Same ISRC, agreeing title and artist, but a duration that contradicts it: rejected.
+        let wrongDuration = try await mtMatch(
+            mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040, isrc: "USUG11904206"),
+            [mtCatalog("x", "Blinding Lights", ["The Weeknd"], 260_000, isrc: "USUG11904206")]
+        )
+        XCTAssertEqual(wrongDuration.classification, .rejected)
+        XCTAssertEqual(wrongDuration.evidence?.durationDifferenceMs, 60_000)
+    }
+
+    func testExplicitUpgradePolicy() async throws {
+        let cleanTrack = mtTrack("HUMBLE.", ["Kendrick Lamar"], ms: 177_000, explicit: false)
+        let explicitCut = mtCatalog("e", "HUMBLE.", ["Kendrick Lamar"], 177_000, explicit: true)
+        // Default: the explicit recording needs review.
+        let review = try await mtMatch(cleanTrack, [explicitCut])
+        XCTAssertEqual(review.classification, .ambiguous)
+        XCTAssertNil(review.accepted)
+        // Accept: auto-accepted at high confidence, never exact.
+        let accept = try await mtMatch(cleanTrack, [explicitCut], policy: OpenShareMatchingPolicy(explicitCompatibility: .accept))
+        XCTAssertEqual(accept.classification, .highConfidence)
+        XCTAssertEqual(accept.accepted?.id, "e")
+        XCTAssertLessThan(accept.accepted?.score ?? 1, policy.exactThreshold)
+        // Reject: the explicit recording is the wrong recording.
+        let reject = try await mtMatch(cleanTrack, [explicitCut], policy: OpenShareMatchingPolicy(explicitCompatibility: .reject))
+        XCTAssertEqual(reject.classification, .rejected)
+        XCTAssertEqual(reject.rejected.map(\.id), ["e"])
+        XCTAssertTrue(reject.rejected[0].reasons.contains("Explicit version rejected by policy"), "\(reject.rejected[0].reasons)")
+    }
+
+    func testRelativeDurationDifference() async throws {
+        // 3 s off a 20 s track is 13% relatively — too far to count as the same duration.
+        let short = mtTrack("Intro", ["Artist"], ms: 20_000)
+        let threeOff = try await mtMatch(short, [mtCatalog("a", "Intro", ["Artist"], 23_000)])
+        XCTAssertEqual(threeOff.classification, .highConfidence)
+        let threeEvidence = try XCTUnwrap(threeOff.candidates[0].evidence)
+        XCTAssertEqual(threeEvidence.duration, .unknown)
+        XCTAssertEqual(threeEvidence.durationDifferenceMs, 3_000)
+        XCTAssertEqual(threeEvidence.durationRelativeDifference ?? -1, 3.0 / 23.0, accuracy: 0.001)
+        // 6 s off is 23% relatively: not even weak.
+        let sixOff = try await mtMatch(short, [mtCatalog("a", "Intro", ["Artist"], 26_000)])
+        XCTAssertEqual(sixOff.classification, .ambiguous)
+        XCTAssertEqual(sixOff.candidates[0].evidence?.duration, .mismatch)
+        XCTAssertEqual(sixOff.candidates[0].evidence?.durationRelativeDifference ?? -1, 6.0 / 26.0, accuracy: 0.001)
+        // The same 6 s on a 200 s track is 3% relatively: weak, so high confidence.
+        let long = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_000), [mtCatalog("a", "Blinding Lights", ["The Weeknd"], 206_000)])
+        XCTAssertEqual(long.classification, .highConfidence)
+        XCTAssertEqual(long.candidates[0].evidence?.duration, .unknown)
+    }
+
+    func testDiscTrackAndReleaseSignals() async throws {
+        let source = mtTrack(
+            "Blinding Lights", ["The Weeknd"], album: "After Hours", ms: 200_040, discNumber: 1, trackNumber: 3,
+            releaseDate: "2019-11-29"
+        )
+        let matching = mtCatalog(
+            "a", "Blinding Lights", ["The Weeknd"], 200_000, album: "After Hours", discNumber: 1, trackNumber: 3,
+            releaseDate: "2019-11-29"
+        )
+        let exact = try await mtMatch(source, [matching])
+        XCTAssertEqual(exact.classification, .exact)
+        let evidence = try XCTUnwrap(exact.accepted?.evidence)
+        XCTAssertEqual(evidence.discNumber, .match)
+        XCTAssertEqual(evidence.trackNumber, .match)
+        XCTAssertEqual(evidence.releaseYear, .match)
+        // A different disc, track number or release year caps the match at high confidence.
+        let otherDisc = try await mtMatch(source, [mtCatalog(
+            "a", "Blinding Lights", ["The Weeknd"], 200_000, album: "After Hours", discNumber: 2, trackNumber: 3,
+            releaseDate: "2019-11-29"
+        )])
+        XCTAssertEqual(otherDisc.classification, .highConfidence)
+        XCTAssertEqual(otherDisc.accepted?.evidence?.discNumber, .mismatch)
+        XCTAssertTrue(otherDisc.candidates[0].reasons.contains("Different disc number"), "\(otherDisc.candidates[0].reasons)")
+        let otherTrack = try await mtMatch(source, [mtCatalog(
+            "a", "Blinding Lights", ["The Weeknd"], 200_000, album: "After Hours", discNumber: 1, trackNumber: 4,
+            releaseDate: "2019-11-29"
+        )])
+        XCTAssertEqual(otherTrack.classification, .highConfidence)
+        XCTAssertEqual(otherTrack.accepted?.evidence?.trackNumber, .mismatch)
+        let otherYear = try await mtMatch(source, [mtCatalog(
+            "a", "Blinding Lights", ["The Weeknd"], 200_000, album: "After Hours", discNumber: 1, trackNumber: 3,
+            releaseDate: "2020-03-20"
+        )])
+        XCTAssertEqual(otherYear.classification, .highConfidence)
+        XCTAssertEqual(otherYear.accepted?.evidence?.releaseYear, .mismatch)
+        // Signals both sides don't carry stay unknown and don't cap anything.
+        let unknown = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040), [studio])
+        XCTAssertEqual(unknown.classification, .exact)
+        XCTAssertEqual(unknown.accepted?.evidence?.discNumber, .unknown)
+        XCTAssertEqual(unknown.accepted?.evidence?.trackNumber, .unknown)
+        XCTAssertEqual(unknown.accepted?.evidence?.releaseYear, .unknown)
+    }
+
+    func testVerificationEvidenceIsStructured() async throws {
+        let result = try await mtMatch(blinding, [studio])
+        XCTAssertEqual(result.classification, .exact)
+        let evidence = try XCTUnwrap(result.accepted?.evidence)
+        XCTAssertEqual(evidence.title, .match)
+        XCTAssertEqual(evidence.artist, .match)
+        XCTAssertEqual(evidence.sourceDurationMs, 200_040)
+        XCTAssertEqual(evidence.destinationDurationMs, 200_000)
+        XCTAssertEqual(evidence.durationDifferenceMs, 40)
+        XCTAssertEqual(evidence.durationRelativeDifference ?? -1, 40.0 / 200_040.0, accuracy: 0.0001)
+        XCTAssertEqual(evidence.duration, .match)
+        XCTAssertEqual(evidence.durationVerified, true)
+        XCTAssertEqual(evidence.isrc, .unknown)
+        XCTAssertEqual(evidence.album, .match)
+        XCTAssertEqual(evidence.version, .match)
+        XCTAssertEqual(evidence.explicit, .unknown)
+        XCTAssertEqual(evidence.reasons, result.accepted?.reasons)
+        XCTAssertEqual(result.evidence, evidence)
+        // A live cut's evidence names the version mismatch.
+        let live = try await mtMatch(blinding, [mtCatalog("l", "Blinding Lights (Live)", ["The Weeknd"], 200_000)])
+        XCTAssertEqual(live.candidates[0].evidence?.version, .mismatch)
+        XCTAssertEqual(live.candidates[0].evidence?.title, .match)
     }
 
     func testCandidateCapAndOrdering() async throws {
@@ -436,14 +604,14 @@ final class OpenShareMatchScoringTests: XCTestCase {
                      tracks: [mtCatalog("s", "Stay", ["The Kid LAROI"], 141_000)], expected: .exact),
             Scenario(name: "upload with a long intro", track: mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040),
                      tracks: [mtCatalog("v", "The Weeknd - Blinding Lights (Official Video)", ["The Weeknd"], 262_000, unofficial: true)],
-                     expected: .ambiguous),
+                     expected: .rejected),
             Scenario(name: "live and studio offered, studio chosen", track: mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040),
                      tracks: [mtCatalog("l", "Blinding Lights (Live)", ["The Weeknd"], 200_000), mtCatalog("a", "Blinding Lights", ["The Weeknd"], 200_000)],
                      expected: .exact, best: "a"),
             Scenario(name: "karaoke track", track: mtTrack("Blinding Lights", ["The Weeknd"], ms: 200_040),
                      tracks: [mtCatalog("k", "Blinding Lights (Karaoke Version)", ["Sing King"], 200_000)], expected: .ambiguous),
             Scenario(name: "text import without duration", track: mtTrack("Wonderwall", ["Oasis"]),
-                     tracks: [mtCatalog("w", "Wonderwall", ["Oasis"], 259_000)], expected: .highConfidence),
+                     tracks: [mtCatalog("w", "Wonderwall", ["Oasis"], 259_000)], expected: .ambiguous),
             Scenario(name: "typo in title, album corroborates",
                      track: mtTrack("Wonderwal", ["Oasis"], album: "(What's the Story) Morning Glory?", ms: 259_000),
                      tracks: [mtCatalog("w", "Wonderwall", ["Oasis"], 259_000, album: "(What's The Story) Morning Glory?")],

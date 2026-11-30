@@ -42,6 +42,8 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
     public var description: String?
     public var folderId: String?
     public var customArtworkPath: String?
+    /** The OpenShare transfer that created this playlist, when one did; crash recovery recognises its own playlist by this instead of guessing by name. */
+    public var transferID: String?
 
     public init(
         id: String,
@@ -50,7 +52,8 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
         createdAt: Date,
         description: String? = nil,
         folderId: String? = nil,
-        customArtworkPath: String? = nil
+        customArtworkPath: String? = nil,
+        transferID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -59,6 +62,7 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
         self.description = description
         self.folderId = folderId
         self.customArtworkPath = customArtworkPath
+        self.transferID = transferID
     }
 
     /** Up to four different covers, for the playlist's tile. */

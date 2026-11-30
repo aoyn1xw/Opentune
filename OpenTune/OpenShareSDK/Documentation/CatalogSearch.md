@@ -32,19 +32,21 @@ Implement it by calling the same search service the application's own search scr
 ## Which queries are issued
 
 `OpenShareMatchingEngine.queries(for:)` returns the queries the engine would issue for a track,
-most specific first, at most two:
+most specific first, in up to four plans:
 
 1. The core title, then version words, then the primary artist. The core title is the title
    without featured-artist credits, recording-version tags and upload noise such as
    "(Official Video)". Version words are added for the versions the title or the track's
    `recordingVersion` names: "live", "remix", "acoustic", "instrumental", "cover", "karaoke",
    "sped up", "slowed", "extended", "radio edit", "demo".
-2. The raw title followed by all artist names.
+2. An ISRC query, when the source track carries an ISRC.
+3. A title + artist + album query, when the source track has an album.
+4. The raw title followed by all artist names.
 
 Identical queries are issued once. A track without a title produces no query and is classified
 `.unsupported`.
 
-The second query is issued only when the first one did not produce a match that the policy accepts
+Each later plan is issued only when the earlier ones did not produce a match that the policy accepts
 automatically.
 
 ```swift
@@ -116,13 +118,17 @@ that has none still matches by title, artist, duration and version.
 Matching is deterministic. A candidate gets a tier from rules; the policy's score thresholds can
 only lower that tier, never raise it. In priority order:
 
-1. Same ISRC on both sides: **exact**.
+1. Same ISRC on both sides **with title and primary-artist agreement**, no hard version or
+   explicit conflict, and a duration that doesn't contradict it: **exact**. An unofficial upload
+   with the same ISRC is never exact; a same-ISRC candidate that disagrees on title or artist is
+   rejected.
 2. Exact normalized core title, primary-artist agreement, equal version tags and a duration within
    the strong tolerance (`durationToleranceMs`): **exact**.
-3. The same without a known source duration, or within the weak tolerance
-   (`weakDurationToleranceMs`), or with only a remaster difference and agreeing duration:
-   **high confidence**. A fuzzy (non-identical) title reaches high confidence only with album and
-   duration corroboration.
+3. The same within the weak tolerance (`weakDurationToleranceMs`), or with only a remaster
+   difference and agreeing duration: **high confidence**. A fuzzy (non-identical) title reaches
+   high confidence only with album and duration corroboration. A missing duration never reaches
+   high confidence on its own — it caps below auto-accept unless album or ISRC corroboration
+   exists, and the result records that the duration could not be verified.
 4. Everything else plausible is at most a candidate for review. Hard caps apply for: a live,
    remix, acoustic, instrumental, cover, karaoke, sped-up, slowed, extended, radio-edit or demo
    difference; a clean candidate for an explicit source; no artist overlap; a duration beyond the
@@ -134,8 +140,9 @@ title. Unknown parentheticals stay part of the title: "(Taylor's Version)" names
 recording.
 
 Each candidate carries human-readable `reasons`, for example "Same ISRC", "Title and artist
-match", "Duration within 2 s", "Live version differs", "Unofficial upload". The review sheet shows
-them.
+match", "Duration within 2 s", "Live version differs", "Unofficial upload", plus structured
+`OpenShareVerificationEvidence` (per-signal title/artist/duration/ISRC/album/version/explicit
+outcomes and whether the duration was verified). The review sheet shows the reasons.
 
 ## Classifications
 
@@ -146,6 +153,7 @@ them.
 | `.exact` | Same recording identifier, or exact title, primary artist and version with agreeing duration. | Always accepted and inserted. |
 | `.highConfidence` | Strong agreement. | Accepted when `matchingPolicy.acceptsHighConfidence` is true (the default). Otherwise the track fails with reason `ambiguousMatch` and the message "A likely match was found and needs your confirmation." |
 | `.ambiguous` | Plausible candidates exist but none is reliable enough, or the top two are within `ambiguityMargin` and are different recordings. | Error state, reason `ambiguousMatch`; candidates are kept for manual review. |
+| `.rejected` | Catalog results were found, but verification rejected them as the wrong recording. | Error state, reason `ambiguousMatch`; rejected candidates are never offered for manual review. |
 | `.unmatched` | The search returned nothing suitable. | Error state, reason `notFound`. |
 | `.unavailable` | The catalog has the recording but reports it cannot be used. | Error state, reason `unavailable`. The built-in engine never produces this tier; it is reserved for adapters that know a recording cannot be used. |
 | `.unsupported` | The source entry cannot be matched at all (no title). | Error state, reason `unsupportedTrack`. |

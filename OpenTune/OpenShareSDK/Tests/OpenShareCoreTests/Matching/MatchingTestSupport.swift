@@ -6,22 +6,23 @@ import XCTest
 
 func mtTrack(
     _ title: String, _ artists: [String], album: String? = nil, ms: Int64? = nil, explicit: Bool? = nil,
-    isrc: String? = nil, version: OpenShareRecordingVersion? = nil, id: String? = nil
+    isrc: String? = nil, version: OpenShareRecordingVersion? = nil, id: String? = nil,
+    discNumber: Int? = nil, trackNumber: Int? = nil, releaseDate: String? = nil, albumReleaseDate: String? = nil
 ) -> OpenShareTrack {
     OpenShareTrack(
         id: id ?? "\(title)|\(artists.joined(separator: ","))", title: title, artists: artists.map { OpenShareArtist(name: $0) },
-        album: album.map { OpenShareAlbum(title: $0) }, durationMs: ms, isrc: isrc, isExplicit: explicit,
-        recordingVersion: version
+        album: album.map { OpenShareAlbum(title: $0, releaseDate: albumReleaseDate) }, durationMs: ms, isrc: isrc, isExplicit: explicit,
+        recordingVersion: version, discNumber: discNumber, trackNumber: trackNumber, releaseDate: releaseDate
     )
 }
 
 func mtCatalog(
     _ id: String, _ title: String, _ artists: [String], _ ms: Int64? = nil, album: String? = nil, isrc: String? = nil,
-    explicit: Bool? = nil, unofficial: Bool = false
+    explicit: Bool? = nil, unofficial: Bool = false, discNumber: Int? = nil, trackNumber: Int? = nil, releaseDate: String? = nil
 ) -> OpenShareCatalogTrack {
     OpenShareCatalogTrack(
         id: id, title: title, artists: artists, album: album, durationMs: ms, isrc: isrc, isExplicit: explicit,
-        isUnofficial: unofficial
+        isUnofficial: unofficial, discNumber: discNumber, trackNumber: trackNumber, releaseDate: releaseDate
     )
 }
 

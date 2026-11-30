@@ -202,6 +202,7 @@ package actor TransferEngine {
         guard !session.completionDelivered else { return }
         session.completionDelivered = true
         await checkpoint()
+        await preserveUnconfirmedIntent()
     }
 
     /** Sends failed songs back to the queue of the run that is still matching, so they are tried again in this run. */
@@ -330,6 +331,9 @@ package actor TransferEngine {
         // Page callbacks hop onto the actor one by one; a late one must not move the count backwards.
         guard session.items.isEmpty, progress.loadedTracks >= lastRetrieval else { return }
         lastRetrieval = progress.loadedTracks
+        if let total = progress.totalTracks, total > (session.reportedTotalTracks ?? 0) {
+            session.reportedTotalTracks = total
+        }
         if session.stage == .retrievingPlaylist { setStage(.retrievingTracks) }
         emit(.retrieval(progress))
     }
@@ -337,16 +341,29 @@ package actor TransferEngine {
     /** Normalizes, validates and writes the playlist as this transfer's `.openshare` document, then reads it back. */
     private func writeDocument(for playlist: OpenSharePlaylist) throws -> OpenShareDocument {
         var playlist = playlist
-        if playlist.tracks.count > OpenShareLimits.maxTracksPerPlaylist {
-            playlist.tracks = Array(playlist.tracks.prefix(OpenShareLimits.maxTracksPerPlaylist))
-        }
         var seen = Set<String>()
         for index in playlist.tracks.indices {
             playlist.tracks[index].position = index
             if playlist.tracks[index].id.isEmpty || !seen.insert(playlist.tracks[index].id).inserted {
+                // A repeated entry keeps its source identifier, so the generated document
+                // still says which source track each occurrence is.
+                if playlist.tracks[index].sourceID == nil, !playlist.tracks[index].id.isEmpty {
+                    playlist.tracks[index].sourceID = playlist.tracks[index].id
+                }
                 playlist.tracks[index].id = UUID().uuidString
                 seen.insert(playlist.tracks[index].id)
             }
+        }
+        if playlist.tracks.count > OpenShareLimits.maxTracksPerPlaylist {
+            // The validator's track-count error decides this: cap only when being over
+            // the limit is the playlist's only problem; anything else still fails.
+            let report = OpenShareDocumentValidator.validate(OpenShareDocument(playlist: playlist, exportedAt: dependencies.now()))
+            let blocking = report.errors.filter { $0.path != "playlist.tracks" }
+            if !blocking.isEmpty {
+                throw OpenShareError.validationFailed(blocking.map(OpenShareDocumentValidator.describe))
+            }
+            session.truncatedTrackCount = playlist.tracks.count - OpenShareLimits.maxTracksPerPlaylist
+            playlist.tracks = Array(playlist.tracks.prefix(OpenShareLimits.maxTracksPerPlaylist))
         }
         let document = OpenShareDocument(playlist: playlist, exportedAt: dependencies.now())
         try OpenShareDocumentValidator.requireValid(document)
@@ -381,6 +398,12 @@ package actor TransferEngine {
         session.playlistDescription = playlist.description
         session.playlistArtwork = playlist.artwork
         session.source = playlist.source
+        if session.reportedTotalTracks == nil {
+            // A file is its own authority: what it holds is the whole source.
+            session.reportedTotalTracks = playlist.tracks.count
+        }
+        session.skippedEpisodeCount = Self.metadataCount(playlist.metadata, key: "skippedEpisodes")
+        session.skippedUnavailableCount = Self.metadataCount(playlist.metadata, key: "skippedUnavailable")
         session.items = playlist.tracks.map(OpenShareTransferItem.init(track:))
         counts = OpenShareTransferCounts(items: session.items)
         emitSession()
@@ -397,9 +420,11 @@ package actor TransferEngine {
         guard needsRecovery || session.destinationPlaylist != nil else { return }
         needsRecovery = false
         let existing = try await wrapDestination { try await self.destination.playlists() }
-        if session.destinationPlaylist == nil, let before = session.playlistIDsBeforeCreation, let name = session.attemptedPlaylistName {
+        if session.destinationPlaylist == nil, let before = session.playlistIDsBeforeCreation {
+            // Adopted only by the transfer id the creation request carried: a playlist that
+            // merely shares the attempted name may belong to the user, not this transfer.
             let known = Set(before)
-            session.destinationPlaylist = existing.first { !known.contains($0.id) && $0.name == name }
+            session.destinationPlaylist = existing.first { $0.transferID == session.id && !known.contains($0.id) }
         }
         guard let playlist = session.destinationPlaylist else {
             unconfirmedIntent = nil
@@ -417,19 +442,26 @@ package actor TransferEngine {
         }
         let actual = try await wrapDestination { try await self.destination.trackIDs(inPlaylist: playlist.id) }
         if case let .intent(itemIDs, tracks, classifications, index)? = unconfirmedIntent {
+            // The insertion landed when the intent's tracks are where it put them, or when
+            // the playlist holds exactly the committed tracks plus the intent's.
+            let intentIDs = tracks.map(\.id)
+            let inPlace = index + intentIDs.count <= actual.count
+                && Array(actual[index..<(index + intentIDs.count)]) == intentIDs
             var expected = session.items.filter { $0.state == .done }.compactMap { $0.destinationTrack?.id }
+            var exact = false
             if index <= expected.count {
-                expected.insert(contentsOf: tracks.map(\.id), at: index)
-                if expected == actual {
-                    for (offset, itemID) in itemIDs.enumerated() {
-                        guard let itemIndex = session.items.firstIndex(where: { $0.id == itemID }), offset < tracks.count else { continue }
-                        mutate(itemIndex) { item in
-                            item.state = .done
-                            item.operation = nil
-                            item.failure = nil
-                            item.destinationTrack = tracks[offset]
-                            item.classification = offset < classifications.count ? classifications[offset] : nil
-                        }
+                expected.insert(contentsOf: intentIDs, at: index)
+                exact = expected == actual
+            }
+            if inPlace || exact {
+                for (offset, itemID) in itemIDs.enumerated() {
+                    guard let itemIndex = session.items.firstIndex(where: { $0.id == itemID }), offset < tracks.count else { continue }
+                    mutate(itemIndex) { item in
+                        item.state = .done
+                        item.operation = nil
+                        item.failure = nil
+                        item.destinationTrack = tracks[offset]
+                        item.classification = offset < classifications.count ? classifications[offset] : nil
                     }
                 }
             }
@@ -568,6 +600,7 @@ package actor TransferEngine {
         switch classification {
         case .unmatched: return OpenShareTrackFailure(reason: .notFound)
         case .ambiguous: return OpenShareTrackFailure(reason: .ambiguousMatch)
+        case .rejected: return OpenShareTrackFailure(reason: .ambiguousMatch, message: "The closest matches failed verification.")
         case .unavailable: return OpenShareTrackFailure(reason: .unavailable)
         case .unsupported: return OpenShareTrackFailure(reason: .unsupportedTrack)
         case .exact, .highConfidence:
@@ -652,7 +685,15 @@ package actor TransferEngine {
         let position = committedCount(before: first)
         let tracks = entries.map(\.1.track)
         let itemIDs = entries.map { session.items[$0.0].id }
-        await journal([.intent(itemIDs: itemIDs, tracks: tracks, classifications: entries.map(\.1.classification), index: position)], mayCheckpoint: false)
+        let intentEntry = TransferJournalEntry.intent(
+            itemIDs: itemIDs, tracks: tracks, classifications: entries.map(\.1.classification), index: position
+        )
+        let intentJournaled = await journal([intentEntry], mayCheckpoint: false)
+        if !intentJournaled {
+            // The journal is the only record of this insertion; keep it in memory so the
+            // terminal checkpoint can still put it back on disk.
+            unconfirmedIntent = intentEntry
+        }
         do {
             try await destination.insert(tracks, at: position, intoPlaylist: playlistID)
             for (index, entry) in entries {
@@ -667,7 +708,13 @@ package actor TransferEngine {
             }
             await journal([.committed(itemIDs: itemIDs)])
         } catch {
-            if error is CancellationError || Task.isCancelled { return }
+            if error is CancellationError || Task.isCancelled {
+                // The destination may already have written these tracks, and the terminal
+                // checkpoint is about to clear the journal that proves it: keep the intent
+                // so recovery can recognise the inserted tracks instead of adding them again.
+                unconfirmedIntent = intentEntry
+                return
+            }
             if entries.count > 1 {
                 // Find the track the destination refused: the rest still go in.
                 for (index, _) in entries where !Task.isCancelled { await insert([index], into: playlistID) }
@@ -753,9 +800,11 @@ package actor TransferEngine {
 
     private func finalize() async throws {
         setStage(.finalizing)
+        session.reconciliationUnverified = false
         if let playlist = session.destinationPlaylist {
             // Trust the destination over our own bookkeeping.
-            if let actual = try? await destination.trackIDs(inPlaylist: playlist.id) {
+            do {
+                let actual = try await destination.trackIDs(inPlaylist: playlist.id)
                 var lost: [Int] = []
                 reconcile(with: actual) { lost.append($0) }
                 for index in lost {
@@ -763,6 +812,10 @@ package actor TransferEngine {
                         reason: .insertionFailed, message: "\(destination.identity.displayName) didn't keep this song in the playlist."
                     ), candidates: nil, classification: nil)
                 }
+            } catch {
+                // The destination couldn't say what the playlist holds: the Done states
+                // below are unconfirmed, and the result says so instead of claiming a check ran.
+                session.reconciliationUnverified = true
             }
             if counts.done > 0 {
                 try await wrapDestination { try await self.destination.commit(playlistID: playlist.id) }
@@ -771,11 +824,15 @@ package actor TransferEngine {
         if counts.done == 0 {
             await removeEmptyPlaylist()
             session.status = .failed
-            session.failureMessage = "None of the songs could be matched in \(destination.identity.displayName)."
-        } else if counts.done == counts.total {
+            session.failureMessage = [partialRetrievalMessage(), "None of the songs could be matched in \(destination.identity.displayName)."]
+                .compactMap { $0 }.joined(separator: " ")
+        } else if counts.done == counts.total, !session.retrievalIncomplete {
             session.status = .completed
         } else {
             session.status = .completedWithErrors
+            // A playlist that arrived incomplete must never read as a clean success:
+            // the outcome and the message both say what is missing.
+            if let message = partialRetrievalMessage() { session.failureMessage = message }
         }
     }
 
@@ -786,6 +843,18 @@ package actor TransferEngine {
     }
 
     private func finishFailed(_ error: OpenShareError) async {
+        // A failed run must not list Done tracks it never confirmed: check what the
+        // destination actually holds, and send back to the queue anything it doesn't.
+        // When the destination can't answer, the Done states stay but are flagged
+        // unverified on the result rather than reported as confirmed.
+        if let playlist = session.destinationPlaylist {
+            do {
+                let actual = try await destination.trackIDs(inPlaylist: playlist.id)
+                reconcile(with: actual) { index in self.requeue(index) }
+            } catch {
+                session.reconciliationUnverified = true
+            }
+        }
         settleInFlight()
         if counts.done == 0 { await removeEmptyPlaylist() }
         session.status = .failed
@@ -818,6 +887,7 @@ package actor TransferEngine {
         session.completedAt = dependencies.now()
         updateDocument()
         await checkpoint()
+        await preserveUnconfirmedIntent()
         let result = makeResult()
         await dependencies.store.saveHistory(OpenShareHistoryEntry(result: result))
         emitSession()
@@ -878,6 +948,9 @@ package actor TransferEngine {
             destinationPlaylistID: session.destinationPlaylist?.id,
             destinationPlaylistName: session.destinationPlaylist?.name ?? session.resolvedPlaylistName,
             sourceProvider: session.provider, sourceURL: session.sourceURL, totalTracks: session.items.count,
+            reportedTotalTracks: session.reportedTotalTracks, truncatedTrackCount: session.truncatedTrackCount,
+            skippedEpisodeCount: session.skippedEpisodeCount, skippedUnavailableCount: session.skippedUnavailableCount,
+            retrievalIncomplete: session.retrievalIncomplete, reconciliationUnverified: session.reconciliationUnverified,
             transferredTracks: transferred, failedTracks: failed, skippedTrackCount: skipped, documentURL: documentURL,
             duration: session.activeDuration, completedAt: session.completedAt ?? dependencies.now(),
             failureMessage: session.failureMessage, revision: session.retryCount
@@ -913,16 +986,53 @@ package actor TransferEngine {
         emitSession()
     }
 
-    /** Appends to the journal. A full checkpoint (which clears the journal) never separates an intent from its confirmation. */
-    private func journal(_ entries: [TransferJournalEntry], mayCheckpoint: Bool = true) async {
+    /**
+     * A checkpoint clears the journal, including the intent of an insertion that was
+     * interrupted before it could be confirmed. Put that intent back on disk: without
+     * it the next run cannot tell the track was already inserted and would add it again.
+     */
+    private func preserveUnconfirmedIntent() async {
+        guard let intent = unconfirmedIntent else { return }
+        try? await dependencies.store.append([intent], to: session.id)
+    }
+
+    /** What the user needs to know when the source held more than the transfer retrieved; nil when retrieval was complete. */
+    private func partialRetrievalMessage() -> String? {
+        var parts: [String] = []
+        if let reported = session.reportedTotalTracks {
+            let accounted = session.items.count + session.skippedEpisodeCount + session.skippedUnavailableCount
+            if reported > accounted {
+                parts.append("The playlist on \(session.provider.displayName) lists \(reported) songs, but only \(session.items.count) could be read.")
+            }
+        } else if session.skippedEpisodeCount > 0 || session.skippedUnavailableCount > 0 {
+            let skipped = session.skippedEpisodeCount + session.skippedUnavailableCount
+            parts.append("\(skipped) \(skipped == 1 ? "entry" : "entries") in the source playlist couldn't be read.")
+        }
+        if session.truncatedTrackCount > 0 {
+            let dropped = session.truncatedTrackCount
+            parts.append("\(dropped) \(dropped == 1 ? "song" : "songs") past the \(OpenShareLimits.maxTracksPerPlaylist)-song limit \(dropped == 1 ? "was" : "were") left out.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /** A whole-number count from playlist metadata (a provider's `skippedEpisodes`, …); 0 when absent. */
+    private static func metadataCount(_ metadata: OpenShareMetadata?, key: String) -> Int {
+        guard let value = metadata?[key], case let .number(number) = value else { return 0 }
+        return max(0, Int(number))
+    }
+
+    /** Appends to the journal; false when the entries couldn't be written. A full checkpoint (which clears the journal) never separates an intent from its confirmation. */
+    @discardableResult
+    private func journal(_ entries: [TransferJournalEntry], mayCheckpoint: Bool = true) async -> Bool {
         do {
             try await dependencies.store.append(entries, to: session.id)
         } catch {
             fatalError = fatalError ?? OpenShareError.wrap(error) { .storage($0) }
-            return
+            return false
         }
         journaledSinceCheckpoint += entries.count
         if mayCheckpoint, journaledSinceCheckpoint >= Self.checkpointInterval { await checkpoint() }
+        return true
     }
 
     private func checkpoint() async {

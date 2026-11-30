@@ -608,7 +608,7 @@ final class Library: ObservableObject {
  * recompute the library per song.
  */
 extension Library {
-    func createImportedPlaylist(name: String, description: String?, songs: [Song], folderName: String?) -> String {
+    func createImportedPlaylist(name: String, description: String?, songs: [Song], folderName: String?, transferID: String? = nil) -> String {
         var folderId: String?
         if let folderName {
             let clean = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -620,7 +620,7 @@ extension Library {
                 }
             }
         }
-        let id = store.createPlaylist(name, description: description, songs: songs, folderId: folderId)
+        let id = store.createPlaylist(name, description: description, songs: songs, folderId: folderId, transferID: transferID)
         refresh()
         return id
     }
