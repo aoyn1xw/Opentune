@@ -49,6 +49,8 @@ public typealias OpenShareProviderID = OpenShareCore.OpenShareProviderID
 public typealias SpotifyEmbedProvider = OpenShareCore.SpotifyEmbedProvider
 /** Apple Music playlists from their public page — no developer token, no MusicKit App Service, no user permission, no sign-in. */
 public typealias AppleMusicPageProvider = OpenShareCore.AppleMusicPageProvider
+/** Detects playlist links and resolves them to a provider and a reference. */
+public typealias OpenSharePlaylistResolver = OpenShareCore.OpenSharePlaylistResolver
 
 // MARK: - Destination (what an application implements)
 
@@ -73,12 +75,16 @@ public typealias OpenShareTrackNormalizer = OpenShareCore.OpenShareTrackNormaliz
 
 /** Every failure the SDK reports, with a user-readable message. */
 public typealias OpenShareError = OpenShareCore.OpenShareError
+/** The SDK's fixed limits (sizes, counts, timeouts). */
+public typealias OpenShareLimits = OpenShareCore.OpenShareLimits
 /** A playlist as a validated, shareable document. */
 public typealias OpenShareDocument = OpenShareCore.OpenShareDocument
 /** Where the SDK keeps documents, checkpoints and history. */
 public typealias OpenShareStorage = OpenShareCore.OpenShareStorage
 /** Options for a transfer: matching policy, artwork, naming, retention. */
 public typealias OpenShareTransferOptions = OpenShareCore.OpenShareTransferOptions
+/** Whether a transfer's documents are kept or deleted when it finishes. */
+public typealias OpenShareDocumentRetention = OpenShareCore.OpenShareDocumentRetention
 /** The final, factual result of a transfer, computed from the persisted session. */
 public typealias OpenShareTransferResult = OpenShareCore.OpenShareTransferResult
 /** One transfer's persisted state: its queue, progress and outcome. */
@@ -102,6 +108,8 @@ public typealias OpenSharePlaylist = OpenShareCore.OpenSharePlaylist
 public typealias OpenSharePlaylistSummary = OpenShareCore.OpenSharePlaylistSummary
 /** One playlist track, as a provider states it. */
 public typealias OpenShareTrack = OpenShareCore.OpenShareTrack
+/** Which versions a recording is: live, remix, remaster, acoustic, and the rest. */
+public typealias OpenShareRecordingVersion = OpenShareCore.OpenShareRecordingVersion
 /** One artist on a track. */
 public typealias OpenShareArtist = OpenShareCore.OpenShareArtist
 /** The album a track belongs to, when known. */
@@ -156,3 +164,10 @@ public typealias OpenSharePagedCatalogSearchProvider = OpenShareCore.OpenSharePa
 public typealias OpenShareVerificationEvidence = OpenShareCore.OpenShareVerificationEvidence
 /** One verification signal's outcome: match, mismatch or unknown. */
 public typealias OpenShareVerificationSignal = OpenShareCore.OpenShareVerificationSignal
+
+// MARK: - Logging and retry
+
+/** Redacts credentials and tokens from text before it is logged. */
+public typealias OpenShareLogRedactor = OpenShareCore.OpenShareLogRedactor
+/** How transient failures are retried: attempts, backoff, Retry-After cap. */
+public typealias OpenShareRetryPolicy = OpenShareCore.OpenShareRetryPolicy
