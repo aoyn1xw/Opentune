@@ -47,7 +47,9 @@ application.
 ## Call order during a transfer
 
 1. `searchCatalog(_:)` — concurrently, at most `OpenShareTransferOptions.maxConcurrentSearches` at
-   a time, up to two queries per source track.
+   a time, up to four query plans per source track (text, ISRC, title + artist + album, raw
+   fallback), each paged up to three pages when the adapter implements
+   `OpenSharePagedCatalogSearchProvider`.
 2. `playlists()` and then `createPlaylist(_:)` — once, when the first matched track is ready to be
    inserted.
 3. `insert(_:at:intoPlaylist:)` — one call at a time, for runs of matched tracks in source order.
@@ -66,7 +68,10 @@ to make the session agree with what the destination really holds (see
 - Implement `searchCatalog(_:)` by calling the same search service the application's own search
   screen uses, so users get the results they would get by searching themselves.
 - Return tracks best first. Return an empty array for "no results".
-- Honour `query.limit` (the most results the SDK will look at; currently at least 20).
+- Honour `query.limit` (the most results per page the SDK will look at; currently at least 20).
+- When the catalog pages, also implement `searchCatalogPage(_:continuation:)` (see
+  [Catalog search](CatalogSearch.md#opensharepagedcatalogsearchprovider)) so the engine can look
+  past the first page instead of stopping at it.
 - `query.text` is free text such as "Song Title Primary Artist". `query.track` is the full source
   track, for adapters that can search by ISRC or other fields.
 - Throw `OpenShareError.rateLimited(retryAfterSeconds:)` or `OpenShareError.network(_:)` for
@@ -264,7 +269,7 @@ import OpenTuneCore
  *
  * Nothing here keeps a second copy of the library.
  */
-final class OpenTuneDestinationAdapter: OpenShareDestination {
+final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCatalogSearchProvider {
     let identity = OpenShareDestinationIdentity(id: "com.opentune.ios", displayName: "OpenTune")
     /** Covers, descriptions and repeated songs are all stored; a playlist a transfer created can be removed again. */
     let capabilities: OpenShareDestinationCapabilities = .all
@@ -280,8 +285,51 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
     // MARK: Catalog
 
     func searchCatalog(_ query: OpenShareCatalogQuery) async throws -> [OpenShareCatalogTrack] {
+        try await searchCatalogPage(query, continuation: nil).tracks
+    }
+
+    /**
+     * One page of a query, songs only. The engine pages until a match is accepted, so a
+     * search never stops at the mixed first page: the songs filter keeps top results,
+     * albums and artists from eating the limit, and continuations bring the songs after
+     * them. Every call passes `.none` for retries — the matching engine is the only
+     * retry layer (`OpenShareRetryPolicy`), so a transient failure is retried three
+     * times there instead of three times per layer.
+     */
+    func searchCatalogPage(_ query: OpenShareCatalogQuery, continuation: String?) async throws -> OpenShareCatalogPage {
         do {
-            return try await search.songs(query.text).prefix(query.limit).map(Self.catalogTrack)
+            switch query.kind {
+            case .isrc:
+                // YouTube Music has no ISRC index and its results carry no ISRCs, so a
+                // bare-ISRC search returns nothing useful; the track's candidates were
+                // already searched by the text plan, and the scorer corroborates an ISRC
+                // from candidate metadata whenever a catalog carries one. Answer empty
+                // rather than spending a request on a query that cannot match.
+                return OpenShareCatalogPage(tracks: [], continuation: nil)
+            case .text, .titleArtistAlbum:
+                // Both kinds are text searches; the album plan's text already includes the
+                // album, so the same songs-only page answers it.
+                if let continuation {
+                    let (results, next) = try await search.more(continuation, retry: .none)
+                    return OpenShareCatalogPage(
+                        tracks: Array(MusicCatalogSearch.songs(from: results).prefix(query.limit)).map(Self.catalogTrack),
+                        continuation: next
+                    )
+                }
+                let (results, next) = try await search.page(query.text, params: MusicCatalogSearch.songsParams, retry: .none)
+                var songs = MusicCatalogSearch.songs(from: results)
+                var token = next
+                if songs.isEmpty, token == nil {
+                    // The songs filter can come back empty for a query the mixed page
+                    // still answers (the Search tab falls back the same way); one mixed
+                    // page, songs only.
+                    songs = try await search.songs(query.text, retry: .none)
+                    token = nil
+                }
+                return OpenShareCatalogPage(
+                    tracks: Array(songs.prefix(query.limit)).map(Self.catalogTrack), continuation: token
+                )
+            }
         } catch let failure as Innertube.Failure {
             throw Self.error(for: failure)
         }
@@ -321,23 +369,39 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
 
     // MARK: Playlists
 
+    /** Where `Library` keeps library.json; the disk checks read the same file the store writes. */
+    private static var libraryDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("OpenTune", isDirectory: true)
+    }
+
     func playlists() async throws -> [OpenShareDestinationPlaylist] {
         await MainActor.run {
-            library.playlists.map { OpenShareDestinationPlaylist(id: $0.id, name: $0.name) }
+            library.playlists.map { playlist in
+                OpenShareDestinationPlaylist(id: playlist.id, name: playlist.name, transferID: playlist.transferID)
+            }
         }
     }
 
     func createPlaylist(_ request: OpenSharePlaylistCreationRequest) async throws -> OpenShareDestinationPlaylist {
         try await MainActor.run {
-            let id = library.createImportedPlaylist(name: request.name, description: request.description, songs: [], folderName: nil)
+            let id = library.createImportedPlaylist(
+                name: request.name, description: request.description, songs: [], folderName: nil,
+                transferID: request.transferID
+            )
             guard let created = library.playlist(id) else {
                 throw OpenShareError.destination("OpenTune couldn't create the playlist.")
+            }
+            // The playlist must be on disk, not just in memory, before the engine may call it created.
+            guard let directory = Self.libraryDirectory,
+                  LibraryStore.persistedSongIDs(forPlaylist: created.id, in: directory) != nil else {
+                throw OpenShareError.destination("OpenTune couldn't save the playlist.")
             }
             if let artwork = request.artwork {
                 // A cover that can't be stored isn't worth failing the transfer for: the playlist shows its songs' covers.
                 try? library.setPlaylistArtwork(id, imageData: artwork.imageData)
             }
-            return OpenShareDestinationPlaylist(id: created.id, name: created.name)
+            return OpenShareDestinationPlaylist(id: created.id, name: created.name, transferID: request.transferID)
         }
     }
 
@@ -354,7 +418,10 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
             updated.insert(contentsOf: songs, at: index)
             // One store write and one library refresh per batch, repeats kept as given.
             library.setSongs(updated, forPlaylist: playlistID)
-            guard library.playlist(playlistID)?.songs.count == updated.count else {
+            // Done means on disk: re-read the file and compare the whole list, instead of
+            // trusting the in-memory library (a failed store write looks identical there).
+            guard let directory = Self.libraryDirectory,
+                  LibraryStore.persistedSongIDs(forPlaylist: playlistID, in: directory) == updated.map(\.videoId) else {
                 throw OpenShareError.destination("OpenTune couldn't save the songs to the playlist.")
             }
         }
@@ -370,9 +437,13 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
     }
 
     func deletePlaylist(id: String) async throws {
-        await MainActor.run { library.deletePlaylist(id) }
+        await MainActor.run {
+            library.deletePlaylist(id)
+        }
     }
 }
+
+
 ```
 
 ### What each part does
@@ -383,9 +454,18 @@ can delete a playlist.
 
 **Catalog search.** `searchCatalog(_:)` delegates to `MusicCatalogSearch`, the same service
 OpenTune's Search tab uses (`OpenTuneCore/Sources/OpenTuneCore/MusicCatalogSearch.swift`), so a
-transfer sees the same results, caches and request policy as a user searching by hand.
-`search.songs(query.text)` returns only the song results of the query, in order, with the first
-occurrence of each video id; the adapter cuts the list to `query.limit` and maps each song.
+transfer sees the same results, caches and request policy as a user searching by hand. The
+adapter also implements `OpenSharePagedCatalogSearchProvider`: `searchCatalogPage(_:continuation:)`
+reads the songs-only page (`MusicCatalogSearch.songsParams`) and follows its continuations, so the
+engine can page past the mixed first page until a match is accepted. The ISRC plan is answered
+empty — YouTube Music has no ISRC index and its results carry no ISRCs, and the track's candidates
+were already searched by the text plan. The title + artist + album plan is a text search whose
+text already includes the album. Every catalog call passes `retry: .none`: the matching engine is
+the only retry layer, so a transient failure is retried three times there instead of three times
+per layer. `MusicCatalogSearch.songs(from:)` returns only the song results of a page, in order,
+with the first occurrence of each video id; the adapter cuts each page to `query.limit` and maps
+each song. When the songs filter comes back empty with no continuation, the adapter falls back to
+one mixed page, the way the Search tab does.
 
 **Mapping a catalog track.** `catalogTrack(_:)` uses the catalog's video id as
 `OpenShareCatalogTrack.id`, splits the combined artist credit with
@@ -424,8 +504,8 @@ already persisted.
 ### How OpenTune wires it up
 
 `OpenShareCenter` (`OpenTune/OpenTune/OpenShare/OpenShareCenter.swift`) builds the configuration
-once: `AppleMusicProvider()` always, `SpotifyProvider` only when the build supplies a valid client
-id, the adapter as destination, `onCompletion` to re-index the library for Spotlight when a
+once: `[SpotifyEmbedProvider(), AppleMusicPageProvider()]` registered by default with no
+client-id gating, the adapter as destination, `onCompletion` to re-index the library for Spotlight when a
 playlist was created, and `onOpenPlaylist` to post OpenTune's own "open playlist" notification.
 `RootView` presents the official interface:
 

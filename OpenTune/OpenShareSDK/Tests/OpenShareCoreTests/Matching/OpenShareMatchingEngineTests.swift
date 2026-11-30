@@ -260,11 +260,11 @@ final class OpenShareMatchingEngineTests: XCTestCase {
     func testCacheIsBounded() {
         var cache = OpenShareSearchCache(capacity: 10, ttl: 100)
         let now = Date(timeIntervalSince1970: 0)
-        for index in 0..<10 { cache.insert([weeknd], for: "k\(index)", now: now) }
+        for index in 0..<10 { cache.insert(OpenShareCatalogPage(tracks: [weeknd]), for: "k\(index)", now: now) }
         XCTAssertEqual(cache.count, 10)
         // Touch k0 so it is the most recently used.
         XCTAssertNotNil(cache.value(for: "k0", now: now))
-        for index in 10..<200 { cache.insert([weeknd], for: "k\(index)", now: now) }
+        for index in 10..<200 { cache.insert(OpenShareCatalogPage(tracks: [weeknd]), for: "k\(index)", now: now) }
         XCTAssertLessThanOrEqual(cache.count, 10)
         XCTAssertNotNil(cache.value(for: "k199", now: now))
         XCTAssertNil(cache.value(for: "k1", now: now))

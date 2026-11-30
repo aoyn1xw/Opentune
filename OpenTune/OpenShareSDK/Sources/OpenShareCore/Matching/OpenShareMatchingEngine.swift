@@ -8,7 +8,8 @@ import FoundationNetworking
  *
  * Per track: up to four catalog searches (a text query, the source ISRC, a
  * title + primary artist + album query, and the raw "title artists" fallback, in that
- * order, stopping as soon as one is accepted), scored by fixed rules (ISRC, title,
+ * order, stopping as soon as one is accepted), each paged (up to `maxSearchPages`
+ * pages, stopping as soon as one is accepted) and scored by fixed rules (ISRC, title,
  * artists, duration, recording version, album, disc/track number, release year).
  * Identical searches from different tracks share one in-flight request and a bounded
  * result cache; a limiter bounds concurrent catalog searches; rate limits and transient
@@ -23,6 +24,9 @@ public actor OpenShareMatchingEngine {
     /** The policy every match is decided with. */
     public nonisolated let policy: OpenShareMatchingPolicy
 
+    /** Most pages fetched for one query plan before giving up on that plan. */
+    static let maxSearchPages = 3
+
     private let catalog: any OpenShareCatalogSearchProvider
     private let retry: OpenShareRetryPolicy
     private let sleep: @Sendable (TimeInterval) async throws -> Void
@@ -33,7 +37,7 @@ public actor OpenShareMatchingEngine {
 
     private struct InFlightSearch {
         let token: UUID
-        let task: Task<[OpenShareCatalogTrack], any Error>
+        let task: Task<OpenShareCatalogPage, any Error>
         let started: OpenShareSearchStartSignal
         var waiters: Int
     }
@@ -106,13 +110,26 @@ public actor OpenShareMatchingEngine {
         let limit = max(20, policy.maxCandidates)
         for query in Self.queryPlans(for: track, title: source.title, version: source.version, limit: limit) {
             if result.accepted != nil { break }
-            let found = try await sharedSearch(query, key: Self.searchKey(query.text, isrc: source.isrc), progress: progress)
-            try Task.checkCancellation()
-            progress.scoring()
-            for candidate in found where seen.insert(candidate.id).inserted {
-                scored.append(OpenShareMatchScorer.score(source, candidate: candidate, policy: policy))
-            }
-            result = OpenShareMatchScorer.result(OpenShareMatchScorer.rank(scored), policy: policy)
+            // Page this plan until a match is accepted, the pages run out, or the page cap
+            // is hit, scoring each page as it arrives; an exact match buried below junk on
+            // the first page is still found.
+            var continuation: String? = nil
+            var pages = 0
+            repeat {
+                let page = try await sharedSearchPage(
+                    query, continuation: continuation, key: Self.searchKey(query.text, isrc: source.isrc), progress: progress
+                )
+                try Task.checkCancellation()
+                progress.scoring()
+                for candidate in page.tracks where seen.insert(candidate.id).inserted {
+                    scored.append(OpenShareMatchScorer.score(source, candidate: candidate, policy: policy))
+                }
+                result = OpenShareMatchScorer.result(OpenShareMatchScorer.rank(scored), policy: policy)
+                // A continuation that repeats the one just used means the provider is
+                // looping; treat it as the last page.
+                continuation = page.continuation == continuation ? nil : page.continuation
+                pages += 1
+            } while result.accepted == nil && continuation != nil && pages < Self.maxSearchPages
         }
         try Task.checkCancellation()
         return result
@@ -201,18 +218,25 @@ public actor OpenShareMatchingEngine {
 
     // MARK: - Shared, cached, limited, retried searches
 
-    private func sharedSearch(
-        _ query: OpenShareCatalogQuery, key: String, progress: OpenShareMatchProgress
-    ) async throws -> [OpenShareCatalogTrack] {
-        if let cached = cache.value(for: key, now: now()) { return cached }
+    /**
+     * One page of one query plan, shared, cached and limited like a whole search.
+     * The page key is the search key plus the continuation, so different pages of the
+     * same query are different requests. A catalog that doesn't page answers its first
+     * page from `searchCatalog(_:)` and has no later pages.
+     */
+    private func sharedSearchPage(
+        _ query: OpenShareCatalogQuery, continuation: String?, key: String, progress: OpenShareMatchProgress
+    ) async throws -> OpenShareCatalogPage {
+        let pageKey = continuation.map { "\(key)\u{1F}\($0)" } ?? key
+        if let cached = cache.value(for: pageKey, now: now()) { return cached }
         try Task.checkCancellation()
 
         let token: UUID
-        let task: Task<[OpenShareCatalogTrack], any Error>
+        let task: Task<OpenShareCatalogPage, any Error>
         let started: OpenShareSearchStartSignal
-        if var existing = inFlight[key] {
+        if var existing = inFlight[pageKey] {
             existing.waiters += 1
-            inFlight[key] = existing
+            inFlight[pageKey] = existing
             token = existing.token
             task = existing.task
             started = existing.started
@@ -225,21 +249,33 @@ public actor OpenShareMatchingEngine {
             token = UUID()
             started = signal
             task = Task { [weak self] in
-                let tracks = try await Self.performSearch(
-                    query, catalog: catalog, limiter: limiter, retry: retry, sleep: sleep, started: signal
+                let page = try await Self.performSearch(
+                    fetch: { try await Self.fetchPage(query, continuation: continuation, catalog: catalog) },
+                    limiter: limiter, retry: retry, sleep: sleep, started: signal
                 )
-                await self?.store(tracks, for: key)
-                return tracks
+                await self?.store(page, for: pageKey)
+                return page
             }
-            inFlight[key] = InFlightSearch(token: token, task: task, started: signal, waiters: 1)
+            inFlight[pageKey] = InFlightSearch(token: token, task: task, started: signal, waiters: 1)
         }
-        defer { leave(key: key, token: token) }
+        defer { leave(key: pageKey, token: token) }
         started.whenStarted { progress.searchStarted() }
         return try await Self.awaitCancellably(task)
     }
 
-    private func store(_ tracks: [OpenShareCatalogTrack], for key: String) {
-        cache.insert(tracks, for: key, now: now())
+    private func store(_ page: OpenShareCatalogPage, for key: String) {
+        cache.insert(page, for: key, now: now())
+    }
+
+    /** One page from [catalog]: its paged search when it has one, else the single-shot search as the only page. */
+    private static func fetchPage(
+        _ query: OpenShareCatalogQuery, continuation: String?, catalog: any OpenShareCatalogSearchProvider
+    ) async throws -> OpenShareCatalogPage {
+        if let paged = catalog as? OpenSharePagedCatalogSearchProvider {
+            return try await paged.searchCatalogPage(query, continuation: continuation)
+        }
+        guard continuation == nil else { return OpenShareCatalogPage(tracks: [], continuation: nil) }
+        return OpenShareCatalogPage(tracks: try await catalog.searchCatalog(query), continuation: nil)
     }
 
     /** One waiter is done; the last one out cancels a still-running search nobody needs. */
@@ -254,29 +290,30 @@ public actor OpenShareMatchingEngine {
         }
     }
 
-    /** One catalog search with a concurrency slot, retried per [retry]. Throws `CancellationError` or `OpenShareError`. */
-    private static func performSearch(
-        _ query: OpenShareCatalogQuery, catalog: any OpenShareCatalogSearchProvider, limiter: OpenShareSearchLimiter,
-        retry: OpenShareRetryPolicy, sleep: @Sendable (TimeInterval) async throws -> Void, started: OpenShareSearchStartSignal
-    ) async throws -> [OpenShareCatalogTrack] {
+    /** One catalog fetch with a concurrency slot, retried per [retry]. Throws `CancellationError` or `OpenShareError`. */
+    private static func performSearch<T: Sendable>(
+        fetch: @Sendable () async throws -> T,
+        limiter: OpenShareSearchLimiter, retry: OpenShareRetryPolicy,
+        sleep: @Sendable (TimeInterval) async throws -> Void, started: OpenShareSearchStartSignal
+    ) async throws -> T {
         var attempt = 0
         while true {
             try Task.checkCancellation()
             let failure: any Error
             do {
                 try await limiter.acquire()
-                let tracks: [OpenShareCatalogTrack]
+                let value: T
                 do {
                     try Task.checkCancellation()
                     started.fire()
-                    tracks = try await catalog.searchCatalog(query)
+                    value = try await fetch()
                 } catch {
                     await limiter.release()
                     throw error
                 }
                 await limiter.release()
                 try Task.checkCancellation()
-                return tracks
+                return value
             } catch {
                 failure = error
             }
@@ -482,12 +519,12 @@ actor OpenShareSearchLimiter {
 }
 
 /**
- * Catalog results by search key, with a time to live and a bounded size; when
+ * Catalog pages by search key (and continuation), with a time to live and a bounded size; when
  * it is full, expired entries go first, then the least recently used.
  */
 struct OpenShareSearchCache {
     private struct Entry {
-        let value: [OpenShareCatalogTrack]
+        let value: OpenShareCatalogPage
         let expires: Date
         var lastUsed: UInt64
     }
@@ -504,7 +541,7 @@ struct OpenShareSearchCache {
 
     var count: Int { entries.count }
 
-    mutating func value(for key: String, now: Date) -> [OpenShareCatalogTrack]? {
+    mutating func value(for key: String, now: Date) -> OpenShareCatalogPage? {
         guard var entry = entries[key] else { return nil }
         guard entry.expires > now else {
             entries[key] = nil
@@ -516,7 +553,7 @@ struct OpenShareSearchCache {
         return entry.value
     }
 
-    mutating func insert(_ value: [OpenShareCatalogTrack], for key: String, now: Date) {
+    mutating func insert(_ value: OpenShareCatalogPage, for key: String, now: Date) {
         tick += 1
         entries[key] = Entry(value: value, expires: now.addingTimeInterval(ttl), lastUsed: tick)
         guard entries.count > capacity else { return }

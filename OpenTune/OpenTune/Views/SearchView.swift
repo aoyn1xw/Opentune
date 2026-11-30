@@ -17,7 +17,7 @@ enum SearchScope: String, CaseIterable, Identifiable {
      */
     var innertubeParams: String? {
         switch self {
-        case .songs: return "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+        case .songs: return MusicCatalogSearch.songsParams
         case .albums: return "EgWKAQIYAWoMEA4QChADEAQQCRAF"
         case .artists: return "EgWKAQIgAWoMEA4QChADEAQQCRAF"
         case .playlists: return "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU="
@@ -246,7 +246,7 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             let online = await NetworkMonitor.shared.isOnline
             guard online, !Task.isCancelled else { return }
-            async let fetchedSuggestions = (try? await MusicRepository.suggestions(trimmed)) ?? []
+            async let fetchedSuggestions = (try? await MusicCatalogSearch.shared.suggestions(trimmed)) ?? []
             if resultsKey != Self.key(trimmed, scope) {
                 performSearch(trimmed)
             }

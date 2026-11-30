@@ -116,15 +116,15 @@ public actor Innertube {
         try await postMusic("browse", ["continuation": token], query: ["ctoken": token, "continuation": token, "type": "next"])
     }
 
-    public func search(_ query: String, params: String? = nil) async throws -> JSON {
+    public func search(_ query: String, params: String? = nil, retry: RetryPolicy = .default) async throws -> JSON {
         var body: [String: Any] = ["query": query]
         if let params { body["params"] = params }
-        return try await postMusic("search", body)
+        return try await postMusic("search", body, retry: retry)
     }
 
     /** The next page of a search, from the token its previous page ended with. */
-    public func searchContinuation(_ token: String) async throws -> JSON {
-        try await postMusic("search", [:], query: ["ctoken": token, "continuation": token, "type": "next"])
+    public func searchContinuation(_ token: String, retry: RetryPolicy = .default) async throws -> JSON {
+        try await postMusic("search", [:], query: ["ctoken": token, "continuation": token, "type": "next"], retry: retry)
     }
 
     public func searchSuggestions(_ input: String) async throws -> JSON {
@@ -185,7 +185,9 @@ public actor Innertube {
 
     // MARK: Requests
 
-    private func postMusic(_ endpoint: String, _ extras: [String: Any], query: [String: String] = [:]) async throws -> JSON {
+    private func postMusic(
+        _ endpoint: String, _ extras: [String: Any], query: [String: String] = [:], retry: RetryPolicy = .default
+    ) async throws -> JSON {
         var client: [String: Any] = ["clientName": "WEB_REMIX", "clientVersion": Self.webRemixVersion, "hl": language, "gl": region]
         if let visitorData { client["visitorData"] = visitorData }
         var body = extras
@@ -199,7 +201,7 @@ public actor Innertube {
             "X-YouTube-Client-Version": Self.webRemixVersion,
         ]
         if let visitorData { headers["X-Goog-Visitor-Id"] = visitorData }
-        let json = try await post("\(Self.musicBase)/\(endpoint)", body: body, headers: headers, query: query)
+        let json = try await post("\(Self.musicBase)/\(endpoint)", body: body, headers: headers, query: query, retry: retry)
         if visitorData == nil { visitorData = json.o("responseContext").s("visitorData") }
         return json
     }
@@ -295,11 +297,11 @@ public enum MusicRepository {
         return (InnertubeParser.parseHomeContinuation(json), InnertubeParser.sectionListContinuation(json))
     }
 
-    public static func search(_ query: String) async throws -> [SearchResult] {
+    public static func search(_ query: String, retry: RetryPolicy = .default) async throws -> [SearchResult] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return try await searchCache.value(for: key) {
             try await searchRequests.execute(key: key) {
-                InnertubeParser.parseSearch(try await Innertube.shared.search(query))
+                InnertubeParser.parseSearch(try await Innertube.shared.search(query, retry: retry))
             }
         }
     }
@@ -308,14 +310,14 @@ public enum MusicRepository {
      * A filtered search page (songs, albums, …) and the token for the page after it.
      * Only filtered pages continue; the mixed "top results" page doesn't.
      */
-    public static func searchPage(_ query: String, params: String) async throws -> (results: [SearchResult], continuation: String?) {
-        let json = try await Innertube.shared.search(query, params: params)
+    public static func searchPage(_ query: String, params: String, retry: RetryPolicy = .default) async throws -> (results: [SearchResult], continuation: String?) {
+        let json = try await Innertube.shared.search(query, params: params, retry: retry)
         return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
     }
 
     /** The page after [token], and the token after that. */
-    public static func moreSearch(_ token: String) async throws -> (results: [SearchResult], continuation: String?) {
-        let json = try await Innertube.shared.searchContinuation(token)
+    public static func moreSearch(_ token: String, retry: RetryPolicy = .default) async throws -> (results: [SearchResult], continuation: String?) {
+        let json = try await Innertube.shared.searchContinuation(token, retry: retry)
         return (InnertubeParser.parseSearch(json), InnertubeParser.searchContinuation(json))
     }
 

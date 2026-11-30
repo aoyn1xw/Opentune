@@ -11,7 +11,7 @@ import OpenTuneCore
  *
  * Nothing here keeps a second copy of the library.
  */
-final class OpenTuneDestinationAdapter: OpenShareDestination {
+final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCatalogSearchProvider {
     let identity = OpenShareDestinationIdentity(id: "com.opentune.ios", displayName: "OpenTune")
     /** Covers, descriptions and repeated songs are all stored; a playlist a transfer created can be removed again. */
     let capabilities: OpenShareDestinationCapabilities = .all
@@ -27,8 +27,51 @@ final class OpenTuneDestinationAdapter: OpenShareDestination {
     // MARK: Catalog
 
     func searchCatalog(_ query: OpenShareCatalogQuery) async throws -> [OpenShareCatalogTrack] {
+        try await searchCatalogPage(query, continuation: nil).tracks
+    }
+
+    /**
+     * One page of a query, songs only. The engine pages until a match is accepted, so a
+     * search never stops at the mixed first page: the songs filter keeps top results,
+     * albums and artists from eating the limit, and continuations bring the songs after
+     * them. Every call passes `.none` for retries — the matching engine is the only
+     * retry layer (`OpenShareRetryPolicy`), so a transient failure is retried three
+     * times there instead of three times per layer.
+     */
+    func searchCatalogPage(_ query: OpenShareCatalogQuery, continuation: String?) async throws -> OpenShareCatalogPage {
         do {
-            return try await search.songs(query.text).prefix(query.limit).map(Self.catalogTrack)
+            switch query.kind {
+            case .isrc:
+                // YouTube Music has no ISRC index and its results carry no ISRCs, so a
+                // bare-ISRC search returns nothing useful; the track's candidates were
+                // already searched by the text plan, and the scorer corroborates an ISRC
+                // from candidate metadata whenever a catalog carries one. Answer empty
+                // rather than spending a request on a query that cannot match.
+                return OpenShareCatalogPage(tracks: [], continuation: nil)
+            case .text, .titleArtistAlbum:
+                // Both kinds are text searches; the album plan's text already includes the
+                // album, so the same songs-only page answers it.
+                if let continuation {
+                    let (results, next) = try await search.more(continuation, retry: .none)
+                    return OpenShareCatalogPage(
+                        tracks: Array(MusicCatalogSearch.songs(from: results).prefix(query.limit)).map(Self.catalogTrack),
+                        continuation: next
+                    )
+                }
+                let (results, next) = try await search.page(query.text, params: MusicCatalogSearch.songsParams, retry: .none)
+                var songs = MusicCatalogSearch.songs(from: results)
+                var token = next
+                if songs.isEmpty, token == nil {
+                    // The songs filter can come back empty for a query the mixed page
+                    // still answers (the Search tab falls back the same way); one mixed
+                    // page, songs only.
+                    songs = try await search.songs(query.text, retry: .none)
+                    token = nil
+                }
+                return OpenShareCatalogPage(
+                    tracks: Array(songs.prefix(query.limit)).map(Self.catalogTrack), continuation: token
+                )
+            }
         } catch let failure as Innertube.Failure {
             throw Self.error(for: failure)
         }

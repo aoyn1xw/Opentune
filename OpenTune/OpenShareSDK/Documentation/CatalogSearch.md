@@ -21,13 +21,38 @@ matching (see [Matching without a transfer](#matching-without-a-transfer)).
 
 Implement it by calling the same search service the application's own search screen uses.
 
+## OpenSharePagedCatalogSearchProvider
+
+```swift
+public struct OpenShareCatalogPage: Sendable {
+    public var tracks: [OpenShareCatalogTrack]
+    public var continuation: String?
+}
+
+public protocol OpenSharePagedCatalogSearchProvider: OpenShareCatalogSearchProvider {
+    func searchCatalogPage(_ query: OpenShareCatalogQuery, continuation: String?) async throws -> OpenShareCatalogPage
+}
+```
+
+An adapter that can page its catalog implements this instead of answering every query with
+one page. The engine fetches up to three pages per query plan (`OpenShareMatchingEngine.maxSearchPages`),
+stopping as soon as a page produces a match the policy accepts, so an exact match buried below
+junk on the first page is still found. Call with `continuation == nil` for the first page and pass
+back the continuation a page returned for the next one; return `continuation == nil` on the last
+page. Each page holds at most `query.limit` tracks. A provider that doesn't page keeps working
+unchanged: the engine calls `searchCatalog(_:)` once and treats its result as the only page.
+
+`OpenShareDestination` does not require paging; the OpenTune adapter implements it with the
+songs-only YouTube Music page and its continuations (see [Destination adapters](DestinationAdapters.md)).
+
 ## OpenShareCatalogQuery
 
 | Property | Meaning |
 | --- | --- |
 | `text` | Free text built from the source track, for example "Song Title Primary Artist". |
 | `track` | The source `OpenShareTrack` being matched, for adapters that can search by ISRC, album or other fields. |
-| `limit` | The most results the SDK will look at. The matching engine passes `max(20, policy.maxCandidates)`. |
+| `limit` | The most results the SDK looks at per page. The matching engine passes `max(20, policy.maxCandidates)`. |
+| `kind` | What the adapter should search by: `.text`, `.isrc` or `.titleArtistAlbum`. |
 
 ## Which queries are issued
 
@@ -76,6 +101,12 @@ When retries are exhausted, `match` throws. In a transfer, that track ends in th
 reason `providerRestriction` (rate limit) or `networkFailure`, and the transfer continues. Both
 reasons are retryable from the interface.
 
+The engine is the only retry layer for catalog searches. An adapter must not retry a search
+itself: the OpenTune adapter passes `RetryPolicy.none` to the catalog, so a transient failure is
+retried three times by the engine (a `Retry-After` of at most 30 s waited out as given), not three
+times per layer. A catalog that retries internally would turn those three engine retries into up
+to sixteen attempts.
+
 ## What the SDK does for you
 
 `OpenShareMatchingEngine` wraps the adapter's search with:
@@ -86,9 +117,11 @@ reasons are retryable from the interface.
 - **Request de-duplication.** Identical searches from different tracks share one in-flight
   request. Two searches are identical when their query text matches case-insensitively (whitespace
   collapsed) and their source tracks have the same ISRC or both have none.
-- **A result cache.** Results are cached per search key for one hour, up to 1 000 entries; expired
-  entries are evicted first, then the least recently used. `clearCache()` empties it. The cache
-  belongs to one engine instance; a transfer run creates its own engine.
+- **A result cache.** Pages are cached per search key (and continuation) for one hour, up to
+  1 000 entries; expired entries are evicted first, then the least recently used. `clearCache()`
+  empties it. The cache belongs to one engine instance; a transfer run creates its own engine.
+- **Paging.** A paged adapter's search is fetched up to three pages per query plan, stopping as
+  soon as a page produces an accepted match. A non-paged adapter is asked once per plan.
 - **Retry** as described above.
 - **Prompt cancellation.** A cancelled match throws `CancellationError` without waiting for a
   shared search to finish; a shared search nobody is waiting for is cancelled.
@@ -109,6 +142,9 @@ otherwise agree. OpenTune sets it for music-video uploads.
 - A candidate whose ISRC differs from the source's never reaches exact.
 - An adapter whose catalog can search by ISRC can read `query.track.isrc`. The ISRC is part of the
   search key, so results for the same text with different ISRCs are not shared.
+- OpenTune's catalog (YouTube Music) has no ISRC index and its results carry no ISRCs, so the
+  OpenTune adapter answers the ISRC plan empty: the track's candidates were already searched by
+  the text plan, and the scorer still corroborates an ISRC whenever a candidate carries one.
 
 Spotify and Apple Music both supply ISRCs for catalog tracks where the service has them. A catalog
 that has none still matches by title, artist, duration and version.
