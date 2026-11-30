@@ -5,20 +5,20 @@ import Foundation
  * dates. Lossless. Reading goes through `OpenShareDocumentMigrator`, so older schema versions load
  * and newer ones are read best-effort.
  */
-public struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .openShare }
-    public var displayName: String { "OpenShare" }
-    public var fileExtensions: [String] { [OpenShareDocument.fileExtension] }
-    public var mimeType: String { OpenShareDocument.mimeType }
-    public var typeIdentifier: String { OpenShareDocument.typeIdentifier }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> { Set(OpenShareField.allCases) }
+    package var format: OpenShareFileFormat { .openShare }
+    package var displayName: String { "OpenShare" }
+    package var fileExtensions: [String] { [OpenShareDocument.fileExtension] }
+    package var mimeType: String { OpenShareDocument.mimeType }
+    package var typeIdentifier: String { OpenShareDocument.typeIdentifier }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> { Set(OpenShareField.allCases) }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let ext = OpenShareCodecSupport.fileExtension(filename)
         let sample = OpenShareCodecSupport.sniffText(data)
         let startsObject = sample.first { !$0.isWhitespace } == "{"
@@ -27,13 +27,13 @@ public struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPre
         return 0
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let decoded = try OpenShareDocumentMigrator.decode(data)
         let finished = try OpenShareNativeDocument.finish(decoded.document, options: options)
         return OpenShareDecodedFile(format: .openShare, documents: [finished.document], warnings: decoded.warnings + finished.warnings)
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let prepared = try OpenShareNativeDocument.prepare(document, includesIntegrity: options.includesIntegrity)
         let encoder = JSONEncoder()
         var formatting: JSONEncoder.OutputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -48,7 +48,7 @@ public struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPre
         }
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         (0, [])
     }
 

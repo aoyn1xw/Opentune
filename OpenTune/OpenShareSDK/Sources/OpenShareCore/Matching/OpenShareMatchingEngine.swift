@@ -20,9 +20,9 @@ import FoundationNetworking
  * The engine never produces `OpenShareMatchClassification.unavailable`; that tier is
  * reserved for destination adapters that know a recording can't be used.
  */
-public actor OpenShareMatchingEngine {
+package actor OpenShareMatchingEngine {
     /** The policy every match is decided with. */
-    public nonisolated let policy: OpenShareMatchingPolicy
+    package nonisolated let policy: OpenShareMatchingPolicy
 
     /** Most pages fetched for one query plan before giving up on that plan. */
     static let maxSearchPages = 3
@@ -46,7 +46,7 @@ public actor OpenShareMatchingEngine {
      * An engine searching [catalog]. At most [maxConcurrentSearches] catalog searches run at
      * once; failed searches are retried per [retry], waiting with [sleep] (injectable for tests).
      */
-    public init(
+    package init(
         catalog: any OpenShareCatalogSearchProvider,
         policy: OpenShareMatchingPolicy = .default,
         maxConcurrentSearches: Int = 4,
@@ -59,7 +59,7 @@ public actor OpenShareMatchingEngine {
         )
     }
 
-    /** As the public initializer, with the result cache's size, lifetime and clock exposed for tests. */
+    /** As the initializer above, with the result cache's size, lifetime and clock exposed for tests. */
     init(
         catalog: any OpenShareCatalogSearchProvider, policy: OpenShareMatchingPolicy, maxConcurrentSearches: Int,
         retry: OpenShareRetryPolicy, sleep: @escaping @Sendable (TimeInterval) async throws -> Void, cacheCapacity: Int,
@@ -87,7 +87,7 @@ public actor OpenShareMatchingEngine {
      * from the cache. [onScoring] is called once, when results are first being scored. Neither
      * is called after `match` has returned or thrown. Both may be called from any thread.
      */
-    public func match(
+    package func match(
         _ track: OpenShareTrack,
         onSearchStarted: (@Sendable () -> Void)? = nil,
         onScoring: (@Sendable () -> Void)? = nil
@@ -140,13 +140,13 @@ public actor OpenShareMatchingEngine {
      * Every candidate is returned once (the first occurrence of each id), best first, with
      * its reasons; none is dropped for a low score.
      */
-    public nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate] {
+    package nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate] {
         let source = OpenShareMatchScorer.SourceAnalysis(track)
         return OpenShareMatchScorer.rank(candidates, for: source, policy: policy).map(\.candidate)
     }
 
     /** Drops cached search results. Searches already in flight are unaffected. */
-    public func clearCache() {
+    package func clearCache() {
         cache.removeAll()
     }
 
@@ -158,7 +158,7 @@ public actor OpenShareMatchingEngine {
      * version words + primary artist + album", then the raw "title artists". Empty for a
      * track without a title. See `queryPlans(for:)` for the same searches with their kind.
      */
-    public nonisolated static func queries(for track: OpenShareTrack) -> [String] {
+    package nonisolated static func queries(for track: OpenShareTrack) -> [String] {
         queryPlans(for: track).map(\.text)
     }
 
@@ -169,7 +169,7 @@ public actor OpenShareMatchingEngine {
      * fallback. Empty for a track without a title. Plans whose text duplicates an
      * earlier plan are dropped.
      */
-    public nonisolated static func queryPlans(for track: OpenShareTrack) -> [OpenShareCatalogQuery] {
+    package nonisolated static func queryPlans(for track: OpenShareTrack) -> [OpenShareCatalogQuery] {
         let parsed = OpenShareTrackNormalizer.parseTitle(track.title)
         return queryPlans(for: track, title: parsed, version: parsed.version.union(track.recordingVersion ?? []), limit: 20)
     }

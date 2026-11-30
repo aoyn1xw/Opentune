@@ -7,23 +7,23 @@ import Foundation
  * An Apple Music / iTunes library export is also an XML property list; it has top-level "Tracks"
  * and "Playlists" keys and is read by `OpenShareAppleMusicXMLCodec` instead.
  */
-public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** True for the binary ("bplist00") variant. */
-    public var binary: Bool
+    package var binary: Bool
 
     /** Creates the XML or the binary property-list codec. */
-    public init(binary: Bool) {
+    package init(binary: Bool) {
         self.binary = binary
     }
 
-    public var format: OpenShareFileFormat { binary ? .propertyListBinary : .propertyListXML }
-    public var displayName: String { binary ? "Property List (binary)" : "Property List (XML)" }
-    public var fileExtensions: [String] { binary ? ["bplist"] : ["plist"] }
-    public var mimeType: String { binary ? "application/x-bplist" : "application/x-plist" }
-    public var typeIdentifier: String { binary ? "com.apple.binary-property-list" : "com.apple.xml-property-list" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> { Set(OpenShareField.allCases) }
+    package var format: OpenShareFileFormat { binary ? .propertyListBinary : .propertyListXML }
+    package var displayName: String { binary ? "Property List (binary)" : "Property List (XML)" }
+    package var fileExtensions: [String] { binary ? ["bplist"] : ["plist"] }
+    package var mimeType: String { binary ? "application/x-bplist" : "application/x-plist" }
+    package var typeIdentifier: String { binary ? "com.apple.binary-property-list" : "com.apple.xml-property-list" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> { Set(OpenShareField.allCases) }
 
     static let binaryMagic = Array("bplist".utf8)
 
@@ -37,7 +37,7 @@ public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPre
             && (sample.contains("<key>Playlists</key>") || sample.contains("<key>Major Version</key>") || sample.contains("<key>Track ID</key>"))
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let isBinary = Self.isBinaryPropertyList(data)
         if binary { return isBinary ? 95 : 0 }
         if isBinary { return 0 }
@@ -48,7 +48,7 @@ public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPre
         return Self.looksLikeAppleMusicLibrary(sample) ? 20 : 88
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let isBinary = Self.isBinaryPropertyList(data)
         if !isBinary, OpenShareXMLSupport.declaresEntities(data) {
             throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
@@ -77,7 +77,7 @@ public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPre
         return OpenShareDecodedFile(format: isBinary ? .propertyListBinary : .propertyListXML, documents: [finished.document], warnings: warnings + finished.warnings)
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let prepared = try OpenShareNativeDocument.prepare(document, includesIntegrity: options.includesIntegrity)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = binary ? .binary : .xml
@@ -88,7 +88,7 @@ public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPre
         }
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         (0, [])
     }
 }

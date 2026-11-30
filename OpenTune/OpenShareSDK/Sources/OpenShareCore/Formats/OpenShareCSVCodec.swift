@@ -17,18 +17,18 @@ import Foundation
  * Line breaks inside a cell are read back as "\n" whatever they were written as, and surrounding
  * whitespace of a cell isn't kept.
  */
-public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .csv }
-    public var displayName: String { "CSV" }
-    public var fileExtensions: [String] { ["csv", "tsv"] }
-    public var mimeType: String { "text/csv" }
-    public var typeIdentifier: String { "public.comma-separated-values-text" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .csv }
+    package var displayName: String { "CSV" }
+    package var fileExtensions: [String] { ["csv", "tsv"] }
+    package var mimeType: String { "text/csv" }
+    package var typeIdentifier: String { "public.comma-separated-values-text" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [
             .trackTitle, .trackArtists, .trackAlbum, .trackDuration, .trackISRC, .trackExplicit, .trackReleaseDate,
             .trackDiscNumber, .trackNumber, .trackSourceID, .trackSourceURL,
@@ -36,17 +36,17 @@ public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
     }
 
     /** The header row this codec writes. */
-    public static let header = [
+    package static let header = [
         "Position", "Title", "Artists", "Album", "Duration (ms)", "ISRC", "Explicit", "Release Date", "Disc", "Track",
         "Source ID", "Source URL",
     ]
 
     /** The separator between artists inside the Artists cell. */
-    public static let artistSeparator = "; "
+    package static let artistSeparator = "; "
 
     static let candidateDelimiters: [UInt8] = [UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\t"), UInt8(ascii: "|")]
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let ext = OpenShareCodecSupport.fileExtension(filename)
         let isCSVName = ext == "csv" || ext == "tsv"
         let decoded = OpenShareCodecSupport.sniffText(data)
@@ -65,7 +65,7 @@ public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Writing
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         guard let delimiter = Self.delimiterByte(options.csvDelimiter) else {
             throw OpenShareError.unsupportedFormat("The CSV delimiter must be one ASCII character other than a quote, a space or a line break.")
         }
@@ -124,7 +124,7 @@ public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
         return (Data(out), 0, lossPreview(for: document).notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         var notes: [String] = []
         if !document.playlist.title.isEmpty {
             notes.append("CSV has no place for the playlist's title; it is kept in the file name only.")
@@ -161,7 +161,7 @@ public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Reading
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
         let delimiter: UInt8
         if let chosen = options.csvDelimiter {

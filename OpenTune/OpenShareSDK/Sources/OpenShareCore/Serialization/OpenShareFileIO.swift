@@ -1,9 +1,9 @@
 import Foundation
 
 /** File I/O with limits and path-traversal protection. */
-public enum OpenShareFileIO {
+package enum OpenShareFileIO {
     /** Reads at most `OpenShareLimits.maxFileBytes`; throws `.fileTooLarge` otherwise. Only file URLs. */
-    public static func read(_ url: URL) throws -> Data {
+    package static func read(_ url: URL) throws -> Data {
         try read(url, maxBytes: OpenShareLimits.maxFileBytes)
     }
 
@@ -45,7 +45,7 @@ public enum OpenShareFileIO {
      * directories in it are never followed. An existing file is never replaced; " 2", " 3"… is appended.
      */
     @discardableResult
-    public static func write(_ file: OpenShareEncodedFile, toDirectory directory: URL, filename: String? = nil) throws -> URL {
+    package static func write(_ file: OpenShareEncodedFile, toDirectory directory: URL, filename: String? = nil) throws -> URL {
         guard directory.isFileURL else {
             throw OpenShareError.invalidURL(reason: "Playlist files can only be saved to a folder on this device.")
         }

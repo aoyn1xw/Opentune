@@ -7,7 +7,7 @@ public struct OpenShareConversionResult: Sendable, Hashable {
     /** The files written, one per playlist in the input. */
     public var outputs: [URL]
     /** What each output couldn't preserve, in the order of `outputs`. */
-    public var lossReports: [OpenShareMetadataLossReport]
+    package var lossReports: [OpenShareMetadataLossReport]
     /** Non-fatal problems reported while reading the input. */
     public var warnings: [String]
     /** Why the file wasn't (fully) converted; nil on success. */
@@ -27,9 +27,9 @@ public struct OpenShareConversionResult: Sendable, Hashable {
 }
 
 /** Batch conversion between playlist file formats. */
-public enum OpenShareConverter {
+package enum OpenShareConverter {
     /** Converts one in-memory document. */
-    public static func convert(
+    package static func convert(
         _ document: OpenShareDocument, to format: OpenShareFileFormat, options: OpenShareEncodingOptions = .default
     ) throws -> OpenShareEncodedFile {
         try OpenShareSerialization.encode(document, format: format, options: options)
@@ -40,7 +40,7 @@ public enum OpenShareConverter {
      * one failing file doesn't stop the rest. Honors Task cancellation: files not yet converted when
      * the task is cancelled are returned with `error == .cancelled`.
      */
-    public static func convert(
+    package static func convert(
         files: [URL], to format: OpenShareFileFormat, directory: URL, options: OpenShareEncodingOptions = .default
     ) async -> [OpenShareConversionResult] {
         var results: [OpenShareConversionResult] = []
@@ -57,7 +57,7 @@ public enum OpenShareConverter {
     }
 
     /** Exports several documents as separate files into [directory]. Stops at the first failure. */
-    public static func export(
+    package static func export(
         _ documents: [OpenShareDocument], format: OpenShareFileFormat, directory: URL, options: OpenShareEncodingOptions = .default
     ) throws -> [URL] {
         var urls: [URL] = []

@@ -34,22 +34,22 @@ import FoundationXML
  * declares entities, so neither external entities (XXE) nor expanding ones ("billion laughs") are
  * processed. A file may hold several `<playlist>` elements.
  */
-public struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .xml }
-    public var displayName: String { "OpenShare XML" }
-    public var fileExtensions: [String] { ["xml"] }
-    public var mimeType: String { "application/xml" }
-    public var typeIdentifier: String { "public.xml" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .xml }
+    package var displayName: String { "OpenShare XML" }
+    package var fileExtensions: [String] { ["xml"] }
+    package var mimeType: String { "application/xml" }
+    package var typeIdentifier: String { "public.xml" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         Set(OpenShareField.allCases).subtracting([.playlistMetadata, .trackMetadata, .transferRecord])
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let sample = OpenShareCodecSupport.sniffText(data, maxBytes: 8192)
         if sample.contains("<openshare") { return 95 }
         guard OpenShareCodecSupport.fileExtension(filename) == "xml", sample.first(where: { !$0.isWhitespace }) == "<" else { return 0 }
@@ -58,7 +58,7 @@ public struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Writing
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         let pretty = options.prettyPrinted
         let i1 = pretty ? "  " : "", i2 = pretty ? "    " : "", i3 = pretty ? "      " : "", i4 = pretty ? "        " : ""
@@ -125,7 +125,7 @@ public struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
         return (Data(text.utf8), 0, lossPreview(for: document).notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         var notes: [String] = []
         let tracks = document.playlist.tracks
         if tracks.contains(where: { track in
@@ -139,7 +139,7 @@ public struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Reading
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
             throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
         }

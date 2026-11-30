@@ -9,35 +9,35 @@ import Foundation
  * Podcasts) and folders are skipped, as are podcast, video and audiobook entries. Read with
  * `PropertyListSerialization`: no entities, no network, and a track's "Location" is never opened.
  */
-public struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .appleMusicXML }
-    public var displayName: String { "Apple Music Library XML" }
-    public var fileExtensions: [String] { ["xml"] }
-    public var mimeType: String { "application/xml" }
-    public var typeIdentifier: String { "com.apple.itunes.library-xml" }
-    public var canEncode: Bool { false }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .appleMusicXML }
+    package var displayName: String { "Apple Music Library XML" }
+    package var fileExtensions: [String] { ["xml"] }
+    package var mimeType: String { "application/xml" }
+    package var typeIdentifier: String { "com.apple.itunes.library-xml" }
+    package var canEncode: Bool { false }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [
             .playlistTitle, .playlistDescription, .playlistSource, .trackTitle, .trackArtists, .trackAlbum, .trackDuration,
             .trackSourceID, .trackReleaseDate, .trackExplicit, .trackDiscNumber, .trackNumber, .trackIdentifiers,
         ]
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         if OpenSharePropertyListCodec.isBinaryPropertyList(data) { return 0 }
         let sample = OpenShareCodecSupport.sniffText(data)
         return OpenSharePropertyListCodec.looksLikeAppleMusicLibrary(sample) ? 95 : 0
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         throw OpenShareError.unsupportedFormat("Apple Music Library XML files can be read but not written.")
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         (document.playlist.tracks.count, ["Apple Music Library XML files can be read but not written."])
     }
 
@@ -47,7 +47,7 @@ public struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossPr
         "Music Videos", "Home Videos", "Genius", "iTunes U", "Tones", "Voice Memos",
     ]
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
             throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
         }

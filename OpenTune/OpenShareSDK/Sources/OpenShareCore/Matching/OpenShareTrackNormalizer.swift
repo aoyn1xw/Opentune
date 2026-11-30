@@ -16,12 +16,12 @@ public enum OpenShareTrackNormalizer {
      * artists, recording-version tags and upload noise such as "(Official Video)" removed.
      * Unknown parentheticals stay: "(Taylor's Version)" names a different recording.
      */
-    public static func normalizedTitle(_ title: String) -> String {
+    package static func normalizedTitle(_ title: String) -> String {
         parseTitle(title).core
     }
 
     /** A comparable form of an artist name: case, diacritics and punctuation folded ("Beyoncé" → "beyonce"). */
-    public static func normalizedArtist(_ name: String) -> String {
+    package static func normalizedArtist(_ name: String) -> String {
         normalize(name)
     }
 
@@ -37,7 +37,7 @@ public enum OpenShareTrackNormalizer {
     }
 
     /** Artists a title credits as featured: "(feat. X)", "[ft. X & Y]", "featuring X", "(with X)". */
-    public static func featuredArtists(in title: String) -> [String] {
+    package static func featuredArtists(in title: String) -> [String] {
         parseTitle(title).featured
     }
 

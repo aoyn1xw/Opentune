@@ -13,27 +13,27 @@ import Foundation
  * schemes aren't kept as URLs (a file name supplies the title only when there is no `#EXTINF`).
  * A second `#PLAYLIST:` starts another playlist.
  */
-public struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** True for `.m3u8`. */
-    public var utf8Variant: Bool
+    package var utf8Variant: Bool
 
     /** Creates the `.m3u` or the `.m3u8` codec. */
-    public init(utf8Variant: Bool) {
+    package init(utf8Variant: Bool) {
         self.utf8Variant = utf8Variant
     }
 
-    public var format: OpenShareFileFormat { utf8Variant ? .m3u8 : .m3u }
-    public var displayName: String { utf8Variant ? "M3U8" : "M3U" }
-    public var fileExtensions: [String] { utf8Variant ? ["m3u8"] : ["m3u"] }
-    public var mimeType: String { utf8Variant ? "application/vnd.apple.mpegurl" : "audio/x-mpegurl" }
-    public var typeIdentifier: String { "public.m3u-playlist" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { utf8Variant ? .m3u8 : .m3u }
+    package var displayName: String { utf8Variant ? "M3U8" : "M3U" }
+    package var fileExtensions: [String] { utf8Variant ? ["m3u8"] : ["m3u"] }
+    package var mimeType: String { utf8Variant ? "application/vnd.apple.mpegurl" : "audio/x-mpegurl" }
+    package var typeIdentifier: String { "public.m3u-playlist" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [.playlistTitle, .trackTitle, .trackArtists, .trackAlbum, .trackDuration, .trackSourceURL]
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let ext = OpenShareCodecSupport.fileExtension(filename)
         let mine = fileExtensions.contains(ext)
         let other = ext == (utf8Variant ? "m3u" : "m3u8")
@@ -49,7 +49,7 @@ public struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Writing
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         var lines: [String] = ["#EXTM3U"]
         lines.reserveCapacity(4 + playlist.tracks.count * 3)
@@ -67,7 +67,7 @@ public struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
         return (Data((lines.joined(separator: "\n") + "\n").utf8), preview.omittedTrackCount, preview.notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         OpenShareMediaPlaylistSupport.lossPreview(for: document, formatName: displayName, entryNeedsLocation: true)
     }
 
@@ -79,7 +79,7 @@ public struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
 
     // MARK: - Reading
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
         var playlists: [(title: String?, tracks: [OpenShareTrack])] = [(nil, [])]
         var pendingInfo: (durationMs: Int64?, artist: String?, title: String?)?

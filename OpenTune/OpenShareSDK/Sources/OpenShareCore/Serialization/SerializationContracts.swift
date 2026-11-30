@@ -48,7 +48,7 @@ public enum OpenShareField: String, Codable, Hashable, Sendable, CaseIterable {
 public struct OpenShareMetadataLossReport: Codable, Hashable, Sendable {
     public var format: OpenShareFileFormat
     /** Fields the document actually uses that [format] can't represent. */
-    public var lostFields: [OpenShareField]
+    package var lostFields: [OpenShareField]
     /** Tracks left out entirely (e.g. M3U entries need a media URL; tracks without one are skipped). */
     public var omittedTrackCount: Int
     /** Plain-language notes, e.g. "M3U stores only a title, an artist and a duration per entry." */
@@ -61,7 +61,7 @@ public struct OpenShareMetadataLossReport: Codable, Hashable, Sendable {
         self.notes = notes
     }
 
-    public var isLossless: Bool { lostFields.isEmpty && omittedTrackCount == 0 }
+    package var isLossless: Bool { lostFields.isEmpty && omittedTrackCount == 0 }
 }
 
 /** An encoded playlist file, in memory. */
@@ -114,25 +114,25 @@ public struct OpenShareEncodingOptions: Hashable, Sendable {
 }
 
 /** Options for decoders that have choices. */
-public struct OpenShareDecodingOptions: Hashable, Sendable {
+package struct OpenShareDecodingOptions: Hashable, Sendable {
     /** CSV field delimiter; nil detects it (comma, semicolon, tab or pipe). */
-    public var csvDelimiter: Character?
+    package var csvDelimiter: Character?
     /** Reject `.openshare` documents whose integrity digest doesn't match (otherwise it's a warning). */
-    public var requiresValidIntegrity: Bool
+    package var requiresValidIntegrity: Bool
 
-    public init(csvDelimiter: Character? = nil, requiresValidIntegrity: Bool = false) {
+    package init(csvDelimiter: Character? = nil, requiresValidIntegrity: Bool = false) {
         self.csvDelimiter = csvDelimiter
         self.requiresValidIntegrity = requiresValidIntegrity
     }
 
-    public static let `default` = OpenShareDecodingOptions()
+    package static let `default` = OpenShareDecodingOptions()
 }
 
 /**
  * Reads and/or writes one playlist file format. Register custom codecs with
  * `OpenShareSerialization.register(_:)`.
  */
-public protocol OpenShareFormatCodec: Sendable {
+package protocol OpenShareFormatCodec: Sendable {
     var format: OpenShareFileFormat { get }
     var displayName: String { get }
     /** Lowercase extensions without the dot; the first is used when writing. */

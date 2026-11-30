@@ -12,11 +12,11 @@ import Foundation
  * never an agreement, and a duration that was never verified caps the tier below
  * auto-accept unless the album or the ISRC corroborates the match.
  */
-public struct OpenShareTrackVerificationEngine: Sendable {
+package struct OpenShareTrackVerificationEngine: Sendable {
     /** The policy every verification is decided with. */
-    public let policy: OpenShareMatchingPolicy
+    package let policy: OpenShareMatchingPolicy
 
-    public init(policy: OpenShareMatchingPolicy = .default) {
+    package init(policy: OpenShareMatchingPolicy = .default) {
         self.policy = policy
     }
 
@@ -25,7 +25,7 @@ public struct OpenShareTrackVerificationEngine: Sendable {
      * evidence and reasons. The candidate is scored as given; a source without a
      * title still scores (use the batch form for the `.unsupported` outcome).
      */
-    public func verify(_ source: OpenShareTrack, candidate: OpenShareCatalogTrack) -> OpenShareMatchCandidate {
+    package func verify(_ source: OpenShareTrack, candidate: OpenShareCatalogTrack) -> OpenShareMatchCandidate {
         let analysis = OpenShareMatchScorer.SourceAnalysis(source)
         return OpenShareMatchScorer.score(analysis, candidate: candidate, policy: policy).candidate
     }
@@ -36,7 +36,7 @@ public struct OpenShareTrackVerificationEngine: Sendable {
      * separately in `result.rejected`. A source without a title is `.unsupported`
      * and no candidate is scored.
      */
-    public func verify(_ source: OpenShareTrack, candidates: [OpenShareCatalogTrack]) -> OpenShareMatchResult {
+    package func verify(_ source: OpenShareTrack, candidates: [OpenShareCatalogTrack]) -> OpenShareMatchResult {
         let analysis = OpenShareMatchScorer.SourceAnalysis(source)
         guard analysis.hasTitle else { return OpenShareMatchResult(classification: .unsupported) }
         return OpenShareMatchScorer.result(OpenShareMatchScorer.rank(candidates, for: analysis, policy: policy), policy: policy)

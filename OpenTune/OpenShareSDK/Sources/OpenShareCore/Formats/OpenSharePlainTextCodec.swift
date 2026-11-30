@@ -11,20 +11,20 @@ import Foundation
  *
  * Writing produces "Artist, Artist - Title" (or just "Title" when no artist is known).
  */
-public struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .plainText }
-    public var displayName: String { "Plain Text" }
-    public var fileExtensions: [String] { ["txt", "text"] }
-    public var mimeType: String { "text/plain" }
-    public var typeIdentifier: String { "public.plain-text" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> { [.trackTitle, .trackArtists] }
+    package var format: OpenShareFileFormat { .plainText }
+    package var displayName: String { "Plain Text" }
+    package var fileExtensions: [String] { ["txt", "text"] }
+    package var mimeType: String { "text/plain" }
+    package var typeIdentifier: String { "public.plain-text" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> { [.trackTitle, .trackArtists] }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let ext = OpenShareCodecSupport.fileExtension(filename)
         let sample = OpenShareCodecSupport.sniffText(data, maxBytes: 16 * 1024)
         guard !sample.isEmpty, !OpenShareTextDecoding.looksBinary(sample) else { return 0 }
@@ -32,7 +32,7 @@ public struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevie
         return ext == "txt" || ext == "text" ? 30 : 10
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
         var tracks: [OpenShareTrack] = []
         var ambiguous = 0
@@ -54,7 +54,7 @@ public struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevie
         return OpenShareDecodedFile(format: .plainText, documents: [OpenShareCodecSupport.document(playlist)], warnings: warnings)
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         var lines: [String] = []
         lines.reserveCapacity(document.playlist.tracks.count)
         for track in document.playlist.tracks {
@@ -64,7 +64,7 @@ public struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPrevie
         return (Data(text.utf8), 0, lossPreview(for: document).notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         var notes: [String] = []
         let tracks = document.playlist.tracks
         if !document.playlist.title.isEmpty {

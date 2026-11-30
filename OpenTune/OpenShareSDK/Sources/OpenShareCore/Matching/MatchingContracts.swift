@@ -169,7 +169,7 @@ public struct OpenShareVerificationEvidence: Codable, Hashable, Sendable {
      * Absolute duration difference as a fraction of the longer duration (0...1),
      * when both durations are known. A 3 s difference matters more on a 20 s track than on a 200 s one.
      */
-    public var durationRelativeDifference: Double?
+    package var durationRelativeDifference: Double?
     /** Whether the durations agree: strong agreement, loose agreement, contradiction, or unchecked. */
     public var duration: OpenShareVerificationSignal
     /** False when either side lacks a duration: nothing about the durations was verified. */
@@ -372,5 +372,5 @@ public struct OpenShareMatchingPolicy: Codable, Hashable, Sendable {
 
     public static let `default` = OpenShareMatchingPolicy()
     /** Only exact matches are accepted; everything else is left for review. */
-    public static let strict = OpenShareMatchingPolicy(acceptsHighConfidence: false)
+    package static let strict = OpenShareMatchingPolicy(acceptsHighConfidence: false)
 }

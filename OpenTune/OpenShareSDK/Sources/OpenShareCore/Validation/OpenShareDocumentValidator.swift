@@ -8,7 +8,7 @@ public struct OpenShareValidationIssue: Sendable, Hashable, Codable {
     }
 
     /** Whether the problem makes the document invalid. */
-    public var severity: Severity
+    package var severity: Severity
     /** A plain-language description; never contains the document's values for credential keys. */
     public var message: String
     /** Where the problem is, e.g. "playlist.tracks[3].title". */
@@ -25,7 +25,7 @@ public struct OpenShareValidationIssue: Sendable, Hashable, Codable {
 /** Everything the validator found. */
 public struct OpenShareValidationReport: Sendable, Hashable {
     /** Every issue, errors and warnings, in document order. */
-    public var issues: [OpenShareValidationIssue]
+    package var issues: [OpenShareValidationIssue]
 
     /** Creates a report. */
     public init(issues: [OpenShareValidationIssue] = []) {
@@ -45,12 +45,12 @@ public struct OpenShareValidationReport: Sendable, Hashable {
  * track ids, positions, durations, ISRC shape, http(s)-only URLs, no credentials in metadata,
  * and the integrity digest.
  */
-public enum OpenShareDocumentValidator {
+package enum OpenShareDocumentValidator {
     /** At most this many issues are listed; a final warning says when more were left out. */
-    public static let maxReportedIssues = 200
+    package static let maxReportedIssues = 200
 
     /** Metadata keys that hold credentials, compared without case, "_" or "-". */
-    public static let credentialKeys: Set<String> = [
+    package static let credentialKeys: Set<String> = [
         "token", "secret", "password", "passwd", "authorization", "refreshtoken", "accesstoken", "idtoken",
         "clientsecret", "apikey", "bearer", "cookie", "sessionid", "session", "auth",
     ]
@@ -72,25 +72,25 @@ public enum OpenShareDocumentValidator {
     }()
 
     /** True when [text] contains a value shaped like a credential. */
-    public static func looksLikeCredentialValue(_ text: String) -> Bool {
+    package static func looksLikeCredentialValue(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
         let range = NSRange(text.startIndex..., in: text)
         return credentialValuePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
     }
 
     /** Validates a document. */
-    public static func validate(_ document: OpenShareDocument) -> OpenShareValidationReport {
+    package static func validate(_ document: OpenShareDocument) -> OpenShareValidationReport {
         validate(document, checkingIntegrity: true)
     }
 
     /** Throws `OpenShareError.validationFailed(messages)` when there are errors. */
-    public static func requireValid(_ document: OpenShareDocument) throws {
+    package static func requireValid(_ document: OpenShareDocument) throws {
         let errors = validate(document).errors
         if !errors.isEmpty { throw OpenShareError.validationFailed(errors.map(describe)) }
     }
 
     /** Validates raw bytes of an `.openshare` file (parses, migrates, validates). */
-    public static func validate(data: Data) -> OpenShareValidationReport {
+    package static func validate(data: Data) -> OpenShareValidationReport {
         do {
             let decoded = try OpenShareDocumentMigrator.decode(data)
             var report = validate(decoded.document)
@@ -103,14 +103,14 @@ public enum OpenShareDocumentValidator {
     }
 
     /** True when a metadata key names a credential ("token", "client_secret", "Authorization", "spotifyAccessToken"…). */
-    public static func isCredentialKey(_ key: String) -> Bool {
+    package static func isCredentialKey(_ key: String) -> Bool {
         let normalized = String(key.lowercased().unicodeScalars.filter { $0 != "_" && $0 != "-" && $0 != " " && $0 != "." })
         if credentialKeys.contains(normalized) { return true }
         return normalized.hasSuffix("token") || normalized.hasSuffix("secret") || normalized.hasSuffix("password")
     }
 
     /** Errors for credential-looking metadata keys anywhere in the document; empty when there are none. */
-    public static func credentialIssues(in document: OpenShareDocument) -> [OpenShareValidationIssue] {
+    package static func credentialIssues(in document: OpenShareDocument) -> [OpenShareValidationIssue] {
         var collector = Collector()
         checkCredentials(document.playlist.metadata, path: "playlist.metadata", into: &collector)
         for (index, track) in document.playlist.tracks.enumerated() where track.metadata != nil {

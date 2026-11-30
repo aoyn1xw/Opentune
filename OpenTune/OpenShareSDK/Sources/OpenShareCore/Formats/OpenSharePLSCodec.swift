@@ -8,22 +8,22 @@ import Foundation
  * without one are left out and counted in `omittedTrackCount`. Reading never opens a location;
  * only http(s) locations are kept, as `sourceURL`.
  */
-public struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .pls }
-    public var displayName: String { "PLS" }
-    public var fileExtensions: [String] { ["pls"] }
-    public var mimeType: String { "audio/x-scpls" }
-    public var typeIdentifier: String { "public.pls-playlist" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .pls }
+    package var displayName: String { "PLS" }
+    package var fileExtensions: [String] { ["pls"] }
+    package var mimeType: String { "audio/x-scpls" }
+    package var typeIdentifier: String { "public.pls-playlist" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [.playlistTitle, .trackTitle, .trackArtists, .trackDuration, .trackSourceURL]
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let sample = OpenShareCodecSupport.sniffText(data, maxBytes: 4096)
         if OpenShareTextDecoding.looksBinary(sample) { return 0 }
         let firstLine = sample.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -31,7 +31,7 @@ public struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
         return OpenShareCodecSupport.fileExtension(filename) == "pls" ? 70 : 0
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         var lines: [String] = ["[playlist]"]
         lines.reserveCapacity(5 + playlist.tracks.count * 3)
@@ -51,11 +51,11 @@ public struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCo
         return (Data((lines.joined(separator: "\n") + "\n").utf8), preview.omittedTrackCount, preview.notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         OpenShareMediaPlaylistSupport.lossPreview(for: document, formatName: displayName, entryNeedsLocation: true)
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let text = try OpenShareCodecSupport.decodeText(data)
         struct Entry {
             var file: String?

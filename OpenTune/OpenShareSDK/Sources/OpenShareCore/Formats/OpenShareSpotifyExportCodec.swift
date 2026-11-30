@@ -14,18 +14,18 @@ import Foundation
  *
  * The export arrives as a zip; extract it first — this codec reads the JSON files only.
  */
-public struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .spotifyExport }
-    public var displayName: String { "Spotify Account Data" }
-    public var fileExtensions: [String] { ["json"] }
-    public var mimeType: String { "application/json" }
-    public var typeIdentifier: String { "public.json" }
-    public var canEncode: Bool { false }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .spotifyExport }
+    package var displayName: String { "Spotify Account Data" }
+    package var fileExtensions: [String] { ["json"] }
+    package var mimeType: String { "application/json" }
+    package var typeIdentifier: String { "public.json" }
+    package var canEncode: Bool { false }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [
             .playlistTitle, .playlistDescription, .playlistSource, .playlistDates, .trackTitle, .trackArtists, .trackAlbum,
             .trackSourceID, .trackSourceURL,
@@ -33,9 +33,9 @@ public struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPr
     }
 
     /** The title given to the saved-tracks list of `YourLibrary.json`. */
-    public static let likedSongsTitle = "Liked Songs"
+    package static let likedSongsTitle = "Liked Songs"
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let name = filename.map { ($0 as NSString).lastPathComponent } ?? ""
         let sample = OpenShareCodecSupport.sniffText(data)
         let first = sample.first { !$0.isWhitespace }
@@ -52,11 +52,11 @@ public struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPr
         }
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         throw OpenShareError.unsupportedFormat("Spotify account data files can be read but not written.")
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         (document.playlist.tracks.count, ["Spotify account data files can be read but not written."])
     }
 
@@ -77,7 +77,7 @@ public struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPr
         return lower.hasPrefix("streaminghistory") || lower.hasPrefix("streaming_history") || lower.hasPrefix("endsong")
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let json = try OpenShareStandardJSONCodec.parseJSON(data)
         let name = filename.map { ($0 as NSString).lastPathComponent } ?? ""
         let history = OpenShareError.unsupportedFormat(

@@ -13,31 +13,31 @@ import FoundationXML
  * off and refuses documents that declare entities; locations are never opened, and only http(s)
  * ones are kept.
  */
-public struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .xspf }
-    public var displayName: String { "XSPF" }
-    public var fileExtensions: [String] { ["xspf"] }
-    public var mimeType: String { "application/xspf+xml" }
-    public var typeIdentifier: String { "org.xspf.playlist" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .xspf }
+    package var displayName: String { "XSPF" }
+    package var fileExtensions: [String] { ["xspf"] }
+    package var mimeType: String { "application/xspf+xml" }
+    package var typeIdentifier: String { "org.xspf.playlist" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [
             .playlistTitle, .playlistDescription, .playlistArtwork, .trackTitle, .trackArtists, .trackAlbum, .trackDuration,
             .trackISRC, .trackSourceURL, .trackNumber, .trackArtwork,
         ]
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let sample = OpenShareCodecSupport.sniffText(data, maxBytes: 8192)
         if sample.contains("<playlist"), sample.contains("xspf.org/ns/0") { return 90 }
         return OpenShareCodecSupport.fileExtension(filename) == "xspf" ? 80 : 0
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         let pretty = options.prettyPrinted
         let i1 = pretty ? "  " : "", i2 = pretty ? "    " : "", i3 = pretty ? "      " : ""
@@ -75,7 +75,7 @@ public struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return (Data(text.utf8), 0, lossPreview(for: document).notes)
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         var preview = OpenShareMediaPlaylistSupport.lossPreview(for: document, formatName: displayName, entryNeedsLocation: false)
         let playlist = document.playlist
         if playlist.artwork?.width != nil || playlist.artwork?.height != nil
@@ -85,7 +85,7 @@ public struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         return preview
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
             throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
         }

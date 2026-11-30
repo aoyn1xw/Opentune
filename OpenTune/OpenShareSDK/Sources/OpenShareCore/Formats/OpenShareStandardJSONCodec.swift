@@ -18,25 +18,25 @@ import Foundation
  * `external_ids: {isrc}`). A `.json` file that is really an OpenShare document is handed to the
  * OpenShare codec.
  */
-public struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
+package struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec {
     /** Creates the codec. */
-    public init() {}
+    package init() {}
 
-    public var format: OpenShareFileFormat { .json }
-    public var displayName: String { "JSON" }
-    public var fileExtensions: [String] { ["json"] }
-    public var mimeType: String { "application/json" }
-    public var typeIdentifier: String { "public.json" }
-    public var canEncode: Bool { true }
-    public var canDecode: Bool { true }
-    public var supportedFields: Set<OpenShareField> {
+    package var format: OpenShareFileFormat { .json }
+    package var displayName: String { "JSON" }
+    package var fileExtensions: [String] { ["json"] }
+    package var mimeType: String { "application/json" }
+    package var typeIdentifier: String { "public.json" }
+    package var canEncode: Bool { true }
+    package var canDecode: Bool { true }
+    package var supportedFields: Set<OpenShareField> {
         [
             .playlistTitle, .playlistDescription, .playlistSource, .trackTitle, .trackArtists, .trackAlbum, .trackDuration,
             .trackISRC, .trackSourceID, .trackSourceURL, .trackReleaseDate, .trackExplicit, .trackDiscNumber, .trackNumber,
         ]
     }
 
-    public func detectionScore(data: Data, filename: String?) -> Int {
+    package func detectionScore(data: Data, filename: String?) -> Int {
         let ext = OpenShareCodecSupport.fileExtension(filename)
         let sample = OpenShareCodecSupport.sniffText(data, maxBytes: 1024)
         let first = sample.first { !$0.isWhitespace }
@@ -68,7 +68,7 @@ public struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPre
         var id: String?
     }
 
-    public func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
+    package func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
         let playlist = document.playlist
         let out = PlaylistOut(
             name: playlist.title, description: playlist.description,
@@ -92,7 +92,7 @@ public struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPre
         }
     }
 
-    public func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
+    package func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String]) {
         let source = document.playlist.source
         var notes: [String] = []
         if source.playlistID != nil || source.url != nil || source.storefront != nil || source.ownerName != nil {
@@ -117,7 +117,7 @@ public struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPre
         }
     }
 
-    public func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
+    package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let json = try Self.parseJSON(data)
         if let object = json as? [String: Any], object["format"] as? String == OpenShareDocument.formatName, object["playlist"] != nil {
             // An OpenShare document saved with a .json name.

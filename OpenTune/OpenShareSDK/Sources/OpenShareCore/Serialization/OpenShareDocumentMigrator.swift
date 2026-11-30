@@ -5,18 +5,18 @@ import Foundation
  * documents written by older versions load, and documents from newer versions are read
  * best-effort (unknown keys ignored) with a warning.
  */
-public enum OpenShareDocumentMigrator {
+package enum OpenShareDocumentMigrator {
     /** Upgrades a raw document object from one schema version to the next. */
-    public typealias Migration = @Sendable (inout [String: Any]) throws -> Void
+    package typealias Migration = @Sendable (inout [String: Any]) throws -> Void
 
     /** Schema versions this SDK writes or fully understands. */
-    public static let supportedVersions: ClosedRange<Int> = 1...OpenShareDocument.currentSchemaVersion
+    package static let supportedVersions: ClosedRange<Int> = 1...OpenShareDocument.currentSchemaVersion
 
     /** The oldest shape that can still be migrated: the pre-release "version 0" document. */
-    public static let oldestMigratableVersion = 0
+    package static let oldestMigratableVersion = 0
 
     /** The migration table: `migrations[n]` upgrades a version-n object to version n + 1. */
-    public static let migrations: [Int: Migration] = [
+    package static let migrations: [Int: Migration] = [
         0: migrateVersion0,
     ]
 
@@ -25,7 +25,7 @@ public enum OpenShareDocumentMigrator {
      * A newer `schemaVersion` is decoded best-effort and reported in `warnings`.
      * A missing or wrong `format` throws `OpenShareError.malformedFile`.
      */
-    public static func decode(_ data: Data) throws -> (document: OpenShareDocument, warnings: [String]) {
+    package static func decode(_ data: Data) throws -> (document: OpenShareDocument, warnings: [String]) {
         if Int64(data.count) > OpenShareLimits.maxFileBytes { throw OpenShareError.fileTooLarge(limitBytes: OpenShareLimits.maxFileBytes) }
         var json = data
         if let first = data.first, first == 0xEF || first == 0xFF || first == 0xFE || first == 0x00,
@@ -72,7 +72,7 @@ public enum OpenShareDocumentMigrator {
     }
 
     /** The version a raw document declares: `schemaVersion`, or the pre-release `version` key. */
-    public static func schemaVersion(of object: [String: Any]) throws -> Int {
+    package static func schemaVersion(of object: [String: Any]) throws -> Int {
         let raw = object["schemaVersion"] ?? object["version"]
         guard let raw, let number = raw as? NSNumber, !OpenShareCodecSupport.isJSONBoolean(raw) else {
             throw OpenShareError.malformedFile("it has no numeric “schemaVersion”.")
@@ -88,7 +88,7 @@ public enum OpenShareDocumentMigrator {
      * Applies [table]'s migrations in order from [version] up to [target]. A missing step throws
      * `OpenShareError.malformedFile`. On success the object's `schemaVersion` is [target].
      */
-    public static func migrate(
+    package static func migrate(
         _ object: inout [String: Any], from version: Int, to target: Int = OpenShareDocument.currentSchemaVersion,
         using table: [Int: Migration] = OpenShareDocumentMigrator.migrations
     ) throws {
