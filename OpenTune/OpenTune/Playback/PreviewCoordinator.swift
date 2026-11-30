@@ -11,8 +11,9 @@ import SwiftUI
  * cap. Starting another preview stops the first. A preview plays the song's
  * resolved stream (or the local file for an imported track) from the start;
  * it is a short listen, not a queue. If the stream can't be resolved the song
- * is remembered as unavailable and no preview control is offered for it
- * again until the app restarts.
+ * is remembered as unavailable and no preview control is offered for it —
+ * until a later resolution succeeds, which clears the flag, so a transient
+ * network failure never hides the control for the whole session.
  *
  * There is no separate preview-only audio source in the catalogue: a preview
  * is the same authorized stream the player uses, stopped after 15 seconds.
@@ -133,6 +134,10 @@ final class PreviewCoordinator: ObservableObject {
 
         // A newer preview may have started while the stream resolved.
         guard generation == self.generation, !Task.isCancelled else { return }
+
+        // The stream resolved: a previous transient failure for this song no
+        // longer applies, so the preview control comes back.
+        unavailableIds.remove(song.videoId)
 
         // Preserve the intent from a preview we just switched away from:
         // main was already paused for it, so isPlaying is false now.

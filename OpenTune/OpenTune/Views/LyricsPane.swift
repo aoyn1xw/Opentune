@@ -382,10 +382,10 @@ struct LyricsPane: View {
                 }
 
                 if translationStatus == .translating && translationActive {
-                    Button {} label: {
-                        Label("Translating…", systemImage: "hourglass")
-                    }
-                    .disabled(true)
+                    // Status only, not a control: the footer already reports
+                    // translation state, and a disabled button implies an action.
+                    Label("Translating…", systemImage: "hourglass")
+                        .foregroundStyle(.secondary)
                 }
 
                 Divider()
@@ -405,14 +405,6 @@ struct LyricsPane: View {
                     isImportingLRC = true
                 } label: {
                     Label("Import .lrc File", systemImage: "doc.badge.plus")
-                }
-
-                Divider()
-
-                Button {
-                    showSingSheet = true
-                } label: {
-                    Label("Sing — Separate Vocals", systemImage: "music.mic")
                 }
 
                 Divider()
@@ -442,7 +434,7 @@ struct LyricsPane: View {
      * True when the Sing row belongs in the pane: stems active, a
      * separation running or failed, stems ready but bypassed, or this song
      * can be separated. A stream-only song shows nothing here — the Sing
-     * screen (from the ellipsis menu) explains why it is ineligible,
+     * screen (from Settings › Sing) explains why it is ineligible,
      * instead of a permanent banner on every streamed song.
      */
     private var showSingRow: Bool {
@@ -862,30 +854,18 @@ struct LyricsPane: View {
     }
 
     private var emptyView: some View {
-        VStack(spacing: AppSpacing.md) {
-            Image(systemName: "quote.bubble")
-                .font(.system(size: 40))
-                .foregroundStyle(AppTheme.subtle)
-                .accessibilityHidden(true)
-
-            VStack(spacing: AppSpacing.xxs) {
-                Text("No lyrics available")
-                    .font(.headline)
-                    .foregroundStyle(AppTheme.primaryText)
-                Text("Lyrics couldn't be found for this track.")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.subtle)
-                    .multilineTextAlignment(.center)
-            }
-
+        ContentUnavailableView {
+            Label("No lyrics available", systemImage: "quote.bubble")
+        } description: {
+            Text("Lyrics couldn't be found for this track.")
+        } actions: {
             Button {
                 Haptics.selection()
                 isImportingLRC = true
             } label: {
                 Label("Import .lrc File", systemImage: "doc.badge.plus")
-                    .font(.subheadline.weight(.semibold))
             }
-            .liquidGlassButton(prominent: false)
+            .buttonStyle(.bordered)
             .accessibilityLabel("Import LRC lyrics file")
 
             if player.current != nil {
@@ -893,12 +873,10 @@ struct LyricsPane: View {
                     openVersionPicker()
                 } label: {
                     Label("Browse LRCLIB Versions", systemImage: "rectangle.stack")
-                        .font(.subheadline.weight(.semibold))
                 }
-                .liquidGlassButton(prominent: false)
+                .buttonStyle(.bordered)
             }
         }
-        .padding(AppSpacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -947,7 +925,8 @@ struct LyricsPane: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
-        .liquidGlass(in: Capsule())
+        // Static text, not a control: a plain card background, not glass.
+        .background(AppTheme.card, in: Capsule())
         .accessibilityAddTraits(.isStaticText)
     }
 
@@ -1059,6 +1038,8 @@ struct LyricsPane: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityLabel("Lyrics from \(c.trackName.isEmpty ? "Untitled" : c.trackName) by \(c.artistName)")
+        .accessibilityAddTraits(.isButton)
     }
 
     private func scrollToLine(_ target: Int, with proxy: ScrollViewProxy) {

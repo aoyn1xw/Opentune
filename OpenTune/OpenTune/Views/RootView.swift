@@ -118,6 +118,7 @@ struct RootView: View {
                 case .transfer(let presentation):
                     // The whole transfer experience is the SDK's; OpenTune only presents it.
                     OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
+                        .presentationDragIndicator(.visible)
                 case .onboarding:
                     TransferOnboardingSheet {
                         activeSheet = nil
@@ -285,8 +286,11 @@ struct RootView: View {
 
 /** The playing song above the tab bar; tap or swipe up for the full player.
     Rendered only inside `tabViewBottomAccessory` (iOS 26): the system owns the
-    background and the safe area, so there is no glass wrapper, no overlay stroke,
-    and no progress bar — the play button's ring is the only progress indicator. */
+    background and the safe area, so there is no glass wrapper and no overlay
+    stroke. Progress shows twice, at two scales: the ring around the play
+    button, and a thin 2 pt line along the accessory's bottom edge — the line
+    is inside the accessory, directly above the tab bar, so it cannot collide
+    with it. Both read the same `ProgressReader` fraction. */
 struct MiniPlayer: View {
     @EnvironmentObject private var player: Player
     @AppStorage("appearance.artworkColors") private var artworkColors = true
@@ -296,64 +300,77 @@ struct MiniPlayer: View {
 
     var body: some View {
         if let song = player.current {
-            HStack(spacing: AppSpacing.sm) {
-                Artwork(url: song.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
-                    .frame(width: 36, height: 36)
+            VStack(spacing: 0) {
+                HStack(spacing: AppSpacing.sm) {
+                    Artwork(url: song.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
+                        .frame(width: 36, height: 36)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
-                        .font(AppType.songTitle)
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineLimit(1)
-                    SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: AppType.artist)
-                }
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: AppSpacing.xxs) {
-                    Button {
-                        Haptics.impact(.light)
-                        player.toggle()
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .stroke(AppTheme.separator, lineWidth: 2.5)
-                            ProgressReader { progress in
-                                Circle()
-                                    .trim(from: 0, to: progress.fraction)
-                                    .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                            }
-                            if player.isBuffering && !player.isPlaying {
-                                ProgressView()
-                                    .scaleEffect(0.7)
-                            } else {
-                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(AppTheme.primaryText)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-
-                    Button {
-                        Haptics.impact(.light)
-                        player.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(AppType.songTitle)
                             .foregroundStyle(AppTheme.primaryText)
-                            .frame(width: 32, height: 34)
+                            .lineLimit(1)
+                        SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: AppType.artist)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Next track")
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: AppSpacing.xxs) {
+                        Button {
+                            Haptics.impact(.light)
+                            player.toggle()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .stroke(AppTheme.separator, lineWidth: 2.5)
+                                ProgressReader { progress in
+                                    Circle()
+                                        .trim(from: 0, to: progress.fraction)
+                                        .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                        .rotationEffect(.degrees(-90))
+                                }
+                                if player.isBuffering && !player.isPlaying {
+                                    ProgressView()
+                                        .scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(AppTheme.primaryText)
+                                }
+                            }
+                            .frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
+                        Button {
+                            Haptics.impact(.light)
+                            player.next()
+                        } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.primaryText)
+                                .frame(width: 32, height: 34)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next track")
+                    }
+                }
+                .padding(.horizontal, AppSpacing.sm)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+
+                // Thin progress line along the accessory's bottom edge.
+                ProgressReader { progress in
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(AppTheme.adaptiveTint(from: artworkTint))
+                            .frame(width: max(0, geo.size.width * CGFloat(progress.fraction)), height: 2, alignment: .leading)
+                    }
+                    .frame(height: 2)
+                    .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, AppSpacing.sm)
-            .padding(.vertical, 6)
-            .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onTapGesture {
                 Haptics.selection()

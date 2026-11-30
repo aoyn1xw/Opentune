@@ -11,6 +11,7 @@ struct PlayerView: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @AppStorage("player.background") private var background = "artwork"
@@ -20,22 +21,32 @@ struct PlayerView: View {
     @State private var pane: Pane
     @State private var scrub: Double?
     @State private var artworkTint: Color?
-    @State private var showingAudioSettings = false
-    @State private var showingTrackInfo = false
+    /** The single sheet router for this view: one sheet at a time, no races
+     between competing `.sheet` modifiers. */
+    @State private var activeSheet: PlayerSheet?
     @State private var animateBackdropPhase = false
-    @State private var presentedRoute: PresentedRoute?
 
-    /** An album or artist page opened from the player, shown in its own navigation sheet. */
-    struct PresentedRoute: Identifiable {
-        let route: Route
-        var id: Route { route }
+    /** Every sheet the player can present. The route case carries the
+     destination directly — no wrapper struct needed. */
+    private enum PlayerSheet: Identifiable {
+        case audioSettings
+        case trackInfo
+        case route(Route)
+
+        var id: String {
+            switch self {
+            case .audioSettings: return "audioSettings"
+            case .trackInfo: return "trackInfo"
+            case .route(let route): return "route-\(String(describing: route))"
+            }
+        }
     }
 
     init(initialPane: Pane = .cover) {
         _pane = State(initialValue: initialPane)
     }
 
-    enum Pane: String, CaseIterable, Identifiable {
+    enum Pane: String, Identifiable {
         case cover = "Cover"
         case lyrics = "Lyrics"
         case queue = "Queue"
@@ -58,25 +69,30 @@ struct PlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { backdrop }
         .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
+        // Deliberate: Now Playing is an immersive dark surface like Apple
+        // Music's player, regardless of the system appearance — the hardcoded
+        // white foregrounds throughout this view depend on it. Do not remove
+        // this without converting them to semantic colors first.
         .preferredColorScheme(.dark)
         .task(id: player.current?.videoId) {
             await loadArtworkTint(for: player.current)
         }
-        .sheet(isPresented: $showingAudioSettings) {
-            AudioSettingsSheet()
-        }
-        .sheet(isPresented: $showingTrackInfo) {
-            TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
-        }
-        .sheet(item: $presentedRoute) { item in
-            PlayerRouteSheet(route: item.route)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .audioSettings:
+                AudioSettingsSheet()
+            case .trackInfo:
+                TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
+            case .route(let route):
+                PlayerRouteSheet(route: route)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
             pane = .lyrics
         }
         // The player is a sheet outside the tabs' stacks, so album / artist links open here.
         .environment(\.openRoute) { route in
-            presentedRoute = PresentedRoute(route: route)
+            activeSheet = .route(route)
         }
     }
 
@@ -179,6 +195,10 @@ struct PlayerView: View {
         ZStack {
             if background == "amoled" {
                 Color.black
+            } else if reduceTransparency {
+                // Reduce Transparency: no blurred artwork, gradients, or
+                // animated glow — a flat surface, same as the amoled path.
+                AppTheme.background
             } else {
                 AppTheme.background
 
@@ -320,13 +340,13 @@ struct PlayerView: View {
 
                 Menu {
                     Button {
-                        showingTrackInfo = true
+                        activeSheet = .trackInfo
                     } label: {
                         Label("Track Info & Quality", systemImage: "waveform.path.ecg")
                     }
 
                     Button {
-                        showingAudioSettings = true
+                        activeSheet = .audioSettings
                     } label: {
                         Label("Equalizer & Audio", systemImage: "slider.horizontal.3")
                     }
@@ -340,14 +360,14 @@ struct PlayerView: View {
                     if let song = player.current {
                         if let albumId = song.albumId {
                             Button {
-                                presentedRoute = PresentedRoute(route: .collection(browseId: albumId, title: song.albumName))
+                                activeSheet = .route(.collection(browseId: albumId, title: song.albumName))
                             } label: {
                                 Label("View Album", systemImage: "square.stack")
                             }
                         }
                         if let artistId = song.artistId {
                             Button {
-                                presentedRoute = PresentedRoute(route: .artist(browseId: artistId))
+                                activeSheet = .route(.artist(browseId: artistId))
                             } label: {
                                 Label("View Artist", systemImage: "person")
                             }
@@ -616,26 +636,38 @@ struct PlayerView: View {
     /** Lyrics / Sleep / AirPlay / Speed / Queue. Items take their intrinsic width
      with spacers between them — the old equal-share cells are what clipped the
      Speed and Sleep labels on ≤390 pt screens. The equalizer button is gone:
-     it duplicated the "Equalizer & Audio" item in the header menu. */
+     it duplicated the "Equalizer & Audio" item in the header menu.
+     At accessibility sizes the five items may not fit side by side, so
+     `ViewThatFits` falls back to a horizontally scrollable row instead of
+     clipping — Dynamic Type is never capped. */
     private var bottomBar: some View {
         LiquidGlassContainer(spacing: 0) {
-            HStack(spacing: 0) {
-                paneButton(.lyrics, "quote.bubble", label: "Lyrics")
-                Spacer(minLength: 2)
-                SleepMenu(accentTint: activeTint)
-                Spacer(minLength: 2)
-                AirPlayButton(activeTint: UIColor(activeTint))
-                    .frame(width: 36, height: 36)
-                    .accessibilityLabel("Audio output")
-                    .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
-                Spacer(minLength: 2)
-                SpeedMenu()
-                Spacer(minLength: 2)
-                paneButton(.queue, "list.bullet", label: "Queue")
+            ViewThatFits(in: .horizontal) {
+                bottomBarContent
+                ScrollView(.horizontal, showsIndicators: false) {
+                    bottomBarContent
+                }
             }
             .padding(.horizontal, AppSpacing.xs)
             .padding(.vertical, 6)
             .liquidGlass(in: Capsule())
+        }
+    }
+
+    private var bottomBarContent: some View {
+        HStack(spacing: 0) {
+            paneButton(.lyrics, "quote.bubble", label: "Lyrics")
+            Spacer(minLength: 2)
+            SleepMenu(accentTint: activeTint)
+            Spacer(minLength: 2)
+            AirPlayButton(activeTint: UIColor(activeTint))
+                .frame(width: 36, height: 36)
+                .accessibilityLabel("Audio output")
+                .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
+            Spacer(minLength: 2)
+            SpeedMenu()
+            Spacer(minLength: 2)
+            paneButton(.queue, "list.bullet", label: "Queue")
         }
     }
 
@@ -662,9 +694,11 @@ struct PlayerView: View {
 
 // MARK: - Advanced Queue Pane
 
-/** The queue: a compact Currently Playing row, Manually Queued, and Up Next /
- Autoplay. Rows are not in edit mode by default — delete is a swipe action,
- reorder and the delete affordances appear only in explicit edit mode. */
+/** The queue: Manually Queued first, then Up Next / Autoplay. The current
+ song is not re-listed here — it is already the title row directly above
+ the pane switcher. Rows are not in edit mode by default — delete is a
+ swipe action, reorder and the delete affordances appear only in explicit
+ edit mode. */
 struct QueuePane: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
@@ -691,17 +725,6 @@ struct QueuePane: View {
             queueToolbar
 
             List {
-                if let now = player.current {
-                    Section {
-                        currentlyPlayingRow(song: now)
-                            .listRowBackground(Color.white.opacity(0.06))
-                    } header: {
-                        Text("Currently Playing")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
-                }
-
                 if !manuallyQueued.isEmpty {
                     Section {
                         ForEach(manuallyQueued, id: \.song.videoId) { item in
@@ -784,37 +807,6 @@ struct QueuePane: View {
         } message: {
             Text("Saves the current song and all upcoming tracks to a new playlist.")
         }
-    }
-
-    /** One compact row for the song already shown in the title row above — small
-     artwork, the playing indicator, and the one authoritative duration from
-     `Player` (the scrubber's value), never the catalog text. */
-    private func currentlyPlayingRow(song: Song) -> some View {
-        HStack(spacing: AppSpacing.sm) {
-            Artwork(url: song.thumbnailUrl, size: Art.row, corner: 6)
-                .frame(width: 44, height: 44)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(song.artist)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            NowPlayingBars(playing: player.isPlaying)
-
-            Text(player.duration > 0 ? formatTime(player.duration) : (song.durationText ?? ""))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.6))
-                .accessibilityLabel("Duration \(player.duration > 0 ? formatTime(player.duration) : (song.durationText ?? "unknown"))")
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Currently playing: \(song.title) by \(song.artist)"))
     }
 
     /** Undo when there is something to undo, an explicit Edit/Done toggle, and
@@ -927,18 +919,11 @@ private struct QueueHistorySheet: View {
         NavigationStack {
             Group {
                 if player.queueHistory.isEmpty {
-                    VStack(spacing: AppSpacing.sm) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.largeTitle)
-                            .foregroundStyle(AppTheme.subtle)
-                        Text("No queue history yet")
-                            .font(.headline)
-                        Text("Tracks you play during this session will appear here.")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.subtle)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding()
+                    ContentUnavailableView(
+                        "No queue history yet",
+                        systemImage: "clock.arrow.circlepath",
+                        description: Text("Tracks you play during this session will appear here.")
+                    )
                 } else {
                     List {
                         ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, song in
@@ -1134,9 +1119,10 @@ struct SleepMenu: View {
     }
 }
 
-/// System AirPlay route picker wrapped for SwiftUI.
+/// System AirPlay route picker wrapped for SwiftUI. The default tint is the
+/// user's accent preset, not a hardcoded color.
 struct AirPlayButton: UIViewRepresentable {
-    var activeTint: UIColor = UIColor(red: 1, green: 0.353, blue: 0.396, alpha: 1)
+    var activeTint: UIColor = AppTheme.currentPreset.uiColor
 
     func makeUIView(context: Context) -> AVRoutePickerViewWrapper {
         let view = AVRoutePickerViewWrapper()
