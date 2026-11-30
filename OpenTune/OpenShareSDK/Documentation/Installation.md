@@ -99,10 +99,7 @@ description is needed for them.
 
 ### Keychain
 
-The built-in providers keep no credentials, so no Keychain setup is needed for them.
-`OpenShareCredentialStore` and `OpenShareKeychainCredentialStore` (generic-password items, service
-`org.openshare.sdk.credentials`) remain available for custom providers that need sign-in. No
-Keychain Sharing entitlement or access group is used.
+The built-in providers keep no credentials, so no Keychain setup is needed for them. The SDK ships no credential store: a custom provider that needs sign-in brings its own storage. No Keychain Sharing entitlement or access group is used.
 
 ## Declaring the `.openshare` type
 

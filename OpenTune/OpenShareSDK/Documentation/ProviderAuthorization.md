@@ -31,9 +31,9 @@ providers it wants in `OpenShareConfiguration.providers`. End users never supply
 keys, client ids or tokens, and neither does the developer.
 
 The authorization machinery (`OpenShareProvider.authorizationRequirement`,
-`OpenShareAuthenticationProvider`, `OpenShareAuthorizationContext`,
-`OpenShareCredentialStore`, `OpenSharePKCE`) still exists in the SDK for custom
-providers that need sign-in. The built-in providers do not use it.
+`OpenShareAuthenticationProvider`, `OpenShareAuthorizationContext`) still exists in the SDK for custom
+providers that need sign-in. The built-in providers do not use it. The SDK ships no credential
+store or PKCE helpers: a custom provider brings its own storage and does its own PKCE handling.
 
 ## How authorization fits in
 
@@ -369,16 +369,23 @@ Notes on the protocol:
 ### A custom authenticator
 
 For a provider that needs sign-in, set `authorizationRequirement` to `.required` and return an
-`OpenShareAuthenticationProvider` from `authenticator`:
+`OpenShareAuthenticationProvider` from `authenticator`. Bring your own token storage — the SDK
+ships no credential store:
 
 ```swift
+/// Token storage the application provides; the SDK ships none.
+protocol TokenStorage: Sendable {
+    func data(forKey key: String) throws -> Data?
+    func setData(_ data: Data?, forKey key: String) throws
+}
+
 actor ExampleAuthenticator: OpenShareAuthenticationProvider {
     nonisolated let provider = OpenShareProviderID("example")
-    private let store: any OpenShareCredentialStore
+    private let store: any TokenStorage
     private let authorizeURL = URL(string: "https://accounts.example.com/authorize")!
     private let redirectURI = URL(string: "myapp://example-auth")!
 
-    init(store: any OpenShareCredentialStore = OpenShareCredentialStores.platformDefault()) {
+    init(store: any TokenStorage) {
         self.store = store
     }
 
@@ -388,7 +395,7 @@ actor ExampleAuthenticator: OpenShareAuthenticationProvider {
     }
 
     func authorize(using context: any OpenShareAuthorizationContext) async throws {
-        // Build the authorization URL with PKCE and state (see OpenSharePKCE), then:
+        // Build the authorization URL with PKCE and state (RFC 7636, S256) yourself, then:
         let callback = try await context.authenticate(at: authorizeURL, callbackURL: redirectURI)
         // Validate `state`, exchange the code for a token, then store it:
         _ = callback

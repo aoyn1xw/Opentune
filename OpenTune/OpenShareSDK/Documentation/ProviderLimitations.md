@@ -167,8 +167,8 @@ checking on a Mac against the live pages before the URL-to-file flow is called d
    uncrawlable? The provider reads the canonical `music.apple.com` page either way.
 
 The removal greps were done during the provider replacement: the SDK's
-`OpenShareCredentialStore` has no remaining production consumer (only its own security
-tests), and nothing in the app uses MusicKit for playback (playback is
+`OpenShareCredentialStore` and `OpenSharePKCE` had no remaining production consumer (only their own security
+tests), so both were deleted in the security slice; nothing in the app uses MusicKit for playback (playback is
 YouTube/Innertube-based), so the MusicKit App Service, developer token and
 `NSAppleMusicUsageDescription` for this flow can be dropped from the Xcode project —
 that removal itself is a Mac-gate step, listed in the §32 report.

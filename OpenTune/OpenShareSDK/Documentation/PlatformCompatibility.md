@@ -39,7 +39,6 @@ and were not built.
 | Web sign-in with an `https` redirect (https callback) | 17.4+ | 14.4+ | — |
 | Apple Music catalog playlists and albums | 16+ | 13+ | — |
 | Apple Music library playlists (`/library/playlist/p.…`) | Not readable from a link; the provider rejects them (import a file export instead). | Not readable from a link. | — |
-| Keychain credential store (`OpenShareKeychainCredentialStore`) | Yes | Yes | No; `OpenShareInMemoryCredentialStore` is used, so credentials are lost when the process ends |
 | SHA-256 through CryptoKit | Yes | Yes | No; the portable Swift implementation (`OpenShareSHA256.portableHash`) is used |
 | Liquid Glass (`glassEffect`, `GlassEffectContainer`, `.glass` / `.glassProminent` button styles) | 26+ | 26+ | — |
 | Material fallback (`.regularMaterial`, `.bordered` / `.borderedProminent`) | 16 – 25 | 13 – 25 | — |

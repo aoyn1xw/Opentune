@@ -212,11 +212,6 @@ troubleshooting, the integration policy and a full API reference.
 
 ### Security
 
-- ``OpenShareCredentialStore``
-- ``OpenShareKeychainCredentialStore``
-- ``OpenShareInMemoryCredentialStore``
-- ``OpenShareCredentialStores``
-- ``OpenSharePKCE``
 - ``OpenShareSHA256``
 - ``OpenShareLogRedactor``
 

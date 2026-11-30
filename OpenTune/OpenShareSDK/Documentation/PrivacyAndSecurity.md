@@ -37,33 +37,29 @@ adapter sends them. Query text is built from track titles and artist names.
 ## Credential storage
 
 The built-in providers keep no credentials: they read public pages with plain browser requests,
-so there is nothing to store. `OpenShareCredentialStore` exists for custom providers that need
-sign-in. On Apple platforms the default is `OpenShareKeychainCredentialStore`:
-generic-password Keychain items under the service `org.openshare.sdk.credentials`, accessible
-after first unlock, this device only (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), never
-synchronized.
+so there is nothing to store. The SDK ships no credential store: a custom provider that needs
+sign-in brings its own storage, and must follow the same rules the built-ins follow by
+construction:
 
-- Where the Security framework is unavailable (Linux), `OpenShareCredentialStores.platformDefault()`
-  returns `OpenShareInMemoryCredentialStore`; credentials are then lost when the process ends.
 - Credentials are never written to `OpenShareStorage`, to `.openshare` documents or to transfer
   checkpoints.
-- Keychain errors report only the status code, never the item's contents.
+- A storage failure reports only its status code, never the item's contents.
 
 The adapter's `OpenShareCatalogTrack.payload` **is** persisted in checkpoints and journals. Do not
 put credentials or signed URLs in it.
 
 ## PKCE and state validation (custom providers only)
 
-The built-in providers never sign in, so this section applies only to a custom provider that
-implements OAuth Authorization Code with PKCE (RFC 7636), with no client secret:
+The built-in providers never sign in, and the SDK ships no PKCE helpers: a custom provider that
+implements OAuth Authorization Code with PKCE (RFC 7636), with no client secret, must do its own
+verifier, challenge and state handling, and must meet these rules:
 
 - The code verifier is 64 characters drawn uniformly from the unreserved set using the system
   random number generator; the challenge is `BASE64URL(SHA256(verifier))` (method S256).
 - `state` is 32 random bytes, base64url-encoded.
 - The callback is accepted only when its scheme, host, port and path match the configured redirect
-  URI, it carries no credentials, and its `state` equals the one sent, compared in constant time
-  (`OpenSharePKCE.constantTimeEquals`). A missing or mismatching `state`, or an unexpected
-  redirect, stops the sign-in.
+  URI, it carries no credentials, and its `state` equals the one sent, compared in constant time.
+  A missing or mismatching `state`, or an unexpected redirect, stops the sign-in.
 - Authorization codes and tokens never appear in thrown errors or in descriptions of the internal
   request and token types.
 - Token requests go only to the provider's own token endpoint and are never retried. API requests
@@ -210,7 +206,7 @@ Users and applications can delete what is stored:
 - In `OpenShareHistoryView`: **Delete Generated File**, **Remove from History**, and **Clear**
   (all history and generated files).
 - In code: `OpenShareClient.deleteDocument(forTransfer:)` and `deleteTransfer(id:)`.
-- Signing out of Spotify: `OpenShareClient.signOut(of: .spotify)` removes the stored tokens.
+- Signing out: `OpenShareClient.signOut(of:)` asks that provider's authenticator to sign out. The built-in providers keep no tokens, so there is nothing to sign out of for them.
 
 Deleting history never changes playlists in the destination application.
 

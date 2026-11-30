@@ -2049,60 +2049,6 @@ When a failed request is worth repeating, and how long to wait first: exponentia
 
 ## Security
 
-### `OpenShareCredentialStore`
-
-```swift
-public protocol OpenShareCredentialStore: Sendable
-```
-
-Where provider credentials (OAuth tokens) are kept.
-
-| Declaration | Description |
-| --- | --- |
-| `func data(forKey key: String) throws -> Data?` | The bytes stored under `key`, or nil when there are none. |
-| `func setData(_ data: Data?, forKey key: String) throws` | Stores `data` under `key`, replacing what was there; nil removes the entry. |
-
-### `OpenShareKeychainCredentialStore`
-
-```swift
-public struct OpenShareKeychainCredentialStore: OpenShareCredentialStore
-```
-
-Generic-password Keychain items for one service.
-
-| Declaration | Description |
-| --- | --- |
-| `public let service: String` | The Keychain service name the items are filed under. |
-| `public init(service: String = "org.openshare.sdk.credentials")` | A store filing items under the given Keychain service. |
-
-Protocol requirements implemented (`OpenShareCredentialStore`): `data(forKey:)`, `setData(_:forKey:)`.
-
-### `OpenShareInMemoryCredentialStore`
-
-```swift
-public final class OpenShareInMemoryCredentialStore: OpenShareCredentialStore, @unchecked Sendable
-```
-
-A credential store for tests, Linux and tools; nothing persists beyond the instance.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates an empty store. |
-
-Protocol requirements implemented (`OpenShareCredentialStore`): `data(forKey:)`, `setData(_:forKey:)`.
-
-### `OpenShareCredentialStores`
-
-```swift
-public enum OpenShareCredentialStores
-```
-
-Picks the credential store for the current platform.
-
-| Declaration | Description |
-| --- | --- |
-| `public static func platformDefault(service: String = "org.openshare.sdk.credentials") -> any OpenShareCredentialStore` | The Keychain where it exists, otherwise an in-memory store (credentials are then lost when the process ends). |
-
 ### `OpenShareLogRedactor`
 
 ```swift
@@ -2116,27 +2062,6 @@ Removes secrets from text destined for logs and diagnostics: bearer tokens, Auth
 | `public static let placeholder = "<redacted>"` | What replaces a secret. |
 | `public static func redact(_ text: String) -> String` | `text` with every recognized secret replaced by `placeholder`. |
 | `public static func redact(_ url: URL) -> String` | `url` as text, without its user/password and with secret query or fragment values replaced. |
-
-### `OpenSharePKCE`
-
-```swift
-public enum OpenSharePKCE
-```
-
-PKCE (RFC 7636) values: the code verifier, its S256 challenge and the OAuth `state`.
-
-| Declaration | Description |
-| --- | --- |
-| `public static let unreservedCharacters: [Character] = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")` | RFC 7636 §4.1 "unreserved" characters. |
-| `public static let verifierLengthRange = 43...128` | Legal verifier lengths (RFC 7636 §4.1). |
-| `public static func makeCodeVerifier(length: Int = 64) -> String` | A high-entropy verifier of `length` (clamped to 43...128) unreserved characters. |
-| `public static func makeCodeVerifier<R: RandomNumberGenerator>(length: Int = 64, using rng: inout R) -> String` | As `makeCodeVerifier(length:)`, drawing from `rng` (for deterministic tests). |
-| `public static func isValidCodeVerifier(_ verifier: String) -> Bool` | True when `verifier` has a legal length and only unreserved characters. |
-| `public static func codeChallenge(for verifier: String) -> String` | BASE64URL(SHA256(ASCII(verifier))) without padding (RFC 7636 §4.2, method S256). |
-| `public static func makeState() -> String` | An unguessable `state` value: 32 random bytes, base64url (43 characters). |
-| `public static func makeState<R: RandomNumberGenerator>(using rng: inout R) -> String` | As `makeState()`, drawing from `rng` (for deterministic tests). |
-| `public static func base64URLEncoded(_ bytes: [UInt8]) -> String` | Base64 with the URL-safe alphabet and no padding (RFC 4648 §5). |
-| `public static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool` | Compares two strings in time that depends only on their lengths. |
 
 ### `OpenShareSHA256`
 
