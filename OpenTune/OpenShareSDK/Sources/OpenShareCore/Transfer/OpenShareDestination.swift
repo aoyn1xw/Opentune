@@ -54,16 +54,17 @@ public struct OpenSharePlaylistArtwork: Hashable, Sendable {
      * `OpenShareLimits.maxArtworkDimension` on the longest edge; source covers arrive as the provider serves them.
      */
     public var imageData: Data
-    public var origin: Origin
+    /** Where the image came from; the SDK sets it when it builds the artwork. */
+    package var origin: Origin
 
-    public enum Origin: String, Codable, Hashable, Sendable {
+    package enum Origin: String, Codable, Hashable, Sendable {
         /** The source playlist's own cover. */
         case source
         /** An image the user picked. */
         case custom
     }
 
-    public init(imageData: Data, origin: Origin) {
+    package init(imageData: Data, origin: Origin) {
         self.imageData = imageData
         self.origin = origin
     }
@@ -79,7 +80,8 @@ public struct OpenSharePlaylistCreationRequest: Hashable, Sendable {
     public var artwork: OpenSharePlaylistArtwork?
     public var source: OpenShareSource
 
-    public init(transferID: String, name: String, description: String? = nil, artwork: OpenSharePlaylistArtwork? = nil, source: OpenShareSource) {
+    /** Built by the engine when it is time to create the playlist; adapters only read it. */
+    package init(transferID: String, name: String, description: String? = nil, artwork: OpenSharePlaylistArtwork? = nil, source: OpenShareSource) {
         self.transferID = transferID
         self.name = name
         self.description = description

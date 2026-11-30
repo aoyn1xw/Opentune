@@ -133,7 +133,7 @@ public struct OpenShareTrackFailure: Codable, Hashable, Sendable {
         }
     }
 
-    public static func defaultMessage(for reason: Reason) -> String {
+    package static func defaultMessage(for reason: Reason) -> String {
         switch reason {
         case .notFound: return "Song not found in the catalog."
         case .ambiguousMatch: return "Several versions were found and none was a reliable match."
@@ -285,58 +285,59 @@ public enum OpenShareArtworkSelection: Codable, Hashable, Sendable {
 
 /**
  * The single source of truth for one transfer, persisted as a checkpoint after every change
- * that matters. Read-only outside the SDK.
+ * that matters. Read-only outside the SDK. Only the fields the official UI reads are public;
+ * the rest are package — the engine owns them.
  */
 public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiable {
     public package(set) var id: String
-    public package(set) var createdAt: Date
-    public package(set) var updatedAt: Date
+    package var createdAt: Date
+    package var updatedAt: Date
     public package(set) var status: OpenShareTransferStatus
     public package(set) var stage: OpenShareTransferStage
     /** The link the user submitted (tracking parameters removed); nil for file imports. */
-    public package(set) var sourceURL: URL?
-    public package(set) var reference: OpenSharePlaylistReference?
+    package var sourceURL: URL?
+    package var reference: OpenSharePlaylistReference?
     public package(set) var provider: OpenShareProviderID
-    public package(set) var destination: OpenShareDestinationIdentity
+    package var destination: OpenShareDestinationIdentity
     public package(set) var options: OpenShareTransferOptions
     /** The name the user typed; nil means "use the source playlist's name". */
-    public package(set) var customName: String?
+    package var customName: String?
     public package(set) var artworkSelection: OpenShareArtworkSelection
     /** Source playlist metadata, once retrieved. */
-    public package(set) var playlistTitle: String?
-    public package(set) var playlistDescription: String?
+    package var playlistTitle: String?
+    package var playlistDescription: String?
     public package(set) var playlistArtwork: OpenShareArtwork?
-    public package(set) var source: OpenShareSource?
+    package var source: OpenShareSource?
     /** File name of the generated `.openshare` document in SDK storage; nil before generation and after deletion. */
-    public package(set) var documentFileName: String?
+    package var documentFileName: String?
     /** The queue, in source order. Empty until the tracklist is retrieved. */
     public package(set) var items: [OpenShareTransferItem]
     /** The playlist created in the destination, once it exists. */
-    public package(set) var destinationPlaylist: OpenShareDestinationPlaylist?
+    package var destinationPlaylist: OpenShareDestinationPlaylist?
     /** Destination playlist ids that existed just before creation was attempted (write-ahead, to recognise an interrupted creation). */
-    public package(set) var playlistIDsBeforeCreation: [String]?
+    package var playlistIDsBeforeCreation: [String]?
     /** The name creation was attempted with. */
-    public package(set) var attemptedPlaylistName: String?
+    package var attemptedPlaylistName: String?
     /** Why the transfer as a whole failed, when it did. */
     public package(set) var failureMessage: String?
     /** Seconds actively spent transferring, across resumes. */
-    public package(set) var activeDuration: TimeInterval
+    package var activeDuration: TimeInterval
     public package(set) var completedAt: Date?
     /** Set once the completion callback has been delivered, so it is never delivered twice. */
     public package(set) var completionDelivered: Bool
     /** Retries run after the first completion. */
-    public package(set) var retryCount: Int
+    package var retryCount: Int
     /** The number of entries the provider said the source playlist has; nil when it never said, so completeness can't be checked. */
-    public package(set) var reportedTotalTracks: Int? = nil
+    package var reportedTotalTracks: Int? = nil
     /** Entries the provider reported but skipped as non-tracks (episodes, unavailable entries). */
-    public package(set) var skippedEpisodeCount: Int = 0
-    public package(set) var skippedUnavailableCount: Int = 0
+    package var skippedEpisodeCount: Int = 0
+    package var skippedUnavailableCount: Int = 0
     /** Tracks dropped by the 20,000-track cap before the transfer started. */
-    public package(set) var truncatedTrackCount: Int = 0
+    package var truncatedTrackCount: Int = 0
     /** True when the final check against the destination couldn't run, so Done states are unconfirmed. */
-    public package(set) var reconciliationUnverified: Bool = false
+    package var reconciliationUnverified: Bool = false
     /** True when the provider stopped at its own page limit (Spotify's 100-track embed cap) without stating a total, so the true size is unknown. */
-    public package(set) var possiblyTruncated: Bool = false
+    package var possiblyTruncated: Bool = false
 
     /** True when the source held more than was retrieved: the provider reported a larger total, the track cap dropped some, or the provider stopped at its own page limit. */
     public var retrievalIncomplete: Bool {
@@ -421,7 +422,7 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
     }
 
     /** The outcome, defined only once the session is terminal. */
-    public var outcome: OpenShareTransferOutcome? {
+    package var outcome: OpenShareTransferOutcome? {
         switch status {
         case .completed: return .completed
         case .completedWithErrors: return .completedWithErrors
