@@ -17,14 +17,14 @@ struct TransferOnboardingSheet: View {
                     Text("Bring Your Music")
                         .font(.largeTitle.bold())
                         .multilineTextAlignment(.center)
-                    Text("Move playlists from Spotify or Apple Music into OpenTune. OpenShare reads the playlist from its link or a file, finds each song in OpenTune's catalog, and creates the playlist for you.")
+                    Text("Move playlists from Spotify or Apple Music into OpenTune. Open Share reads the playlist from its link or a file, finds each song in OpenTune's catalog, and creates the playlist for you.")
                         .font(.body)
                         .foregroundStyle(AppTheme.subtle)
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
                         Label("Public playlist links", systemImage: "link")
                         Label("Playlist files: CSV, M3U, XSPF, JSON and text", systemImage: "doc.text")
-                        Label("OpenShare playlist files", systemImage: "square.and.arrow.down")
+                        Label("Open Share playlist files", systemImage: "square.and.arrow.down")
                     }
                     .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +61,7 @@ struct TransferOnboardingSheet: View {
     }
 }
 
-/** Empty-library transfer entry point: opens OpenShare transfer. Shown from Library's creation menu, not on Home. */
+/** Empty-library transfer entry point: opens Open Share transfer. Shown from Library's creation menu, not on Home. */
 struct TransferOnboardingCard: View {
     @EnvironmentObject private var openShare: OpenShareCenter
 
@@ -94,6 +94,6 @@ struct TransferOnboardingCard: View {
         }
         .buttonStyle(.plain)
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), interactive: true)
-        .accessibilityHint("Opens OpenShare transfer")
+        .accessibilityHint("Opens Open Share transfer")
     }
 }

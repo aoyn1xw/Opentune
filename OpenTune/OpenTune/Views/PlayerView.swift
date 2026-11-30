@@ -995,9 +995,6 @@ private struct TrackDiagnosticsSheet: View {
                             LabeledContent("Duration", value: duration)
                         }
                         LabeledContent("Source", value: sourceDescription(for: song))
-                        if !song.isLocalTrack {
-                            LabeledContent("Video ID", value: song.videoId)
-                        }
                     }
                 }
 

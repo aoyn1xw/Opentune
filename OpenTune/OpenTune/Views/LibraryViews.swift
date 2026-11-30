@@ -370,7 +370,7 @@ struct LibraryView: View {
                 NavigationLink {
                     AppearanceView()
                 } label: {
-                    Label("Appearance & Settings", systemImage: "gearshape")
+                    Label("Settings", systemImage: "gearshape")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -1415,7 +1415,7 @@ struct LibraryView: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.sm)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), prominentFallback: true)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
         .padding(.horizontal, AppSpacing.md)
         .padding(.bottom, AppSpacing.xs)
     }

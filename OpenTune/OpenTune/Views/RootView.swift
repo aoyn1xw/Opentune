@@ -180,7 +180,7 @@ struct RootView: View {
                 activeSheet = .playlist(id: id)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { _ in
-                // Every transfer deep link opens OpenShare now; the old hub/center/unmatched
+                // Every transfer deep link opens Open Share now; the old hub/center/unmatched
                 // destinations no longer exist (retired with the old transfer stack).
                 // The presentation's onChange above routes it to the sheet router.
                 openShare.present()
