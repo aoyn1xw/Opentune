@@ -45,6 +45,9 @@ package enum OpenShareDocumentMigrator {
         guard let format = object["format"] as? String else {
             throw OpenShareError.malformedFile("it has no “format” key, so it isn't an Open Share document.")
         }
+        // "OpenShare" here is the literal on-disk format value every .openshare file must
+        // contain, so the message quotes it verbatim — an intentional exception to the
+        // "Open Share" user-facing naming rule. Do not "fix" the spelling here.
         guard format == OpenShareDocument.formatName else {
             throw OpenShareError.malformedFile("its format is “\(String(format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
         }

@@ -11,6 +11,7 @@ import SwiftUI
  */
 struct OSProgressLoadingView: View {
     @ObservedObject var coordinator: OSTransferCoordinator
+    @Environment(\.osBrandAccent) private var brandAccent
 
     @State private var confirmsCancel = false
 
@@ -186,7 +187,7 @@ struct OSProgressLoadingView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .osGlassCapsule(interactive: true, tint: isSelected ? OSColor.brand.opacity(0.35) : nil)
+                        .osGlassCapsule(interactive: true, tint: isSelected ? brandAccent.opacity(0.35) : nil)
                         .accessibilityLabel("\(filter.title), \(filter.count(in: counts)) songs")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }

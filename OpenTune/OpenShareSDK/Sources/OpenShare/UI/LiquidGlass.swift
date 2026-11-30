@@ -33,7 +33,12 @@ enum OSMetrics {
 
 /** Semantic colors. All adapt to light, dark and increased contrast. */
 enum OSColor {
-    /** OpenShare's identity tint. */
+    /**
+     * Open Share's identity tint, used when the host supplies no accent of its own
+     * (`OpenShareConfiguration.accent`). Views read the effective tint from the
+     * `osBrandAccent` environment value, which the transfer shell sets from the
+     * configuration; this is only the standalone default.
+     */
     static let brand = Color.indigo
     static let queued = Color.secondary
     static let inProgress = Color.blue
@@ -130,11 +135,6 @@ extension View {
         background(OSColor.cardBackground, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /** A glass card with the standard corner radius. */
-    func osGlassCard(cornerRadius: CGFloat = OSMetrics.radiusL, tint: Color? = nil) -> some View {
-        modifier(OSGlassSurface(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: tint))
-    }
-
     /** A glass capsule for chips and compact controls; interactive glass responds to touch. */
     func osGlassCapsule(interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(OSGlassSurface(shape: Capsule(), interactive: interactive, tint: tint))
@@ -190,6 +190,18 @@ private struct OSMotionAwareAnimation<V: Equatable>: ViewModifier {
     }
 }
 
+/** The accent tint for this transfer interface: the host's accent when the configuration supplies one, Open Share's indigo otherwise. The transfer shell sets it from `OpenShareConfiguration.accent`; every tinted control in the flow reads it, so a host accent recolors the whole sheet and standalone use keeps indigo. */
+private struct OSBrandAccentKey: EnvironmentKey {
+    static let defaultValue: Color = OSColor.brand
+}
+
+extension EnvironmentValues {
+    var osBrandAccent: Color {
+        get { self[OSBrandAccentKey.self] }
+        set { self[OSBrandAccentKey.self] = newValue }
+    }
+}
+
 /** Section heading used on every OpenShare screen. */
 struct OSSectionHeader: View {
     let title: String
@@ -213,13 +225,15 @@ struct OSSectionHeader: View {
 
 /** The Open Share mark: symbol plus wordmark. A plain card capsule, not glass: it is brand chrome, not a control. */
 struct OSIdentityMark: View {
+    @Environment(\.osBrandAccent) private var brandAccent
+
     var body: some View {
         Label {
             Text("Open Share").font(.subheadline.weight(.semibold))
         } icon: {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(OSColor.brand)
+                .foregroundStyle(brandAccent)
         }
         .padding(.horizontal, OSMetrics.spacingM)
         .padding(.vertical, 6)

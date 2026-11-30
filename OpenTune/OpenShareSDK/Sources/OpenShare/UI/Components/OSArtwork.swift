@@ -98,14 +98,16 @@ struct OSArtworkView: View {
         }
     }
 
+    /**
+     * Neutral, like the host app's artwork placeholder (flat card color, tertiary symbol):
+     * a track with no artwork should not look branded just for missing its cover.
+     */
     private var placeholder: some View {
         ZStack {
-            LinearGradient(
-                colors: [OSColor.brand.opacity(0.55), OSColor.brand.opacity(0.25)], startPoint: .topLeading, endPoint: .bottomTrailing
-            )
+            OSColor.cardBackground
             Image(systemName: symbol)
                 .font(.system(size: size * 0.38 * symbolScale, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(.tertiary)
         }
     }
 }

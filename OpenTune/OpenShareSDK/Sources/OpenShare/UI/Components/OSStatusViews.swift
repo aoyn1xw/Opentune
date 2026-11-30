@@ -51,7 +51,7 @@ struct OSStatusBadge: View {
     }
 }
 
-/** The source provider as a small labelled chip. */
+/** The source provider as a small labelled chip. A plain card capsule, not glass: it is a label, not a control. */
 struct OSProviderChip: View {
     let provider: OpenShareProviderID
     /** The provider's own display name; custom providers aren't known by their identifier. */
@@ -62,7 +62,7 @@ struct OSProviderChip: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, OSMetrics.spacingS)
             .padding(.vertical, 4)
-            .osGlassCapsule()
+            .background(OSColor.cardBackground, in: Capsule())
             .accessibilityLabel("Source: \(name)")
     }
 

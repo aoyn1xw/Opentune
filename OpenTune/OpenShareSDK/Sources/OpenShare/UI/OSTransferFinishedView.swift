@@ -224,7 +224,9 @@ struct OSTransferFinishedView: View {
             if coordinator.canExportDocument || coordinator.configuration.capabilities.contains(.transferReport) {
                 Menu {
                     if coordinator.canExportDocument {
-                        Menu("Export Open Share File") {
+                        // Flat, not nested: the formats sit directly in the More menu under a
+                        // section header, so exporting is one tap instead of two.
+                        Section("Export Open Share File") {
                             ForEach(OSExportFormat.allCases) { format in
                                 Button(format.title) { export(format) }
                             }
@@ -526,6 +528,7 @@ struct OSMatchReviewSheet: View {
     let onChoose: (OpenShareCatalogTrack) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.osBrandAccent) private var brandAccent
 
     var body: some View {
         NavigationStack {
@@ -567,7 +570,7 @@ struct OSMatchReviewSheet: View {
                                     }
                                     Spacer(minLength: 0)
                                     Image(systemName: "plus.circle")
-                                        .foregroundStyle(OSColor.brand)
+                                        .foregroundStyle(brandAccent)
                                         .accessibilityHidden(true)
                                 }
                                 .contentShape(Rectangle())

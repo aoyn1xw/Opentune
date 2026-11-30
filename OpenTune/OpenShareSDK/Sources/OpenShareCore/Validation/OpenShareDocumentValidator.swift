@@ -174,6 +174,9 @@ package enum OpenShareDocumentValidator {
 
     static func validate(_ document: OpenShareDocument, checkingIntegrity: Bool) -> OpenShareValidationReport {
         var c = Collector()
+        // "OpenShare" here is the literal on-disk format value every .openshare file must
+        // contain, so the message quotes it verbatim — an intentional exception to the
+        // "Open Share" user-facing naming rule. Do not "fix" the spelling here.
         if document.format != OpenShareDocument.formatName {
             c.error("The format must be “\(OpenShareDocument.formatName)”.", "format")
         }

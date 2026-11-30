@@ -168,7 +168,9 @@ public struct OpenShareHistoryView: View {
         .accessibilityHint("Shows the results, with retry and review")
         .contextMenu {
             if entry.hasDocument, configuration.capabilities.contains(.documentExport) {
-                Menu("Export Open Share File") {
+                // Flat, not nested: the formats sit directly in the menu under a section
+                // header, so exporting is one tap instead of two.
+                Section("Export Open Share File") {
                     ForEach(OSExportFormat.allCases) { format in
                         Button(format.title) { export(entry.id, format) }
                     }

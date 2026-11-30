@@ -39,6 +39,10 @@ final class OpenShareCenter: ObservableObject {
         configuration = OpenShareConfiguration(
             destination: OpenTuneDestinationAdapter(library: library),
             providers: providers,
+            // The transfer sheet tints itself with the user's accent preset instead of the
+            // SDK's indigo, so it matches the rest of the app. Nil in the SDK would keep
+            // indigo for standalone use.
+            accent: AppTheme.accent,
             onCompletion: { [weak library] result in
                 // The library already published each change as the adapter made it; let the system surfaces catch up.
                 guard result.destinationPlaylistID != nil, let library else { return }

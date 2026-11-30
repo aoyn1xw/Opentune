@@ -1,6 +1,10 @@
 import Foundation
 import OpenShareCore
 
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
+
 /** Optional parts of the official transfer experience an application can switch off. */
 public struct OpenShareTransferCapabilities: OptionSet, Hashable, Sendable {
     public let rawValue: Int
@@ -33,6 +37,15 @@ public struct OpenShareConfiguration: Sendable {
     public var providers: [any OpenShareProvider]
     public var options: OpenShareTransferOptions
     public var capabilities: OpenShareTransferCapabilities
+    #if canImport(SwiftUI)
+    /**
+     * The host application's accent tint for the transfer interface. Nil keeps Open Share's
+     * own indigo, so the SDK works standalone with no host styling. A host that passes its
+     * accent makes the sheet match the rest of its app; it cannot break the SDK by doing so —
+     * the value is only ever used as a tint.
+     */
+    public var accent: Color?
+    #endif
     /** Where the SDK keeps documents, checkpoints and history. */
     public var storage: OpenShareStorage
     /**
@@ -57,6 +70,9 @@ public struct OpenShareConfiguration: Sendable {
         providers: [any OpenShareProvider],
         options: OpenShareTransferOptions = .automatic,
         capabilities: OpenShareTransferCapabilities = .all,
+        #if canImport(SwiftUI)
+        accent: Color? = nil,
+        #endif
         storage: OpenShareStorage = .applicationSupport,
         onCompletion: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
         onResultUpdated: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
@@ -66,6 +82,9 @@ public struct OpenShareConfiguration: Sendable {
         self.providers = providers
         self.options = options
         self.capabilities = capabilities
+        #if canImport(SwiftUI)
+        self.accent = accent
+        #endif
         self.storage = storage
         self.onCompletion = onCompletion
         self.onResultUpdated = onResultUpdated

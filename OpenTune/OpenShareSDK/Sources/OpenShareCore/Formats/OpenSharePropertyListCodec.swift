@@ -64,6 +64,9 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
         } catch {
             throw OpenShareError.malformedFile("it isn't a valid property list.")
         }
+        // "OpenShare" here is the literal on-disk format value every .openshare file must
+        // contain, so the message quotes it verbatim — an intentional exception to the
+        // "Open Share" user-facing naming rule. Do not "fix" the spelling here.
         guard document.format == OpenShareDocument.formatName else {
             throw OpenShareError.malformedFile("its format is “\(String(document.format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
         }

@@ -43,11 +43,15 @@ public struct OpenShareTransferView: View {
             content
                 .osAnimation(.osSmooth, value: coordinator.screen)
                 #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
+                // The link screen carries its own large navigation title ("Transfer Playlist");
+                // the other screens use the inline principal title in the toolbar.
+                .navigationBarTitleDisplayMode(coordinator.screen == .link ? .large : .inline)
                 #endif
                 .toolbar { toolbar }
         }
-        .tint(OSColor.brand)
+        // The host's accent when the configuration supplies one, Open Share's indigo otherwise.
+        .tint(coordinator.configuration.accent ?? OSColor.brand)
+        .environment(\.osBrandAccent, coordinator.configuration.accent ?? OSColor.brand)
         .interactiveDismissDisabled(coordinator.isRunning)
         .task {
             guard !didOpen else { return }
@@ -91,11 +95,24 @@ public struct OpenShareTransferView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        // On iOS the link screen shows its own large navigation title, so no principal title
+        // there — one heading per screen. Other screens keep the inline principal title.
+        // macOS has no large titles, so the principal title stays on every screen there.
+        #if os(iOS)
+        if coordinator.screen != .link {
+            ToolbarItem(placement: .principal) {
+                Text(title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        #else
         ToolbarItem(placement: .principal) {
             Text(title)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
         }
+        #endif
         ToolbarItem(placement: .cancellationAction) {
             switch coordinator.screen {
             case .link:

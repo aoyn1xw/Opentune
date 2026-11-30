@@ -45,6 +45,10 @@ struct OSSLinkURLView: View {
         #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
         #endif
+        #if os(iOS)
+        // The screen's one heading, shown large; the shell hides its principal title here.
+        .navigationTitle("Transfer Playlist")
+        #endif
         .safeAreaInset(edge: .bottom) { actionBar }
         .background(OSColor.groupedBackground.ignoresSafeArea())
         .photosPicker(isPresented: $showsPhotoPicker, selection: $photoItem, matching: .images)
@@ -70,10 +74,8 @@ struct OSSLinkURLView: View {
     private var header: some View {
         VStack(spacing: OSMetrics.spacingS) {
             OSIdentityMark()
-            Text("Transfer Playlist")
-                .font(.largeTitle.bold())
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
+            // The heading is the navigation title ("Transfer Playlist", large display mode on
+            // iOS) — there is no second in-content title on this screen.
             Text(coordinator.fileDocument == nil
                 ? "Paste a playlist link. Open Share reads the playlist, finds each song in \(coordinator.destinationName) and builds the playlist for you."
                 : "Open Share finds each song from this file in \(coordinator.destinationName) and builds the playlist for you.")
@@ -537,7 +539,8 @@ struct OSSLinkURLView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Error: \(error)")
-                importFileButton
+                // No second "Import a Playlist File" button here: the in-flow one in the
+                // URL section (and the one in the blocking-error card) is the single path.
             }
             Button {
                 focus = nil
