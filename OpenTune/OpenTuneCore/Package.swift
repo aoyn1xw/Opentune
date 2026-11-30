@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.2
 import PackageDescription
 
 // The iOS app's logic that doesn't touch the screen or the speaker: the
@@ -6,7 +6,7 @@ import PackageDescription
 // Foundation only, so it builds and tests on Linux as well as on a Mac.
 let package = Package(
     name: "OpenTuneCore",
-    platforms: [.iOS(.v16), .macOS(.v13)],
+    platforms: [.iOS(.v26), .macOS(.v13)],
     products: [
         .library(name: "OpenTuneCore", targets: ["OpenTuneCore"]),
     ],

@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.2
 import PackageDescription
 
 // OpenShareSDK: universal music playlist interchange and migration.
@@ -10,7 +10,7 @@ import PackageDescription
 // - `OpenShareApple`: optional MusicKit integration for Apple Music playlists.
 let package = Package(
     name: "OpenShareSDK",
-    platforms: [.iOS(.v16), .macOS(.v13)],
+    platforms: [.iOS(.v26), .macOS(.v13)],
     products: [
         .library(name: "OpenShare", targets: ["OpenShare"]),
         .library(name: "OpenShareApple", targets: ["OpenShareApple"]),

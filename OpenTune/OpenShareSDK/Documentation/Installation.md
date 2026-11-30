@@ -28,7 +28,7 @@ import PackageDescription
 
 let package = Package(
     name: "MyApp",
-    platforms: [.iOS(.v16), .macOS(.v13)],
+    platforms: [.iOS(.v26), .macOS(.v13)],
     dependencies: [
         .package(path: "../OpenShareSDK"),
     ],

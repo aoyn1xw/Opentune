@@ -9,7 +9,7 @@ Related pages: [Installation](Installation.md), [Official UI](OfficialUI.md),
 
 ## Declared platforms
 
-`Package.swift` declares `platforms: [.iOS(.v16), .macOS(.v13)]` and `swift-tools-version:6.0`.
+`Package.swift` declares `platforms: [.iOS(.v26), .macOS(.v13)]` and `swift-tools-version:6.2`.
 
 What was verified for this documentation: the package's declared platforms and the
 availability annotations in the source were read statically, and the OpenTune iOS
