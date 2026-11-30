@@ -94,15 +94,26 @@ struct PrivacySettingsView: View {
                 resetAllData()
             }
         } message: {
-            Text("This deletes your listening history, recent searches, downloads, and resets preferences to defaults.")
+            Text("This deletes your listening history, recent searches, downloads, translation cache, Sing models and cached stems, and the playback log, and resets preferences to defaults. Your playlists, likes and saved collections are kept.")
         }
     }
 
     private func resetAllData() {
+        // Cancel in-flight jobs first: removeDownload only drops the store
+        // record, it does not stop a running download.
+        library.cancelAllDownloads()
         library.clearHistory()
         library.clearSearches()
         for download in library.downloads {
             library.removeDownload(download.song.videoId)
+        }
+        for descriptor in SingModelCatalog.all {
+            SingModelManager.shared.delete(descriptor)
+        }
+        PlaybackDiagnosticsLog.shared.clear()
+        Task {
+            await LyricsTranslationManager.shared.clearCache()
+            await SingStemCache.shared.removeAll()
         }
         if let bundleId = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundleId)

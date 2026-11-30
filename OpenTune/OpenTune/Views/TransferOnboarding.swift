@@ -52,11 +52,6 @@ struct TransferOnboardingSheet: View {
                 }
                 .padding(AppSpacing.md)
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-            }
         }
     }
 }
@@ -93,7 +88,7 @@ struct TransferOnboardingCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), interactive: true)
+        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
         .accessibilityHint("Opens Open Share transfer")
     }
 }

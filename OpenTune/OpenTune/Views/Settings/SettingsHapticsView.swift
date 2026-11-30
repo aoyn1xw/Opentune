@@ -28,7 +28,7 @@ struct HapticsSettingsView: View {
                 }
 
                 if let reason = haptics.unavailableReason {
-                    LabeledContent("Why nothing is playing") {
+                    LabeledContent("Why no haptics") {
                         Text(reasonText(reason))
                             .foregroundStyle(AppTheme.subtle)
                     }

@@ -97,7 +97,7 @@ struct AppearanceView: View {
             }
         }
         .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.automatic)
         .navigationDestination(for: SettingsDestination.self) { destination in
             switch destination {
             case .general: GeneralSettingsView()
@@ -107,7 +107,7 @@ struct AppearanceView: View {
             case .library: LibrarySettingsView()
             case .intelligence: IntelligenceSettingsView()
             case .lyrics: LyricsSettingsView()
-            case .sing: SingSettingsView()
+            case .sing: SingContentView()
             case .haptics: HapticsSettingsView()
             case .openShare: OpenShareSettingsView()
             case .privacy: PrivacySettingsView()
@@ -146,10 +146,6 @@ struct AppReadability: ViewModifier {
     @AppStorage("appearance.weight") private var weight = "regular"
 
     func body(content: Content) -> some View {
-        if #available(iOS 16.1, *) {
-            content.fontDesign(appFontDesign(font)).fontWeight(textWeight(weight))
-        } else {
-            content.font(.system(.body, design: appFontDesign(font))).fontWeight(textWeight(weight))
-        }
+        content.fontDesign(appFontDesign(font)).fontWeight(textWeight(weight))
     }
 }

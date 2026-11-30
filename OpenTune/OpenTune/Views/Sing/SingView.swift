@@ -3,9 +3,10 @@ import SwiftUI
 
 /**
  * The Sing screen: this song's separation state, the vocal-level control,
- * model download/management, and stem storage. Presented from the lyrics
- * pane (and, later, from Settings — the Settings slice owns that entry
- * point; this view is the destination either way).
+ * model download/management, and stem storage. The content is one shared
+ * view (`SingContentView`) presented two ways: as a sheet from the lyrics
+ * pane (`SingView`, below) and as a pushed destination from Settings ›
+ * Sing. There is a single Sing UI — no second model manager in Settings.
  *
  * Everything here is real state from `SingModelManager`, `SingStemCache`,
  * and `Player` — no fake progress, no fake separation. A model that
@@ -14,63 +15,71 @@ import SwiftUI
  * Download button.
  */
 struct SingView: View {
-    @EnvironmentObject private var player: Player
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var viewModel = SingViewModel()
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("This Song") {
-                    if let song = player.current {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(song.title)
-                                .font(.headline)
-                            Text(song.artist)
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.subtle)
-                        }
-                        SingVocalLevelControl()
-                    } else {
-                        Text("Nothing is playing.")
+            SingContentView()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+/** The single Sing destination, shared by the lyrics-pane sheet and Settings › Sing. */
+struct SingContentView: View {
+    @EnvironmentObject private var player: Player
+    @StateObject private var viewModel = SingViewModel()
+
+    var body: some View {
+        List {
+            Section("This Song") {
+                if let song = player.current {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(song.title)
+                            .font(.headline)
+                        Text(song.artist)
+                            .font(.subheadline)
                             .foregroundStyle(AppTheme.subtle)
                     }
-                }
-
-                Section("Models") {
-                    ForEach(SingModelCatalog.all, id: \.id) { descriptor in
-                        modelRow(descriptor)
-                    }
-                }
-
-                Section("Storage") {
-                    LabeledContent("Separated stems", value: viewModel.stemsSizeText)
-                    LabeledContent("Songs with stems", value: "\(viewModel.stemsCount)")
-                    LabeledContent("Downloaded models", value: viewModel.modelsSizeText)
-                    if viewModel.stemsCount > 0 {
-                        Button("Delete All Stems", role: .destructive) {
-                            viewModel.deleteAllStems()
-                        }
-                    }
-                }
-
-                Section("About") {
-                    Text(SingModelCatalog.attributionText)
-                        .font(.footnote)
-                        .foregroundStyle(AppTheme.subtle)
-                    Text("Separation runs entirely on this device, on downloaded songs only. Stems are cached per song until the source file or the model changes.")
-                        .font(.footnote)
+                    SingVocalLevelControl()
+                } else {
+                    Text("Nothing is playing.")
                         .foregroundStyle(AppTheme.subtle)
                 }
             }
-            .navigationTitle("Sing")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+
+            Section("Models") {
+                ForEach(SingModelCatalog.all, id: \.id) { descriptor in
+                    modelRow(descriptor)
                 }
+            }
+
+            Section("Storage") {
+                LabeledContent("Separated stems", value: viewModel.stemsSizeText)
+                LabeledContent("Songs with stems", value: "\(viewModel.stemsCount)")
+                LabeledContent("Downloaded models", value: viewModel.modelsSizeText)
+                if viewModel.stemsCount > 0 {
+                    Button("Delete All Stems", role: .destructive) {
+                        viewModel.deleteAllStems()
+                    }
+                }
+            }
+
+            Section("About") {
+                Text(SingModelCatalog.attributionText)
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+                Text("Separation runs entirely on this device, on downloaded songs only. Stems are cached per song until the source file or the model changes.")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
             }
         }
+        .navigationTitle("Sing")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await viewModel.refresh() }
         .onChange(of: player.current?.videoId) { _ in
             Task { await viewModel.refresh() }
@@ -106,9 +115,15 @@ struct SingView: View {
             }
             switch viewModel.modelStates[descriptor.id] {
             case .downloading(let progress):
-                ProgressView(value: progress)
-                    .accessibilityLabel("Downloading \(descriptor.displayName)")
-                    .accessibilityValue("\(Int((progress * 100).rounded())) percent")
+                HStack(spacing: 8) {
+                    ProgressView(value: progress)
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                .accessibilityLabel("Downloading \(descriptor.displayName)")
+                .accessibilityValue("\(Int((progress * 100).rounded())) percent")
             case .failed(let error):
                 Text(error.localizedDescription)
                     .font(.caption)

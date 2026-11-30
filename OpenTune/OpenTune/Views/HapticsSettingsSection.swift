@@ -2,7 +2,7 @@ import SwiftUI
 
 /**
  * The Haptics section for Settings (owned by the Settings slice — embed
- * this in `AppearanceView` where the other playback sections live).
+ * this in `SettingsHapticsView` (Settings › Haptics)).
  *
  * The two rows are deliberately different features with different names:
  * "Music Haptics" is Apple's system feature (a haptic track Apple made

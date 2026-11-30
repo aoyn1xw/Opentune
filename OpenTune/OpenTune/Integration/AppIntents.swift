@@ -39,9 +39,7 @@ final class AppPlaybackBridge: PlaybackControlling {
             .removeDuplicates()
             .debounce(for: .seconds(2), scheduler: RunLoop.main)
             .sink { _ in
-                if #available(iOS 16.0, *) {
-                    OpenTuneShortcuts.updateAppShortcutParameters()
-                }
+                OpenTuneShortcuts.updateAppShortcutParameters()
             }
             .store(in: &cancellables)
     }

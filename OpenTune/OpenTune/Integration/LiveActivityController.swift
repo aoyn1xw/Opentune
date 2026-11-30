@@ -21,7 +21,6 @@ final class LiveActivityController {
     private init() {}
 
     func attach(player: Player) {
-        guard #available(iOS 16.2, *) else { return }
         self.player = player
         cancellables.removeAll()
         // Adopt (or clean up) an activity left over from a previous launch.
@@ -48,7 +47,7 @@ final class LiveActivityController {
     }
 
     private func sync() {
-        guard #available(iOS 16.2, *), let player else { return }
+        guard let player else { return }
         let timerActive = player.sleepAt != nil || player.sleepAtSongEnd
         guard timerActive else {
             sleepStartedAt = nil
@@ -92,7 +91,7 @@ final class LiveActivityController {
     }
 
     private func end() {
-        guard #available(iOS 16.2, *), let activity else { return }
+        guard let activity else { return }
         self.activity = nil
         lastState = nil
         let id = activity.id

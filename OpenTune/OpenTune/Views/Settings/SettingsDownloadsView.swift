@@ -69,7 +69,7 @@ struct DownloadsSettingsView: View {
                                 .foregroundStyle(AppTheme.subtle)
                                 .lineLimit(1)
                             HStack {
-                                Text(job.state.rawValue.capitalized)
+                                Text(job.state.displayName)
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.subtle)
                                 Spacer()
@@ -195,5 +195,21 @@ struct DownloadsSettingsView: View {
         jobs = await library.downloadJobs()
         counts = await library.downloadCounts()
         refreshStorage()
+    }
+}
+
+extension DownloadJobState {
+    /** User-facing name; the UI never shows the enum's raw value. */
+    var displayName: String {
+        switch self {
+        case .queued: return String(localized: "Queued")
+        case .resolving: return String(localized: "Resolving")
+        case .downloading: return String(localized: "Downloading")
+        case .paused: return String(localized: "Paused")
+        case .verifying: return String(localized: "Verifying")
+        case .completed: return String(localized: "Completed")
+        case .failed: return String(localized: "Failed")
+        case .cancelled: return String(localized: "Cancelled")
+        }
     }
 }

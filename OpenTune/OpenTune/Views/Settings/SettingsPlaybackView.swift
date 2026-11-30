@@ -35,6 +35,9 @@ struct PlaybackSettingsView: View {
                         .accessibilityLabel("Crossfade duration")
                         .accessibilityValue(player.crossfadeDuration == 0 ? "Off" : "\(Int(player.crossfadeDuration)) seconds")
                 }
+                // Crossfade is a two-player stream hand-over; a local track plays
+                // gaplessly on the engine instead.
+                .disabled(player.diagnostics.isOffline)
 
                 if player.crossfadeDuration > 0 {
                     Picker("Crossfade curve", selection: $player.crossfadeCurve) {
@@ -61,6 +64,8 @@ struct PlaybackSettingsView: View {
                             .foregroundStyle(AppTheme.subtle)
                     }
                 }
+            } footer: {
+                Text("Crossfade applies to streamed tracks. Gapless playback applies to downloaded and local tracks.")
             }
 
             Section("Sleep Timer") {

@@ -77,6 +77,16 @@ struct WidgetListeningStats: Codable, Equatable, Hashable, Sendable {
     static let zero = WidgetListeningStats(totalMinutes: 0, totalPlays: 0, topArtist: nil, currentStreakDays: 0)
 }
 
+/// The user's accent preset as sRGB components, baked into the snapshot by
+/// the app so the widget extension (which cannot read the app's standard
+/// UserDefaults) can use it. Nil on snapshots written before the app knew
+/// to include it; widgets fall back to the default crimson then.
+struct WidgetAccentRGB: Codable, Equatable, Hashable, Sendable {
+    var red: Double
+    var green: Double
+    var blue: Double
+}
+
 /// Shared snapshot of playback and library state consumed by `OpenTuneWidgets`.
 struct WidgetSnapshot: Codable, Equatable, Sendable {
     static let currentVersion = 2
@@ -92,6 +102,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     var stats: WidgetListeningStats
     var recentlyAdded: [WidgetSongSummary]
     var likedCount: Int
+    var accentRGB: WidgetAccentRGB?
     var updatedAt: Date
 
     init(
@@ -104,6 +115,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         stats: WidgetListeningStats = .zero,
         recentlyAdded: [WidgetSongSummary] = [],
         likedCount: Int = 0,
+        accentRGB: WidgetAccentRGB? = nil,
         updatedAt: Date = Date()
     ) {
         self.version = Self.currentVersion
@@ -116,6 +128,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.stats = stats
         self.recentlyAdded = recentlyAdded
         self.likedCount = likedCount
+        self.accentRGB = accentRGB
         self.updatedAt = updatedAt
     }
 

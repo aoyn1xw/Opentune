@@ -9,7 +9,6 @@ struct LibrarySettingsView: View {
     @AppStorage("library.layoutGrid") private var libraryGrid = false
 
     @State private var exportURL: URL?
-    @State private var confirmResetProfile = false
 
     var body: some View {
         Form {
@@ -94,20 +93,20 @@ struct IntelligenceSettingsView: View {
                 Button(role: .destructive) {
                     confirmResetProfile = true
                 } label: {
-                    Label("Reset recommendation & skip profile", systemImage: "arrow.counterclockwise")
+                    Label("Clear listening history & reset recommendations", systemImage: "arrow.counterclockwise")
                 }
             } footer: {
-                Text("This clears listening signals used for personalized mixes and recommendations.")
+                Text("This clears your listening history — including the statistics computed from it — and the signals used for personalized mixes and recommendations.")
             }
         }
         .navigationTitle("Library Intelligence")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Reset recommendation & skip profile?", isPresented: $confirmResetProfile, titleVisibility: .visible) {
-            Button("Reset Profile", role: .destructive) {
+        .confirmationDialog("Clear listening history & reset recommendations?", isPresented: $confirmResetProfile, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) {
                 library.clearHistory()
             }
         } message: {
-            Text("This clears listening signals used for personalized mixes and recommendations.")
+            Text("This deletes all listening history and resets your statistics, personalized mixes and recommendations.")
         }
     }
 }

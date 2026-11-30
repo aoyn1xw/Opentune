@@ -1,3 +1,4 @@
+import OpenTuneCore
 import SwiftUI
 
 /** Settings › About. */
@@ -60,7 +61,12 @@ struct OpenSourceLicensesView: View {
                     .foregroundStyle(AppTheme.subtle)
             }
             Section("Third-party code") {
-                Text("OpenTune ships no third-party packages. OpenTuneCore is written from scratch for this project.")
+                Text("OpenTune ships no third-party Swift packages. OpenTuneCore is written from scratch for this project. Vocal-separation models are downloaded separately and listed below.")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+            Section("Vocal separation models") {
+                Text(SingModelCatalog.attributionText)
                     .font(.footnote)
                     .foregroundStyle(AppTheme.subtle)
             }

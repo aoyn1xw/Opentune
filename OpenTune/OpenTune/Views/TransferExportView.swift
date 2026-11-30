@@ -182,7 +182,7 @@ struct TransferExportView: View {
                 Haptics.notification(.success)
                 message = String(localized: "Exported \(chosen.count) playlists.")
             case let .failure(error):
-                message = error.localizedDescription
+                message = String(localized: "Couldn't save the playlist export. \(error.localizedDescription)")
             }
             document = nil
         }
@@ -221,7 +221,7 @@ struct TransferExportView: View {
             shareURLs = urls
         } catch {
             shareURLs = []
-            message = error.localizedDescription
+            message = String(localized: "Couldn't prepare the playlist export for sharing. \(error.localizedDescription)")
         }
     }
 }
