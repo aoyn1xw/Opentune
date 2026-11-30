@@ -959,13 +959,13 @@ package actor TransferEngine {
             destinationPlaylistID: session.destinationPlaylist?.id,
             destinationPlaylistName: session.destinationPlaylist?.name ?? session.resolvedPlaylistName,
             sourceProvider: session.provider, sourceURL: session.sourceURL, totalTracks: session.items.count,
+            transferredTracks: transferred, failedTracks: failed, skippedTrackCount: skipped, documentURL: documentURL,
+            duration: session.activeDuration, completedAt: session.completedAt ?? dependencies.now(),
+            failureMessage: session.failureMessage, revision: session.retryCount,
             reportedTotalTracks: session.reportedTotalTracks, truncatedTrackCount: session.truncatedTrackCount,
             skippedEpisodeCount: session.skippedEpisodeCount, skippedUnavailableCount: session.skippedUnavailableCount,
             retrievalIncomplete: session.retrievalIncomplete, reconciliationUnverified: session.reconciliationUnverified,
-            possiblyTruncated: session.possiblyTruncated,
-            transferredTracks: transferred, failedTracks: failed, skippedTrackCount: skipped, documentURL: documentURL,
-            duration: session.activeDuration, completedAt: session.completedAt ?? dependencies.now(),
-            failureMessage: session.failureMessage, revision: session.retryCount
+            possiblyTruncated: session.possiblyTruncated
         )
     }
 

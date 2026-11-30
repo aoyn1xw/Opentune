@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
 import XCTest
 @testable import OpenShare
+import OpenShareCore
 import OpenShareTestSupport
 
 /**

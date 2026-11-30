@@ -49,7 +49,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         let result = try await engine(catalog).match(track())
         XCTAssertEqual(result.classification, .exact)
         XCTAssertEqual(result.accepted?.id, "bl")
-        XCTAssertEqual(await catalog.pageRequestCount, 2)
+        let pageRequestCount = await catalog.pageRequestCount
+        XCTAssertEqual(pageRequestCount, 2)
     }
 
     func testPagingStopsAsSoonAsAMatchIsAccepted() async throws {
@@ -63,7 +64,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         let result = try await engine(catalog).match(track())
         XCTAssertEqual(result.accepted?.id, "bl")
         // The second and third pages are never fetched: the first page already accepted.
-        XCTAssertEqual(await catalog.pageRequestCount, 1)
+        let pageRequestCount = await catalog.pageRequestCount
+        XCTAssertEqual(pageRequestCount, 1)
     }
 
     func testPageCapIsThreePerPlan() async throws {
@@ -81,7 +83,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         XCTAssertNotEqual(result.classification, .exact)
         // Only one plan exists here (the raw fallback duplicates the text plan, so it
         // is dropped), and it stops at the page cap.
-        XCTAssertEqual(await catalog.pageRequestCount, OpenShareMatchingEngine.maxSearchPages)
+        let pageRequestCount = await catalog.pageRequestCount
+        XCTAssertEqual(pageRequestCount, OpenShareMatchingEngine.maxSearchPages)
         XCTAssertEqual(OpenShareMatchingEngine.maxSearchPages, 3)
     }
 
@@ -89,7 +92,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         let catalog = MTFakeCatalog(always: [mtCatalog("bl", "Blinding Lights", ["The Weeknd"], 200_000)])
         let result = try await engine(catalog).match(track())
         XCTAssertEqual(result.accepted?.id, "bl")
-        XCTAssertEqual(await catalog.searchCount, 1)
+        let searchCount = await catalog.searchCount
+        XCTAssertEqual(searchCount, 1)
     }
 
     func testPagesAreCachedAcrossIdenticalMatches() async throws {
@@ -103,7 +107,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         XCTAssertEqual(first.accepted?.id, "bl")
         XCTAssertEqual(second.accepted?.id, "bl")
         // Both pages were fetched once for the first match and served from the cache after.
-        XCTAssertEqual(await catalog.pageRequestCount, 2)
+        let pageRequestCount = await catalog.pageRequestCount
+        XCTAssertEqual(pageRequestCount, 2)
     }
 
     func testRepeatedContinuationEndsPaging() async throws {
@@ -115,7 +120,8 @@ final class OpenShareSearchPagingTests: XCTestCase {
         let result = try await engine(catalog).match(track())
         XCTAssertNotEqual(result.classification, .exact)
         // The looping continuation is fetched once and then treated as the last page.
-        XCTAssertEqual(await catalog.pageRequestCount, 2)
+        let pageRequestCount = await catalog.pageRequestCount
+        XCTAssertEqual(pageRequestCount, 2)
     }
 
     func testPagedCatalogFailureOnSecondPageThrows() async throws {

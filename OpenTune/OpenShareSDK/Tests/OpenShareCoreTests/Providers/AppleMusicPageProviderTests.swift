@@ -170,7 +170,7 @@ final class AppleMusicPageProviderTests: XCTestCase {
     func testProgressReportsLoadedAgainstExpectedTotal() async throws {
         stubPage()
         let seen = ProvidersTestBox<OpenShareRetrievalProgress?>(nil)
-        _ = try await provider().playlist(for: reference) { seen.update { $0 = $1 } }
+        _ = try await provider().playlist(for: reference) { progress in seen.update { $0 = progress } }
         XCTAssertEqual(seen.value?.loadedTracks, 3)
         XCTAssertEqual(seen.value?.totalTracks, 70)
     }
@@ -290,9 +290,10 @@ final class AppleMusicPageProviderTests: XCTestCase {
     }
 
     func testEnrichmentFailureDegradesToPageData() async throws {
+        let jsonLDHTML = self.jsonLDHTML
         ProvidersStubURLProtocol.install { request in
             guard let url = request.url else { throw URLError(.badURL) }
-            if url.host == "music.apple.com" { return .init(status: 200, body: Data(self.jsonLDHTML.utf8)) }
+            if url.host == "music.apple.com" { return .init(status: 200, body: Data(jsonLDHTML.utf8)) }
             if url.host == "itunes.apple.com" { return .init(status: 500) }
             return .init(status: 404)
         }

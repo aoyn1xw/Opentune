@@ -144,7 +144,7 @@ final class SpotifyEmbedProviderTests: XCTestCase {
     func testProgressReportsLoadedCountWithoutTotal() async throws {
         stubEmbedPage()
         let seen = ProvidersTestBox<OpenShareRetrievalProgress?>(nil)
-        _ = try await provider().playlist(for: reference) { seen.update { $0 = $1 } }
+        _ = try await provider().playlist(for: reference) { progress in seen.update { $0 = progress } }
         XCTAssertEqual(seen.value?.loadedTracks, 6)
         XCTAssertNil(seen.value?.totalTracks, "The embed page states no total")
     }
@@ -234,6 +234,8 @@ final class SpotifyEmbedProviderTests: XCTestCase {
 
     func testRateLimitRetriesOnceThenSucceeds() async throws {
         let calls = ProvidersTestBox(0)
+        let embedHTML = self.embedHTML
+        let oEmbedJSON = self.oEmbedJSON
         ProvidersStubURLProtocol.install { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path.hasPrefix("/embed/playlist/") {
@@ -241,9 +243,9 @@ final class SpotifyEmbedProviderTests: XCTestCase {
                 if count == 1 {
                     return .init(status: 429, headers: ["Retry-After": "1"])
                 }
-                return .init(status: 200, body: Data(self.embedHTML.utf8))
+                return .init(status: 200, body: Data(embedHTML.utf8))
             }
-            if url.path == "/oembed" { return .json(self.oEmbedJSON) }
+            if url.path == "/oembed" { return .json(oEmbedJSON) }
             return .init(status: 404)
         }
         let playlist = try await provider().playlist(for: reference, progress: nil)
@@ -252,12 +254,13 @@ final class SpotifyEmbedProviderTests: XCTestCase {
     }
 
     func testRateLimitTwiceIsReported() async throws {
+        let oEmbedJSON = self.oEmbedJSON
         ProvidersStubURLProtocol.install { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path.hasPrefix("/embed/playlist/") {
                 return .init(status: 429, headers: ["Retry-After": "1"])
             }
-            if url.path == "/oembed" { return .json(self.oEmbedJSON) }
+            if url.path == "/oembed" { return .json(oEmbedJSON) }
             return .init(status: 404)
         }
         let error = await providersAssertThrows(try await provider().playlist(for: reference, progress: nil))
@@ -281,9 +284,10 @@ final class SpotifyEmbedProviderTests: XCTestCase {
     }
 
     func testOEmbedFailureDegradesToPageOnly() async throws {
+        let embedHTML = self.embedHTML
         ProvidersStubURLProtocol.install { request in
             guard let url = request.url else { throw URLError(.badURL) }
-            if url.path.hasPrefix("/embed/playlist/") { return .init(status: 200, body: Data(self.embedHTML.utf8)) }
+            if url.path.hasPrefix("/embed/playlist/") { return .init(status: 200, body: Data(embedHTML.utf8)) }
             if url.path == "/oembed" { return .init(status: 500) }
             return .init(status: 404)
         }

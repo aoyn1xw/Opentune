@@ -11,8 +11,8 @@ func mtTrack(
 ) -> OpenShareTrack {
     OpenShareTrack(
         id: id ?? "\(title)|\(artists.joined(separator: ","))", title: title, artists: artists.map { OpenShareArtist(name: $0) },
-        album: album.map { OpenShareAlbum(title: $0, releaseDate: albumReleaseDate) }, durationMs: ms, isrc: isrc, isExplicit: explicit,
-        recordingVersion: version, discNumber: discNumber, trackNumber: trackNumber, releaseDate: releaseDate
+        album: album.map { OpenShareAlbum(title: $0, releaseDate: albumReleaseDate) }, durationMs: ms, isrc: isrc, releaseDate: releaseDate,
+        isExplicit: explicit, recordingVersion: version, discNumber: discNumber, trackNumber: trackNumber
     )
 }
 

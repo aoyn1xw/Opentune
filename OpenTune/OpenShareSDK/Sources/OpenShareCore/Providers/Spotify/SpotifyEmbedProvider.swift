@@ -171,7 +171,7 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
 
     private let fetcher: OpenSharePublicPageFetcher
 
-    public init(session: URLSession? = nil) {
+    public convenience init(session: URLSession? = nil) {
         self.init(fetcher: OpenSharePublicPageFetcher(session: session))
     }
 

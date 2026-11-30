@@ -45,6 +45,7 @@ final class OpenShareIntegrationTests: XCTestCase {
         guard case .network = OpenTuneDestinationAdapter.error(for: .badResponse(500)) else { return XCTFail("expected a network error") }
     }
 
+    @MainActor
     func testISRCPlanIsAnsweredEmptyBecauseTheCatalogHasNoISRCIndex() async throws {
         // YouTube Music has no ISRC lookup and its results carry no ISRCs, so the adapter
         // answers the ISRC plan empty instead of spending a request on a bare-ISRC search
@@ -59,7 +60,8 @@ final class OpenShareIntegrationTests: XCTestCase {
         XCTAssertTrue(page.tracks.isEmpty)
         XCTAssertNil(page.continuation)
         // The single-shot entry answers the same way, so the engine moves on to the next plan.
-        XCTAssertTrue(try await adapter.searchCatalog(query).isEmpty)
+        let singleShot = try await adapter.searchCatalog(query)
+        XCTAssertTrue(singleShot.isEmpty)
     }
 
     func testEntryPointUsesTheExactTitleAndOnlyOpenShareFilesAreRoutedToIt() {

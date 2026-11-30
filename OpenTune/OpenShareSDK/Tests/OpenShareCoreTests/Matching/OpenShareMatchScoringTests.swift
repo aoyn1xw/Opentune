@@ -70,18 +70,19 @@ final class OpenShareMatchScoringTests: XCTestCase {
 
     func testDurationToleranceEdges() async throws {
         let song = mtCatalog("a", "Blinding Lights", ["The Weeknd"], 200_000)
-        func cls(_ ms: Int64) async throws -> OpenShareMatchClassification {
-            try await classification(mtTrack("Blinding Lights", ["The Weeknd"], ms: ms), [song])
+        func assertCls(_ ms: Int64, _ expected: OpenShareMatchClassification, line: UInt = #line) async throws {
+            let actual = try await classification(mtTrack("Blinding Lights", ["The Weeknd"], ms: ms), [song])
+            XCTAssertEqual(actual, expected, line: line)
         }
         // Strong tolerance is 2 s, weak (conditional) 5 s, reject 10 s.
-        XCTAssertEqual(try await cls(202_000), .exact)
-        XCTAssertEqual(try await cls(202_001), .highConfidence)
-        XCTAssertEqual(try await cls(205_000), .highConfidence)
-        XCTAssertEqual(try await cls(205_001), .ambiguous)
-        XCTAssertEqual(try await cls(210_000), .ambiguous)
+        try await assertCls(202_000, .exact)
+        try await assertCls(202_001, .highConfidence)
+        try await assertCls(205_000, .highConfidence)
+        try await assertCls(205_001, .ambiguous)
+        try await assertCls(210_000, .ambiguous)
         // Beyond the reject threshold the recording is rejected, not merely ambiguous.
-        XCTAssertEqual(try await cls(210_001), .rejected)
-        XCTAssertEqual(try await cls(260_000), .rejected)
+        try await assertCls(210_001, .rejected)
+        try await assertCls(260_000, .rejected)
         let reasons = try await mtMatch(mtTrack("Blinding Lights", ["The Weeknd"], ms: 201_500), [song]).candidates[0].reasons
         XCTAssertTrue(reasons.contains("Duration within 2 s"), "\(reasons)")
         // The rejected result names the reason and carries the evidence.

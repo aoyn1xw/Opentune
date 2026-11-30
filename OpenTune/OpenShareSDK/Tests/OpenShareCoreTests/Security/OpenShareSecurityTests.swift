@@ -117,8 +117,8 @@ final class OpenShareCredentialValueScanTests: XCTestCase {
     ) -> OpenShareDocument {
         OpenShareDocument(playlist: OpenSharePlaylist(
             title: title,
-            source: OpenShareSource(provider: .file, ownerName: ownerName),
             description: description,
+            source: OpenShareSource(provider: .file, ownerName: ownerName),
             tracks: [OpenShareTrack(title: trackTitle, metadata: trackMetadata)],
             metadata: playlistMetadata
         ))

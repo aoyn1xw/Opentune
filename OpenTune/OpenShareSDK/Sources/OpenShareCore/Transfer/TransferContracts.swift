@@ -321,7 +321,7 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
     package var sourceURL: URL?
     package var reference: OpenSharePlaylistReference?
     public package(set) var provider: OpenShareProviderID
-    package var destination: OpenShareDestinationIdentity
+    public package(set) var destination: OpenShareDestinationIdentity
     public package(set) var options: OpenShareTransferOptions
     /** The name the user typed; nil means "use the source playlist's name". */
     package var customName: String?
