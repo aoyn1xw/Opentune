@@ -181,23 +181,8 @@ troubleshooting, the integration policy and a full API reference.
 - ``OpenShareMetadataLossReport``
 - ``OpenShareConversionResult``
 
-### Format Codecs
-
-- ``OpenShareJSONDocumentCodec``
-- ``OpenShareStandardJSONCodec``
-- ``OpenShareCSVCodec``
-- ``OpenShareXMLCodec``
-- ``OpenSharePropertyListCodec``
-- ``OpenShareM3UCodec``
-- ``OpenSharePLSCodec``
-- ``OpenShareXSPFCodec``
-- ``OpenSharePlainTextCodec``
-- ``OpenShareAppleMusicXMLCodec``
-- ``OpenShareSpotifyExportCodec``
-
 ### Networking and Retry
 
-- ``OpenShareHTTPClient``
 - ``OpenShareRetryPolicy``
 
 ### Security

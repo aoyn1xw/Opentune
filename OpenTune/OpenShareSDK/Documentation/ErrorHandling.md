@@ -136,6 +136,6 @@ See [Transfer lifecycle](TransferLifecycle.md#failures) and
 | `maxRedirects` | 5 | Most redirects followed when expanding a short link or downloading artwork. |
 | `maxArtworkDimension` | 1 024 | Longest edge, in pixels, of custom playlist artwork handed to a destination. |
 
-Other fixed limits in the source: 30 seconds per HTTP request (`OpenShareHTTPClient.maxRequestTimeout`),
+Other fixed limits in the source: 30 seconds per HTTP request,
 15 seconds per short-link request, 8 MB for a downloaded source cover, and at most 200 listed
 validation issues.

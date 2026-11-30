@@ -413,7 +413,7 @@ URL for the user and returns the callback URL the provider redirected to. The of
 supplies an implementation backed by `ASWebAuthenticationSession`; headless callers supply their
 own. Providers with a native permission prompt ignore the context.
 
-`OpenShareHTTPClient` is available for provider requests: it enforces https and a host allow-list,
+Provider requests go through the SDK's HTTP client: it enforces https and a host allow-list,
 never follows redirects automatically, bounds concurrency and retries per `OpenShareRetryPolicy`.
 
 ### Registering at run time

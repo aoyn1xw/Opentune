@@ -1669,22 +1669,6 @@ Everything the validator found.
 
 ## Networking and retry
 
-### `OpenShareHTTPClient`
-
-```swift
-public actor OpenShareHTTPClient
-```
-
-HTTPS client with timeouts, bounded concurrency, retry with backoff and `Retry-After` handling.
-
-| Declaration | Description |
-| --- | --- |
-| `public typealias Sleeper = @Sendable (TimeInterval) async throws -> Void` | Waits the given number of seconds; injected so tests don't really wait. |
-| `public static let maxRequestTimeout: TimeInterval = 30` | Longest any single request may take, in seconds. |
-| `public init(session: URLSession = .shared, retry: OpenShareRetryPolicy = .default, maxConcurrentRequests: Int = 2, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) })` | Creates an `OpenShareHTTPClient`. |
-| `public func send(_ request: URLRequest, allowedHosts: Set<String>) async throws -> (data: Data, response: HTTPURLResponse)` | Sends `request`, which must be https to a host in `allowedHosts` (default port, no credentials in the URL). 408, 429, 5xx and transient connection errors are retried per the policy. |
-| `public func fetch(_ url: URL, maxBytes: Int) async throws -> Data` | Downloads a small public resource such as playlist artwork. |
-
 ### `OpenShareRetryPolicy`
 
 ```swift
