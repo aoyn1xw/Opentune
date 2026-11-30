@@ -393,10 +393,13 @@ private final class AudioReactiveHaptics {
         do {
             audioFile = try AVAudioFile(forReading: fileURL)
             let engine = try CHHapticEngine()
-            engine.stoppedHandler = { [weak self] _ in
+            // CoreHaptics calls these on its own queue. Without @Sendable the
+            // closures inherit this type's MainActor isolation and Swift 6
+            // traps on entry off the main thread.
+            engine.stoppedHandler = { @Sendable [weak self] _ in
                 Task { @MainActor in self?.engineStopped() }
             }
-            engine.resetHandler = { [weak self] in
+            engine.resetHandler = { @Sendable [weak self] in
                 Task { @MainActor in self?.engineReset() }
             }
             try engine.start()

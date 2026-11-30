@@ -14,6 +14,7 @@ struct OpenTuneApp: App {
     @StateObject private var player: Player
     @StateObject private var openShare: OpenShareCenter
     @StateObject private var haptics: MusicHapticsManager
+    @StateObject private var playlistSuggestions: PlaylistSuggestionStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -37,6 +38,9 @@ struct OpenTuneApp: App {
         // and kept alive for the app's lifetime, as the manager's own docs
         // instruct; Settings reads its published state.
         _haptics = StateObject(wrappedValue: MusicHapticsManager(player: player, library: library))
+        // "Add to {playlist}" suggestions: the cache file is read here, so a
+        // playlist opened right after launch already has its suggestions.
+        _playlistSuggestions = StateObject(wrappedValue: PlaylistSuggestionStore(library: library))
         // Lyrics translation refresh (W2c): register the BGProcessingTask so
         // translations for downloaded and recently played songs can be
         // prepared in the background. The identifier must also be listed in
@@ -65,6 +69,9 @@ struct OpenTuneApp: App {
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(player.progress)
+                .environmentObject(player.status)
+                .environment(\.playerHandle, player)
+                .environmentObject(playlistSuggestions)
                 .environmentObject(openShare)
                 .environmentObject(haptics)
                 .tint(Theme.accent)
@@ -84,7 +91,11 @@ struct OpenTuneApp: App {
                     await openShare.launch()
                     await PendingTransferPickup.consumeNext(openShare: openShare)
                 }
-                .onChange(of: scenePhase) { phase in
+                .task(priority: .utility) {
+                    // Generate playlist suggestions in the background at launch.
+                    await playlistSuggestions.prewarm()
+                }
+                .onChange(of: scenePhase) { _, phase in
                     // Becoming active again: pick up anything the share extension left behind.
                     if phase == .active {
                         Task { await PendingTransferPickup.consumeNext(openShare: openShare) }

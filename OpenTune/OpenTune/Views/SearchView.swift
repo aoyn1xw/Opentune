@@ -43,7 +43,7 @@ enum PendingSearchQuery {
 }
 
 struct SearchView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
 
@@ -70,7 +70,6 @@ struct SearchView: View {
     @State private var didFocusOnce = false
     /** Provider shelves for the empty-state browse categories (Home's data, fetched once per presentation). */
     @State private var browseShelves: [HomeShelf] = []
-    @State private var loadingBrowse = false
     @State private var selectedBrowseShelf: HomeShelf?
 
     private var filteredOnlineResults: [SearchResult] {
@@ -252,7 +251,7 @@ struct SearchView: View {
                 searchFocused = true
             }
         }
-        .onChange(of: query) { q in
+        .onChange(of: query) { _, q in
             if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cancelInFlightSearch()
                 searched = ""
@@ -263,7 +262,7 @@ struct SearchView: View {
                 structuredError = nil
             }
         }
-        .onChange(of: scope) { newScope in
+        .onChange(of: scope) { _, newScope in
             // A filter change re-runs the current query with that filter's full results page.
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard newScope != .inLibrary, !trimmed.isEmpty else {
@@ -305,16 +304,10 @@ struct SearchView: View {
 
     // MARK: - Subviews
 
-    /** Browse categories for the empty state (no query, no recents): the provider shelves Home fetches, loaded once per presentation. Tapping a shelf opens its full list; a failed or offline fetch falls back to the plain empty state. */
+    /** Browse categories for the empty state (no query, no recents): the provider shelves Home fetches, loaded once per presentation. Tapping a shelf opens its full list; until they load, and when the fetch fails or the device is offline, the plain search prompt shows. */
     private var browseCategoriesSection: some View {
         Group {
-            if loadingBrowse && browseShelves.isEmpty {
-                ContentUnavailableView {
-                    ProgressView("Finding music to browse…")
-                }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else if !browseShelves.isEmpty {
+            if !browseShelves.isEmpty {
                 Section("Browse") {
                     ForEach(browseShelves) { shelf in
                         Button {
@@ -353,9 +346,9 @@ struct SearchView: View {
             }
         }
         .task {
-            guard browseShelves.isEmpty, !loadingBrowse else { return }
-            loadingBrowse = true
-            defer { loadingBrowse = false }
+            // No loading placeholder: the search prompt shows until the
+            // shelves arrive, then they take its place.
+            guard browseShelves.isEmpty else { return }
             if let page = try? await MusicRepository.home() {
                 browseShelves = page.shelves
             }
@@ -417,6 +410,11 @@ struct SearchView: View {
     @ViewBuilder
     private var librarySearchResultsSection: some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Ranked once per body: each of these fuzzy-ranks the whole library,
+        // and the computed properties used to be re-read per check and per row.
+        let offlineLibrarySongs = self.offlineLibrarySongs
+        let offlineLibraryPlaylists = self.offlineLibraryPlaylists
+        let offlineLibrarySaved = self.offlineLibrarySaved
         if trimmed.isEmpty {
             ContentUnavailableView(
                 "Search your library",
@@ -436,7 +434,9 @@ struct SearchView: View {
         } else {
             if !offlineLibrarySongs.isEmpty {
                 Section("Songs in Library") {
-                    ForEach(Array(offlineLibrarySongs.enumerated()), id: \.element.videoId) { idx, song in
+                    ForEach(offlineLibrarySongs.indexed) { entry in
+                        let idx = entry.index
+                        let song = entry.song
                         SongRow(song: song) {
                             player.play(offlineLibrarySongs, from: idx)
                         }

@@ -35,7 +35,7 @@ final class WidgetSnapshotPublisher {
             defaultsObserver = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification,
                 object: nil, queue: .main
-            ) { [weak self] _ in self?.scheduleUpdate() }
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.scheduleUpdate() } }
         }
         scheduleUpdate()
     }

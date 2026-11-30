@@ -39,6 +39,24 @@ final class Library: ObservableObject {
     private var lastPublishedDownloadProgress: [String: Double] = [:]
     private var lastDownloadProgressEmit: [String: Date] = [:]
 
+    /**
+     * Lookup tables rebuilt once per `refresh()`, so rows and sort
+     * comparators answer "is this liked / downloaded / how often played" in
+     * O(1) instead of scanning the library (or asking the store) per row.
+     * Not @Published: they change only together with the published arrays
+     * above, which already invalidate the views that read them.
+     */
+    private(set) var likedIds: Set<String> = []
+    private(set) var downloadedIds: Set<String> = []
+    private(set) var playCounts: [String: Int] = [:]
+    private(set) var lastPlayedDates: [String: Date] = [:]
+    private(set) var addedDates: [String: Date] = [:]
+    private var playlistsById: [String: LocalPlaylist] = [:]
+    /** Counts library refreshes. Views key memoized lists on it, so a sorted list is rebuilt when the library changes and not on every body evaluation. */
+    private(set) var revision = 0
+    /** The coalesced background pass that rebuilds mixes, collections and statistics. */
+    private var derivedRefreshTask: Task<Void, Never>?
+
     private let store: LibraryStore
     private let importedDirectory: URL
     private let importedArtworkDirectory: URL
@@ -62,7 +80,7 @@ final class Library: ObservableObject {
 
         listeningStats = AnalyticsEngine.computeStats(from: store)
         downloadManager = DownloadManager.instance(for: store)
-        refresh()
+        refresh(derivedDelay: .zero)
         // The manager owns the queue; this keeps the published download
         // state in step with it. Failures surface through the job list
         // (DownloadJob.lastError), not a single overwritten string.
@@ -108,7 +126,7 @@ final class Library: ObservableObject {
 
     // MARK: - Likes & History
 
-    func isLiked(_ song: Song) -> Bool { liked.contains { $0.videoId == song.videoId } }
+    func isLiked(_ song: Song) -> Bool { likedIds.contains(song.videoId) }
 
     func toggleLike(_ song: Song) {
         store.toggleLike(song)
@@ -134,12 +152,20 @@ final class Library: ObservableObject {
     }
 
     func playCount(for videoId: String) -> Int {
-        store.playCount(for: videoId)
+        playCounts[videoId] ?? 0
     }
 
     func dateAdded(for videoId: String) -> Date? {
-        store.dateAdded(for: videoId)
+        addedDates[videoId]
     }
+
+    /**
+     * The library's own store, for Library Intelligence and the
+     * recommendation engine. It serializes its own access, so it is safe to
+     * read off the main actor — and unlike a second `LibraryStore` on the
+     * same file it is never stale and costs no JSON decode.
+     */
+    var intelligenceStore: LibraryStore { store }
 
     func clearHistory() {
         store.clearHistory()
@@ -231,7 +257,7 @@ final class Library: ObservableObject {
 
     /** When a song was last played, from the listening history. */
     func lastPlayed(for videoId: String) -> Date? {
-        history.first { $0.song.videoId == videoId }?.playedAt
+        lastPlayedDates[videoId]
     }
 
     @discardableResult
@@ -251,7 +277,47 @@ final class Library: ObservableObject {
         refresh()
     }
 
-    func playlist(_ id: String) -> LocalPlaylist? { playlists.first { $0.id == id } }
+    func playlist(_ id: String) -> LocalPlaylist? { playlistsById[id] }
+
+    /** Adds every song in [songs] to a playlist with one refresh, instead of one per song. */
+    @discardableResult
+    func add(_ songs: [Song], to playlist: String) -> Int {
+        let added = store.addToPlaylist(playlist, songs: songs)
+        refresh()
+        return added
+    }
+
+    /** Removes every id in [videoIds] from a playlist with one refresh. */
+    func remove(_ videoIds: some Sequence<String>, from playlist: String) {
+        store.removeFromPlaylist(playlist, videoIds: Set(videoIds))
+        refresh()
+    }
+
+    /** Creates a playlist holding [songs] with a single store write and a single refresh. */
+    @discardableResult
+    func createPlaylist(_ name: String, description: String? = nil, songs: [Song]) -> String {
+        // Same rule as adding one by one: a song appears once.
+        var seen = Set<String>()
+        let unique = songs.filter { seen.insert($0.videoId).inserted }
+        let id = store.createPlaylist(name, description: description, songs: unique, folderId: nil, transferID: nil)
+        refresh()
+        return id
+    }
+
+    /** Unlikes every song in [songs] that is liked, with one refresh. */
+    func unlike(_ songs: [Song]) {
+        for song in songs where likedIds.contains(song.videoId) { store.toggleLike(song) }
+        refresh()
+    }
+
+    /** Removes every download in [videoIds] with one refresh. */
+    func removeDownloads(_ videoIds: [String]) {
+        for videoId in videoIds {
+            store.removeDownload(videoId)
+            Task { await downloadManager.removeJobRecord(videoId) }
+        }
+        refresh()
+    }
 
     @discardableResult
     func createFolder(_ name: String) -> String {
@@ -318,7 +384,7 @@ final class Library: ObservableObject {
 
     // MARK: - Downloads & Offline
 
-    func isDownloaded(_ song: Song) -> Bool { downloads.contains { $0.song.videoId == song.videoId } }
+    func isDownloaded(_ song: Song) -> Bool { downloadedIds.contains(song.videoId) }
 
     /** The saved file (or local imported file) and its loudness, for playing without the network. */
     func offline(_ videoId: String) -> (url: URL, loudnessDb: Double?)? {
@@ -654,21 +720,19 @@ final class Library: ObservableObject {
         recommendedSongs = computed.recommended
         intelligentMixes = computed.merged
         lastPersonalizedRefresh = Date()
+        // A derived pass that started before these results landed would
+        // publish mixes built from the old candidates: restart it.
+        if derivedRefreshTask != nil { scheduleDerivedRefresh(after: .zero) }
         AppPlaybackBridge.shared.syncWidgetSnapshot()
-    }
-
-    private func mergePersonalizedMixes() -> [IntelligentMix] {
-        Self.mergeMixes(personalized: cachedPersonalizedMixes, freshCandidates: cachedFreshCandidates, store: store)
     }
 
     /**
      * Merges freshly generated personalized mixes with the standard mixes.
      * Static and nonisolated so mix generation can run in a detached task
      * (D-08); `LibraryStore` serializes its own access, so reading it off
-     * the main actor is safe. `refresh()` still calls this synchronously
-     * on the main actor on every library mutation — that is the same class
-     * of work and a follow-up, not moved here because `refresh()` is
-     * synchronous and called from ~40 sites.
+     * the main actor is safe. `refresh()` reaches it through the
+     * coalesced background pass (`scheduleDerivedRefresh`), never on the
+     * main actor.
      */
     private nonisolated static func mergeMixes(personalized: [IntelligentMix], freshCandidates: [Song], store: LibraryStore) -> [IntelligentMix] {
         let standard = RecommendationEngine.generateMixes(from: store, candidateTracks: freshCandidates)
@@ -691,27 +755,86 @@ final class Library: ObservableObject {
         return merged
     }
 
-    private func refresh() {
-        liked = store.liked
+    /**
+     * Mirrors the store into the published state. Only the cheap part runs
+     * here: array copies and the O(1) lookup tables. Everything derived —
+     * collections, mixes, statistics — is CPU work over the whole history,
+     * so it runs once per burst of changes in a detached task
+     * (`scheduleDerivedRefresh`) instead of on the main actor per mutation.
+     */
+    private func refresh(derivedDelay: Duration = .milliseconds(120)) {
+        let history = store.history
+        let playlists = store.playlists
+        let liked = store.liked
+        let downloads = store.downloads
+
+        likedIds = Set(liked.map(\.videoId))
+        downloadedIds = Set(downloads.map(\.song.videoId))
+        playlistsById = Dictionary(playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        addedDates = store.songAddedDates
+        var counts: [String: Int] = [:]
+        var lastPlayed: [String: Date] = [:]
+        counts.reserveCapacity(history.count)
+        // History is newest first, so the first record seen for a song is its latest play.
+        for record in history {
+            counts[record.song.videoId, default: 0] += 1
+            if lastPlayed[record.song.videoId] == nil { lastPlayed[record.song.videoId] = record.playedAt }
+        }
+        playCounts = counts
+        lastPlayedDates = lastPlayed
+        revision &+= 1
+
+        self.liked = liked
         recent = store.recentSongs(limit: 20)
-        historyCount = store.history.count
-        playlists = store.playlists
+        historyCount = history.count
+        self.playlists = playlists
         saved = store.saved
         savedArtists = store.savedArtists
-        downloads = store.downloads
+        self.downloads = downloads
         searches = store.searches
         smartPlaylists = store.smartPlaylists
         folders = store.folders
         equalizerPresets = store.equalizerPresets
         importedTracks = store.importedTracks
         allLibrarySongs = store.allLibrarySongs()
-        automaticCollections = RecommendationEngine.generateCollections(from: store)
-        cachedFreshCandidates = RecommendationEngine.filterNewRecommendations(cachedFreshCandidates, excluding: store)
-        recommendedSongs = RecommendationEngine.filterNewRecommendations(recommendedSongs, excluding: store)
-        intelligentMixes = mergePersonalizedMixes()
-        listeningStats = AnalyticsEngine.computeStats(from: store)
+        scheduleDerivedRefresh(after: derivedDelay)
         AppPlaybackBridge.shared.syncWidgetSnapshot()
         SpotlightIndexer.shared.indexLibrary(self)
+    }
+
+    /**
+     * Rebuilds collections, mixes, recommendation filters and statistics off
+     * the main actor and publishes them in one step. Restarting cancels the
+     * pass in flight, so a burst of mutations (a bulk add, an import) costs
+     * one rebuild; a cancelled pass never publishes.
+     */
+    private func scheduleDerivedRefresh(after delay: Duration) {
+        derivedRefreshTask?.cancel()
+        derivedRefreshTask = Task { [weak self, store] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self else { return }
+            let fresh = self.cachedFreshCandidates
+            let recommended = self.recommendedSongs
+            let personalized = self.cachedPersonalizedMixes
+            let derived = await Task.detached(priority: .userInitiated) {
+                let filteredFresh = RecommendationEngine.filterNewRecommendations(fresh, excluding: store)
+                return (
+                    collections: RecommendationEngine.generateCollections(from: store),
+                    fresh: filteredFresh,
+                    recommended: RecommendationEngine.filterNewRecommendations(recommended, excluding: store),
+                    mixes: Self.mergeMixes(personalized: personalized, freshCandidates: filteredFresh, store: store),
+                    stats: AnalyticsEngine.computeStats(from: store)
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            self.cachedFreshCandidates = derived.fresh
+            if self.automaticCollections != derived.collections { self.automaticCollections = derived.collections }
+            if self.recommendedSongs != derived.recommended { self.recommendedSongs = derived.recommended }
+            if self.intelligentMixes != derived.mixes { self.intelligentMixes = derived.mixes }
+            if self.listeningStats != derived.stats { self.listeningStats = derived.stats }
+            self.derivedRefreshTask = nil
+            AppPlaybackBridge.shared.syncWidgetSnapshot()
+        }
     }
 
     private func directoryBytes(at url: URL) -> Int64 {

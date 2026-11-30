@@ -5,6 +5,8 @@ import UIKit
 
 /** Every destination inside Settings. One enum so each category screen is a plain view. */
 enum SettingsDestination: Hashable {
+    /** The Settings screen itself, so it is pushed by value like its sections. */
+    case hub
     case general
     case appearance
     case playback
@@ -23,10 +25,10 @@ enum SettingsDestination: Hashable {
 }
 
 /**
- * Complete Settings screen for OpenTune (keeps the `AppearanceView` symbol
- * for existing navigation links — Home, Discover, Library and the iPad
- * sidebar all spell `AppearanceView()`; renaming it would touch those
- * files for no user-visible gain).
+ * Complete Settings screen for OpenTune. It is pushed by value
+ * (`SettingsDestination.hub`, via `\.openSettings`) and its sections resolve
+ * through the `navigationDestination` that `RoutedStack` registers at the
+ * stack's root — never through one declared in here.
  *
  * The screen is a hub: each category is its own view under
  * `Views/Settings/`, and each category owns the `@AppStorage` keys it
@@ -37,8 +39,6 @@ enum SettingsDestination: Hashable {
  * modifier of their own.
  */
 struct AppearanceView: View {
-    @EnvironmentObject private var openShare: OpenShareCenter
-
     var body: some View {
         List {
             Section("General") {
@@ -94,24 +94,32 @@ struct AppearanceView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.automatic)
-        .navigationDestination(for: SettingsDestination.self) { destination in
-            switch destination {
-            case .general: GeneralSettingsView()
-            case .appearance: AppearanceSettingsView()
-            case .playback: PlaybackSettingsView()
-            case .downloads: DownloadsSettingsView()
-            case .library: LibrarySettingsView()
-            case .lyrics: LyricsSettingsView()
-            case .sing: SingContentView()
-            case .haptics: HapticsSettingsView()
-            case .openShare: OpenShareSettingsView()
-            case .privacy: PrivacySettingsView()
-            case .about: AboutSettingsView()
-            case .diagnostics: DiagnosticsSettingsView()
-            case .openShareHistory: OpenShareHistoryView(configuration: openShare.configuration)
-            case .licenses: OpenSourceLicensesView()
-            case .providerPrivacy: ProviderPrivacyView()
-            }
+    }
+}
+
+/** The screen for one Settings destination. Registered once, at the root of every `RoutedStack`. */
+struct SettingsDestinationView: View {
+    @EnvironmentObject private var openShare: OpenShareCenter
+    let destination: SettingsDestination
+
+    var body: some View {
+        switch destination {
+        case .hub: AppearanceView()
+        case .general: GeneralSettingsView()
+        case .appearance: AppearanceSettingsView()
+        case .playback: PlaybackSettingsView()
+        case .downloads: DownloadsSettingsView()
+        case .library: LibrarySettingsView()
+        case .lyrics: LyricsSettingsView()
+        case .sing: SingContentView()
+        case .haptics: HapticsSettingsView()
+        case .openShare: OpenShareSettingsView()
+        case .privacy: PrivacySettingsView()
+        case .about: AboutSettingsView()
+        case .diagnostics: DiagnosticsSettingsView()
+        case .openShareHistory: OpenShareHistoryView(configuration: openShare.configuration)
+        case .licenses: OpenSourceLicensesView()
+        case .providerPrivacy: ProviderPrivacyView()
         }
     }
 }

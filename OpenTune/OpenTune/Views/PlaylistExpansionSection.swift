@@ -8,143 +8,124 @@ import SwiftUI
  * Refresh shows five new ones and never repeats a song shown this session.
  * Alternate versions of tracks already in the playlist (same title and
  * artist, different recording) are never suggested.
+ *
+ * The results come from `PlaylistSuggestionStore`, which generates them at
+ * app start and keeps them on disk — so they are on screen with the playlist,
+ * not after a spinner. The section only asks for generation itself when the
+ * store has nothing left to show.
  */
 struct PlaylistExpansionSection: View {
-    @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var suggestions: PlaylistSuggestionStore
     @StateObject private var previews = PreviewCoordinator()
 
     let playlistId: String
 
-    @State private var pool: [Song] = []
-    @State private var visible: [Song] = []
-    @State private var shownIds: Set<String> = []
+    /** Songs added from this section this visit: they stay listed, marked as added. */
     @State private var addedIds: Set<String> = []
-    @State private var loading = false
-    @State private var promptVariant = 0
-    @State private var loaded = false
+    /** Songs Refresh moved past this visit: never shown again. */
+    @State private var dismissedIds: Set<String> = []
 
     private var playlist: LocalPlaylist? { library.playlist(playlistId) }
 
     var body: some View {
         if let playlist, !playlist.songs.isEmpty {
+            let visible = Array(
+                suggestions.candidates(for: playlist, keeping: addedIds, excluding: dismissedIds)
+                    .prefix(PlaylistSuggestionStore.pageSize)
+            )
+            let loading = suggestions.isLoading(playlistId)
             Section {
-                if loading && visible.isEmpty {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                } else if visible.isEmpty {
-                    Text("No recommendations for this playlist right now.")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.subtle)
+                if visible.isEmpty {
+                    if loading {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text("No recommendations for this playlist right now.")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.subtle)
+                    }
                 } else {
                     ForEach(visible) { song in
-                        HStack(spacing: AppSpacing.sm) {
-                            Artwork(url: song.thumbnailUrl)
-                                .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(song.title)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(AppTheme.primaryText)
-                                    .lineLimit(1)
-                                SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
-                            }
-                            Spacer(minLength: 0)
-                            PreviewButton(song: song, previews: previews)
-                            Button {
-                                add(song)
-                            } label: {
-                                Label("Add", systemImage: addedIds.contains(song.videoId) ? "checkmark" : "plus")
-                                    .labelStyle(.iconOnly)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(addedIds.contains(song.videoId))
-                            .accessibilityLabel(addedIds.contains(song.videoId) ? "Added \(song.title)" : "Add \(song.title) to \(playlist.name)")
-                        }
+                        row(song, in: playlist)
                     }
                     Button {
-                        refresh()
+                        refresh(visible)
                     } label: {
-                        Label("Refresh recommendations", systemImage: "arrow.clockwise")
+                        HStack(spacing: AppSpacing.xs) {
+                            if loading {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text("Refresh recommendations")
+                        }
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.textAccent)
+                    .disabled(loading)
                 }
             } header: {
                 Text("Add to \(playlist.name)")
             }
-            .task {
-                guard !loaded else { return }
-                loaded = true
-                await loadPool()
-            }
-            .onChange(of: playlist.songs) { _ in
-                // The pool goes stale when tracks are added or removed
-                // elsewhere: re-filter it against the playlist's current songs.
-                refill()
+            .listRowBackground(Color.clear)
+            .task(id: playlistId) {
+                // Normally already generated at launch. This covers a playlist
+                // made since, or one whose remembered results are used up.
+                if suggestions.candidates(for: playlist, excluding: dismissedIds).count < PlaylistSuggestionStore.pageSize {
+                    await suggestions.generate(for: playlistId, merge: .append)
+                }
             }
         }
     }
 
+    private func row(_ song: Song, in playlist: LocalPlaylist) -> some View {
+        let added = addedIds.contains(song.videoId)
+        return HStack(spacing: AppSpacing.sm) {
+            Artwork(url: song.thumbnailUrl)
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .lineLimit(1)
+                SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
+            }
+            Spacer(minLength: 0)
+            PreviewButton(song: song, previews: previews)
+            Button {
+                add(song)
+            } label: {
+                Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
+                    .font(.title2)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(added ? AppTheme.subtle : AppTheme.textAccent)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(added)
+            .accessibilityLabel(added ? "Added \(song.title)" : "Add \(song.title) to \(playlist.name)")
+        }
+    }
+
     private func add(_ song: Song) {
-        guard let playlist else { return }
-        guard library.add(song, to: playlist.id) else { return }
+        guard library.add(song, to: playlistId) else { return }
         addedIds.insert(song.videoId)
         Haptics.notification(.success)
         // The row stays visible as "Added" this session; the playlist's count
         // and duration update live because LocalPlaylistView reads the library.
     }
 
-    private func refresh() {
-        promptVariant += 1
-        Task { await loadPool() }
-    }
-
-    private func loadPool() async {
+    /** Moves past the five on screen. When the remembered pool runs low, asks for more with the next prompt variant. */
+    private func refresh(_ visible: [Song]) {
+        Haptics.selection()
+        dismissedIds.formUnion(visible.map(\.videoId))
+        addedIds.subtract(visible.map(\.videoId))
         guard let playlist else { return }
-        loading = true
-        defer { loading = false }
-        let prompt = prompt(for: playlist, variant: promptVariant)
-        let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: openTuneStoreSnapshot())
-        let fresh = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
-        pool = fresh
-        refill()
-    }
-
-    private func refill() {
-        guard let playlist else { return }
-        let inPlaylist = Set(playlist.songs.map(\.videoId))
-        let inPlaylistKeys = Set(playlist.songs.map { FuzzyMatcher.normalize("\($0.title) \($0.artist)") })
-        let next = pool.filter { song in
-            !inPlaylist.contains(song.videoId)
-            && !shownIds.contains(song.videoId)
-            && !addedIds.contains(song.videoId)
-            // Same title + artist under a different id is an alternate
-            // version of something already in the playlist — never suggest it.
-            && !inPlaylistKeys.contains(FuzzyMatcher.normalize("\(song.title) \(song.artist)"))
+        let remaining = suggestions.candidates(for: playlist, excluding: dismissedIds).count
+        if remaining < PlaylistSuggestionStore.pageSize {
+            Task { await suggestions.generate(for: playlistId, merge: .append, rotate: true) }
         }
-        .prefix(5)
-        visible = Array(next)
-        shownIds.formUnion(visible.map(\.videoId))
-    }
-
-    /** A prompt Library Intelligence can answer from the catalogue. Variants rotate the seed artist so Refresh finds new songs. */
-    private func prompt(for playlist: LocalPlaylist, variant: Int) -> String {
-        let artists = Array(
-            Dictionary(grouping: playlist.songs, by: \.artist)
-                .sorted { $0.value.count > $1.value.count }
-                .prefix(3)
-                .map(\.key)
-                .filter { !$0.isEmpty && $0 != "Unknown artist" }
-        )
-        let description = (playlist.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !artists.isEmpty, variant > 0, variant - 1 < artists.count {
-            return "Songs like \(artists[variant - 1]) for a playlist called \(playlist.name)"
-        }
-        var parts = ["Songs like \(artists.isEmpty ? playlist.name : artists.joined(separator: ", "))"]
-        if !description.isEmpty {
-            parts.append("for a playlist about \(description)")
-        }
-        return parts.joined(separator: " ")
     }
 }

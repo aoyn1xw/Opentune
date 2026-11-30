@@ -112,6 +112,43 @@ final class LibraryFeatureTests: XCTestCase {
         return (LibraryStore(directory: dir), dir)
     }
 
+    func testBatchPlaylistWritesSkipDuplicatesAndPersist() {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = Song(videoId: "a", title: "A", artist: "X")
+        let b = Song(videoId: "b", title: "B", artist: "X")
+        let c = Song(videoId: "c", title: "C", artist: "Y")
+        let pl = store.createPlaylist("Mix")
+        store.addToPlaylist(pl, a)
+
+        // Already present (a) and repeated in the batch (b) are added once.
+        XCTAssertEqual(store.addToPlaylist(pl, songs: [a, b, b, c]), 2)
+        XCTAssertEqual(store.playlists.first { $0.id == pl }?.songs.map(\.videoId), ["a", "b", "c"])
+        XCTAssertEqual(store.persistedSongIDs(forPlaylist: pl), ["a", "b", "c"])
+        XCTAssertNotNil(store.songAddedDates["c"])
+        XCTAssertEqual(store.addToPlaylist(pl, songs: [a, b]), 0)
+        XCTAssertEqual(store.addToPlaylist("missing", songs: [a]), 0)
+
+        store.removeFromPlaylist(pl, videoIds: ["a", "c", "not-there"])
+        XCTAssertEqual(store.persistedSongIDs(forPlaylist: pl), ["b"])
+    }
+
+    func testCoversAreTheFirstFourDistinctThumbnails() {
+        let songs = (0..<8).map { Song(videoId: "v\($0)", title: "T", artist: "A", thumbnailUrl: $0 == 3 ? nil : "u\($0 / 2 == 0 ? 0 : $0)") }
+        let playlist = LocalPlaylist(id: "p", name: "P", songs: songs, createdAt: Date())
+        XCTAssertEqual(playlist.covers, ["u0", "u2", "u4", "u5"])
+    }
+
+    func testSavedSessionIsVisibleToTheNextReadAndOnDisk() {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = Song(videoId: "a", title: "A", artist: "X")
+        store.saveSession(PlaybackSessionState(queue: [song], index: 0, position: 12, shuffled: false, repeatMode: "off"))
+        // The write is asynchronous on the store's queue; a read queues behind it.
+        XCTAssertEqual(store.loadSession()?.position, 12)
+        XCTAssertEqual(LibraryStore(directory: dir).loadSession()?.position, 12)
+    }
+
     func testUpdateImportedTrackPropagatesEverywhereAndPersists() throws {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }

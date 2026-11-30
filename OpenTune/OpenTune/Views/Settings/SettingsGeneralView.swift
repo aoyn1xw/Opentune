@@ -38,7 +38,7 @@ struct GeneralSettingsView: View {
                         Text(item.name).tag(item.code)
                     }
                 }
-                .onChange(of: language) { newLang in
+                .onChange(of: language) { _, newLang in
                     Task { await Innertube.shared.setLocale(language: newLang, region: region) }
                 }
 
@@ -47,7 +47,7 @@ struct GeneralSettingsView: View {
                         Text(item.name).tag(item.code)
                     }
                 }
-                .onChange(of: region) { newRegion in
+                .onChange(of: region) { _, newRegion in
                     Task { await Innertube.shared.setLocale(language: language, region: newRegion) }
                 }
 

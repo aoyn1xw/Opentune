@@ -76,7 +76,7 @@ struct LyricsSettingsView: View {
                     }
                 }
                 .disabled(!automaticTranslation)
-                .onChange(of: targetLanguageId) { _ in
+                .onChange(of: targetLanguageId) {
                     Task { await refreshAvailability() }
                 }
 

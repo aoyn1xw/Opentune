@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(BackgroundTasks)
+#if canImport(BackgroundTasks) && !os(macOS)
 @preconcurrency import BackgroundTasks
 #endif
 #if canImport(UIKit)
@@ -628,7 +628,7 @@ public actor DownloadManager {
      * task identifier in `BGTaskSchedulerPermittedIdentifiers`.
      */
     public static func registerBackgroundTasks() {
-        #if canImport(BackgroundTasks)
+        #if canImport(BackgroundTasks) && !os(macOS)
         BGTaskScheduler.shared.register(forTaskWithIdentifier: backgroundTaskIdentifier, using: nil) { task in
             guard let processingTask = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)
@@ -645,7 +645,7 @@ public actor DownloadManager {
 
     /** Asks the system to run the download task later; best-effort, may be refused. */
     public static func scheduleBackgroundRefresh() {
-        #if canImport(BackgroundTasks)
+        #if canImport(BackgroundTasks) && !os(macOS)
         let request = BGProcessingTaskRequest(identifier: backgroundTaskIdentifier)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
@@ -659,7 +659,7 @@ public actor DownloadManager {
         Self.scheduleBackgroundRefresh()
     }
 
-    #if canImport(BackgroundTasks)
+    #if canImport(BackgroundTasks) && !os(macOS)
     /**
      * Runs the queue from a background launch: reconcile, drain what fits,
      * and schedule another pass when jobs remain. The system caps how long

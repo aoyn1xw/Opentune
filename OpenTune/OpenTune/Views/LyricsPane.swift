@@ -262,7 +262,7 @@ struct LyricsPane: View {
         } message: {
             Text("Lyrics come from LRCLIB, a free community database. Pick another version, fix the timing here, or correct the lyrics on LRCLIB.")
         }
-        .onChange(of: player.current?.videoId) { _ in
+        .onChange(of: player.current?.videoId) {
             isUserScrolling = false
             searchQuery = ""
             isSearching = false
@@ -273,7 +273,7 @@ struct LyricsPane: View {
             appliedCandidate = nil
             refreshTranslation()
         }
-        .onChange(of: player.lyrics) { _ in
+        .onChange(of: player.lyrics) {
             translated = nil
             translationStatus = .idle
             refreshTranslation()
@@ -644,11 +644,11 @@ struct LyricsPane: View {
                             }
                         }
                 )
-                .onChange(of: active) { newActive in
+                .onChange(of: active) { _, newActive in
                     guard !isUserScrolling, !hasActiveFilter else { return }
                     scrollToLine(max(newActive, 0), with: proxy)
                 }
-                .onChange(of: matchingIndices) { matches in
+                .onChange(of: matchingIndices) { _, matches in
                     if let firstMatch = matches.sorted().first {
                         scrollToLine(firstMatch, with: proxy)
                     }
@@ -711,12 +711,8 @@ struct LyricsPane: View {
                 return isSearchMatch ? 1.0 : 0.25
             }
             if isActive { return 1.0 }
-            return isPast ? 0.45 : 0.30
-        }()
-
-        let blurRadius: CGFloat = {
-            if hasActiveFilter || isActive { return 0 }
-            return distanceFromActive > 2 ? 1.1 : 0.4
+            if distanceFromActive > 2 { return isPast ? 0.32 : 0.24 }
+            return isPast ? 0.45 : 0.34
         }()
 
         // In translation-only mode the translation is the line; word timing
@@ -748,7 +744,8 @@ struct LyricsPane: View {
         .contentShape(Rectangle())
         .opacity(baseOpacity)
         .scaleEffect(isActive || (hasActiveFilter && isSearchMatch) ? 1.0 : 0.96, anchor: .leading)
-        .blur(radius: blurRadius)
+        // No per-line blur: every blurred line was its own offscreen pass,
+        // redrawn on each frame of a scroll. Opacity and scale carry the focus.
         .adaptiveAnimation(.spring(response: 0.42, dampingFraction: 0.92), value: isActive, reduceMotion: reduceMotion)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: [mainText, translationDisplayMode == .originalAndTranslated ? translationText(at: index) : nil].compactMap { $0 }.joined(separator: ". ")))
@@ -768,7 +765,7 @@ struct LyricsPane: View {
             } else {
                 color = AppTheme.primaryText.opacity(0.48)
             }
-            return partial + Text(prefix + word.text).foregroundColor(color)
+            return Text("\(partial)\(Text(prefix + word.text).foregroundColor(color))")
         }
     }
 

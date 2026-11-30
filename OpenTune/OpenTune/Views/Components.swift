@@ -212,9 +212,36 @@ struct SubtitleLine: View {
 
 // MARK: - Song Row & Menu
 
+/**
+ * A song with its position in a list and an id that stays unique when the
+ * same song appears twice (a playlist with a duplicate, a queue with a
+ * repeat). `List` requires unique row ids — two rows sharing a video id is
+ * undefined behaviour there and has crashed on reorder and delete.
+ */
+struct IndexedSong: Identifiable {
+    let id: String
+    let index: Int
+    let song: Song
+}
+
+extension Array where Element == Song {
+    /** Each song with its index and a per-occurrence unique id. */
+    var indexed: [IndexedSong] {
+        var seen: [String: Int] = [:]
+        seen.reserveCapacity(count)
+        return enumerated().map { index, song in
+            let occurrence = seen[song.videoId, default: 0]
+            seen[song.videoId] = occurrence + 1
+            return IndexedSong(id: occurrence == 0 ? song.videoId : "\(song.videoId)#\(occurrence)", index: index, song: song)
+        }
+    }
+}
+
 /** One track in a list: tap plays (or toggles selection), the menu queues it, likes it or opens its pages. */
 struct SongRow: View {
-    @EnvironmentObject private var player: Player
+    // Rows observe only the current-song id and play state, never the whole
+    // player: a long list must not re-evaluate on every player publish.
+    @EnvironmentObject private var status: NowPlayingStatus
     @EnvironmentObject private var library: Library
     @ScaledMetric(relativeTo: .body) private var artworkSize: CGFloat = 50
 
@@ -239,7 +266,7 @@ struct SongRow: View {
     }
 
     private var isPlaying: Bool {
-        player.current?.videoId == song.videoId
+        status.currentId == song.videoId
     }
 
     private var subtitleText: String {
@@ -273,7 +300,7 @@ struct SongRow: View {
                                 RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
                                     .fill(.black.opacity(0.45))
                                     .frame(width: artworkSize, height: artworkSize)
-                                NowPlayingBars(playing: player.isPlaying)
+                                NowPlayingBars(playing: status.isPlaying)
                             }
                         }
                     }
@@ -330,7 +357,7 @@ struct SongRow: View {
     private var accessibilitySummary: String {
         var parts = [song.title, song.artist]
         if song.isExplicit == true { parts.append("Explicit") }
-        if isPlaying { parts.append(player.isPlaying ? "Playing" : "Paused") }
+        if isPlaying { parts.append(status.isPlaying ? "Playing" : "Paused") }
         if library.isDownloaded(song) { parts.append("Downloaded") }
         if let duration = song.durationText, !duration.isEmpty { parts.append(duration) }
         return parts.joined(separator: ", ")
@@ -339,7 +366,7 @@ struct SongRow: View {
 
 /** The "…" menu for a song. */
 struct SongMenu: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
     let song: Song
@@ -551,7 +578,7 @@ struct EmptyCoverFallback: View {
 struct PreviewButton: View {
     let song: Song
     @ObservedObject var previews: PreviewCoordinator
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
 
     var body: some View {
@@ -902,15 +929,54 @@ private struct OpenRouteKey: EnvironmentKey {
     static var defaultValue: ((Route) -> Void)? { nil }
 }
 
+private struct OpenLibraryDestinationKey: EnvironmentKey {
+    static var defaultValue: ((LibraryDestination) -> Void)? { nil }
+}
+
+private struct OpenSettingsKey: EnvironmentKey {
+    static var defaultValue: (() -> Void)? { nil }
+}
+
 extension EnvironmentValues {
     /** Pushes a page onto the current tab's stack; set by each tab's NavigationStack, nil elsewhere (the player sheet). */
     var openRoute: ((Route) -> Void)? {
         get { self[OpenRouteKey.self] }
         set { self[OpenRouteKey.self] = newValue }
     }
+
+    /** Pushes a library page onto the current stack; set by `RoutedStack`. */
+    var openLibraryDestination: ((LibraryDestination) -> Void)? {
+        get { self[OpenLibraryDestinationKey.self] }
+        set { self[OpenLibraryDestinationKey.self] = newValue }
+    }
+
+    /** Pushes Settings onto the current stack; set by `RoutedStack`. */
+    var openSettings: (() -> Void)? {
+        get { self[OpenSettingsKey.self] }
+        set { self[OpenSettingsKey.self] = newValue }
+    }
 }
 
-/** A tab's navigation stack, with album, playlist and artist pages wired in. */
+/** Library pages that are pushed by value, so they sit in the stack's path like every other page. */
+enum LibraryDestination: Hashable {
+    case collections
+    case smartPlaylists
+    case imported
+    case automaticCollection(AutomaticCollection)
+    case smartPlaylist(id: String)
+    /** An album or artist grouped from library songs that has no catalogue page. */
+    case localCollection(title: String, subtitle: String, songs: [Song])
+}
+
+/**
+ * A tab's navigation stack, with every pushable page wired in at the root.
+ *
+ * All destinations are value-based and registered here, once. Pushing a view
+ * with `NavigationLink(destination:)` onto this path-bound stack and then
+ * declaring `navigationDestination` inside that pushed view is what broke
+ * Settings: the links inside it resolved against a path that did not contain
+ * the screen they were on, so tapping a section did nothing.
+ */
 struct RoutedStack<Content: View>: View {
     @State private var path = NavigationPath()
     @ViewBuilder var content: () -> Content
@@ -925,8 +991,24 @@ struct RoutedStack<Content: View>: View {
                     case let .playlist(id): LocalPlaylistView(id: id)
                     }
                 }
+                .navigationDestination(for: SettingsDestination.self) { destination in
+                    SettingsDestinationView(destination: destination)
+                }
+                .navigationDestination(for: LibraryDestination.self) { destination in
+                    switch destination {
+                    case .collections: LibraryView.CollectionsListView()
+                    case .smartPlaylists: LibraryView.SmartPlaylistsListView()
+                    case .imported: LibraryView.ImportedListView()
+                    case let .automaticCollection(collection): AutomaticCollectionDetailView(collection: collection)
+                    case let .smartPlaylist(id): SmartPlaylistDetailView(id: id)
+                    case let .localCollection(title, subtitle, songs):
+                        LocalCollectionDetailView(title: title, subtitle: subtitle, songs: songs)
+                    }
+                }
         }
         .environment(\.openRoute) { path.append($0) }
+        .environment(\.openSettings) { path.append(SettingsDestination.hub) }
+        .environment(\.openLibraryDestination) { path.append($0) }
     }
 }
 
@@ -943,12 +1025,4 @@ extension View {
     func symbolEffectBounce(_ value: Bool) -> some View {
         self.symbolEffect(.bounce, value: value)
     }
-}
-
-/** One shared on-disk LibraryStore snapshot for views that need one (creation, expansion, Discover's recommendations). A single helper so the call sites can't drift into three copies; each call still constructs a fresh store, so it never goes stale — cache it in @State only where a single refresh cycle reuses it (see DiscoverView). */
-func openTuneStoreSnapshot() -> LibraryStore {
-    let dir = FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("OpenTune")
-    return LibraryStore(directory: dir)
 }

@@ -1,4 +1,5 @@
 import CoreImage
+import OpenTuneCore
 import SwiftUI
 import UIKit
 
@@ -274,6 +275,9 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
+                // A tinted control keeps its tint over the opaque surface, so
+                // a prominent (white-glyph) button stays legible without glass.
+                .background(tint ?? .clear, in: shape)
                 .background(AppTheme.elevatedSurface, in: shape)
                 // Same low-opacity primary stroke as the SDK's glass fallback,
                 // so reduced-transparency controls keep an edge in both modes.
@@ -447,6 +451,141 @@ actor ArtworkColorExtractor {
         }
         guard count > 0 else { return nil }
         return UIColor(red: rSum / count, green: gSum / count, blue: bSum / count, alpha: 1.0)
+    }
+}
+
+// MARK: - Blurred Artwork
+
+/**
+ * Artwork blurred once into a small bitmap, for full-screen backdrops.
+ *
+ * A live `.blur` on a full-screen view is recomputed whenever anything under
+ * it changes — every frame, when that view is also animating. Blurring a
+ * 96 px copy once and letting the GPU stretch it costs nothing per frame and
+ * looks the same at backdrop sizes.
+ */
+actor BlurredArtworkCache {
+    static let shared = BlurredArtworkCache()
+
+    nonisolated(unsafe) private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 24
+        return c
+    }()
+
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    /** The blurred backdrop for an artwork URL string, or nil when there is no artwork or it can't be loaded. */
+    func image(for urlString: String?) async -> UIImage? {
+        guard let url = urlString.artworkAt(Art.row) else { return nil }
+        let key = url.absoluteString
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        if let existing = inFlight[key] { return await existing.value }
+
+        let task = Task<UIImage?, Never> {
+            guard let source = await ArtworkImageCache.shared.image(for: url, maxPixelSize: Art.row) else { return nil }
+            return await Task.detached(priority: .userInitiated) { Self.blurred(source) }.value
+        }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight[key] = nil
+        if let result { cache.setObject(result, forKey: key as NSString) }
+        return result
+    }
+
+    private nonisolated static func blurred(_ image: UIImage) -> UIImage? {
+        guard let cgImage = image.cgImage else { return nil }
+        let side = 96
+        guard let context = CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .medium
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        context.draw(cgImage, in: rect)
+        guard let small = context.makeImage() else { return nil }
+        // Clamp before blurring so the edges don't fade to transparent.
+        let blurred = CIImage(cgImage: small)
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 12)
+            .cropped(to: rect)
+        guard let output = CIContext().createCGImage(blurred, from: rect) else { return nil }
+        return UIImage(cgImage: output)
+    }
+}
+
+// MARK: - Artwork Backdrop
+
+/**
+ * A full-screen backdrop tinted by an artwork's dominant colour: strongest at
+ * the top, settling into the app background further down, so the whole page
+ * takes its colour from the cover while rows stay readable in light and dark
+ * mode. Honours Settings › Appearance › artwork colours and Reduce
+ * Transparency (both fall back to the plain background).
+ */
+struct ArtworkBackdrop: View {
+    /** The artwork's dominant colour, or nil until it is known. */
+    let tint: Color?
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            AppTheme.background
+            if let tint, !reduceTransparency {
+                // Lighter in light mode: a dark cover at full strength would
+                // grey out the secondary text sitting on it.
+                let strength = colorScheme == .dark ? 1.0 : 0.68
+                LinearGradient(
+                    stops: [
+                        .init(color: tint.opacity(0.50 * strength), location: 0),
+                        .init(color: tint.opacity(0.30 * strength), location: 0.35),
+                        .init(color: tint.opacity(0.14 * strength), location: 0.7),
+                        .init(color: tint.opacity(0.08 * strength), location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.45), value: tint)
+    }
+}
+
+private struct ArtworkBackdropModifier: ViewModifier {
+    let artworkURL: String?
+    @AppStorage("appearance.artworkColors") private var artworkColors = true
+    @State private var tint: Color?
+
+    func body(content: Content) -> some View {
+        content
+            .background { ArtworkBackdrop(tint: artworkColors ? tint : nil) }
+            .task(id: artworkURL) { tint = await ArtworkColorExtractor.shared.dominantColor(forArtwork: artworkURL) }
+    }
+}
+
+extension View {
+    /** Paints the page with a backdrop tinted by the artwork at [artworkURL]; see `ArtworkBackdrop`. */
+    func artworkBackdrop(_ artworkURL: String?) -> some View {
+        modifier(ArtworkBackdropModifier(artworkURL: artworkURL))
+    }
+}
+
+extension ArtworkColorExtractor {
+    /** The dominant colour of the artwork at a URL string (cached), fetching a row-size copy of the image when needed. */
+    func dominantColor(forArtwork urlString: String?) async -> Color? {
+        guard let url = urlString.artworkAt(Art.row) else { return nil }
+        if let cached = cachedColor(for: url.absoluteString) { return cached }
+        guard let image = await ArtworkImageCache.shared.image(for: url, maxPixelSize: Art.row) else { return nil }
+        return await dominantColor(for: image, cacheKey: url.absoluteString)
     }
 }
 

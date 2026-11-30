@@ -69,6 +69,8 @@ struct RootView: View {
     /** The single sheet router: one sheet at a time, last request wins, no races
         between competing `.sheet` modifiers (the old code stacked four). */
     @State private var activeSheet: RootSheet?
+    /** Search covers the whole screen, so it has its own flag instead of a case in the sheet router. */
+    @State private var showingSearch = false
 
     /// Every sheet RootView can present. The player id is constant on purpose: the lyrics
     /// flag only matters at presentation time, matching the old behavior where asking for
@@ -78,7 +80,6 @@ struct RootView: View {
         case playlist(id: String)
         case transfer(OpenShareCenter.Presentation)
         case onboarding
-        case search
 
         var id: String {
             switch self {
@@ -86,7 +87,6 @@ struct RootView: View {
             case .playlist(let id): return "playlist-\(id)"
             case .transfer(let presentation): return "transfer-\(presentation.id.uuidString)"
             case .onboarding: return "onboarding"
-            case .search: return "search"
             }
         }
     }
@@ -101,43 +101,36 @@ struct RootView: View {
 
     var body: some View {
         rootTabView
-            .sheet(item: $activeSheet) { sheet in
-                switch sheet {
-                case .player(let lyrics):
-                    PlayerView(initialPane: lyrics ? .lyrics : .cover)
-                        .presentationDragIndicator(.visible)
-                case .playlist(let id):
-                    RoutedStack {
-                        LocalPlaylistView(id: id)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { activeSheet = nil }
+            .sheet(item: showingSearch ? .constant(nil) : $activeSheet) { sheet in rootSheet(sheet) }
+            .fullScreenCover(isPresented: $showingSearch) {
+                RoutedStack {
+                    SearchView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button {
+                                    showingSearch = false
+                                } label: {
+                                    Image(systemName: "xmark")
                                 }
+                                .accessibilityLabel("Close search")
                             }
-                    }
-                    .presentationDragIndicator(.visible)
-                case .transfer(let presentation):
-                    // The whole transfer experience is the SDK's; OpenTune only presents it.
-                    OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
-                        .presentationDragIndicator(.visible)
-                case .onboarding:
-                    TransferOnboardingSheet {
-                        activeSheet = nil
-                        openShare.present()
-                    }
-                    .presentationDragIndicator(.visible)
-                case .search:
-                    RoutedStack {
-                        SearchView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { activeSheet = nil }
-                                }
-                            }
-                    }
-                    .presentationDragIndicator(.visible)
-                    .bottomScrollClearance()
+                        }
                 }
+                .bottomScrollClearance()
+                // The cover hides the tab bar and its mini player, so search
+                // carries its own: what you start from a result stays reachable.
+                .safeAreaInset(edge: .bottom) {
+                    if player.current != nil {
+                        MiniPlayer { activeSheet = .player(lyrics: false) }
+                            .clipShape(RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
+                            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
+                            .padding(.horizontal, AppSpacing.md)
+                            .padding(.bottom, AppSpacing.xs)
+                    }
+                }
+                // Sheets requested while search is up (the player, a playlist
+                // from a deep link) present over the cover, not under it.
+                .sheet(item: $activeSheet) { sheet in rootSheet(sheet) }
             }
             .onChange(of: openShare.presentation?.id) { _, newID in
                 if newID != nil, let presentation = openShare.presentation {
@@ -157,7 +150,7 @@ struct RootView: View {
                     onTogglePlay: { player.toggle() },
                     onNextTrack: { player.next() },
                     onPreviousTrack: { player.previous() },
-                    onFocusSearch: { activeSheet = .search }
+                    onFocusSearch: { openSearch() }
                 )
                 .frame(width: 0, height: 0)
             }
@@ -191,7 +184,7 @@ struct RootView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
                 PendingSearchQuery.set(note.userInfo?["query"] as? String)
-                activeSheet = .search
+                openSearch()
             }
             .task {
                 await NetworkMonitor.shared.start()
@@ -212,6 +205,36 @@ struct RootView: View {
             }
     }
 
+    /** The content of each root sheet. One builder, used by the root and by the search cover. */
+    @ViewBuilder
+    private func rootSheet(_ sheet: RootSheet) -> some View {
+        switch sheet {
+        case .player(let lyrics):
+            PlayerView(initialPane: lyrics ? .lyrics : .cover)
+                .presentationDragIndicator(.visible)
+        case .playlist(let id):
+            RoutedStack {
+                LocalPlaylistView(id: id)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { activeSheet = nil }
+                        }
+                    }
+            }
+            .presentationDragIndicator(.visible)
+        case .transfer(let presentation):
+            // The whole transfer experience is the SDK's; OpenTune only presents it.
+            OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
+                .presentationDragIndicator(.visible)
+        case .onboarding:
+            TransferOnboardingSheet {
+                activeSheet = nil
+                openShare.present()
+            }
+            .presentationDragIndicator(.visible)
+        }
+    }
+
     @ViewBuilder
     private var rootTabView: some View {
         TabView(selection: $selectedTab) {
@@ -226,7 +249,7 @@ struct RootView: View {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button {
                                     Haptics.selection()
-                                    activeSheet = .search
+                                    openSearch()
                                 } label: {
                                     Label("Search", systemImage: "magnifyingglass")
                                 }
@@ -258,6 +281,21 @@ struct RootView: View {
             if player.current != nil {
                 MiniPlayer { activeSheet = .player(lyrics: false) }
             }
+        }
+    }
+
+    /** Opens Search over the whole screen, closing any sheet first — a cover cannot present from under a sheet. */
+    private func openSearch() {
+        guard !showingSearch else { return }
+        if activeSheet != nil {
+            activeSheet = nil
+            // Present once the sheet's dismissal has been committed.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                showingSearch = true
+            }
+        } else {
+            showingSearch = true
         }
     }
 

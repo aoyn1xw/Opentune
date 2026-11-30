@@ -3,7 +3,7 @@ import SwiftUI
 
 /** An album or playlist: artwork-tinted header, Liquid Glass action bar, and track list. */
 struct CollectionView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @AppStorage("appearance.artworkColors") private var artworkColors = true
 
@@ -31,6 +31,7 @@ struct CollectionView: View {
                     // artwork tint through DetailHeader's playTint.
                     DetailHeader(
                         cover: { Artwork(url: page.thumbnailUrl, size: Art.header, corner: 14) },
+                        title: page.title.isEmpty ? initialTitle : page.title,
                         subtitle: page.subtitle,
                         countText: songCount(page.songs.count),
                         durationText: collectionLengthText(page.songs),
@@ -72,7 +73,9 @@ struct CollectionView: View {
                                         .padding(.horizontal)
                                 }
                                 LazyVStack(spacing: 10) {
-                                    ForEach(Array(section.songs.enumerated()), id: \.element.videoId) { i, song in
+                                    ForEach(section.songs.indexed) { entry in
+                                        let i = entry.index
+                                        let song = entry.song
                                         SongRow(song: song, number: isAlbum ? (song.trackNumber ?? i + 1) : nil) {
                                             player.play(page.songs, from: page.songs.firstIndex(where: { $0.videoId == song.videoId }) ?? i)
                                         }
@@ -103,9 +106,10 @@ struct CollectionView: View {
                 }
             }
         }
-        .background(AppTheme.background)
+        // The whole page takes its colour from the cover.
+        .background { ArtworkBackdrop(tint: artworkColors ? headerTint : nil) }
         .bottomScrollClearance()
-        .navigationTitle(page?.title ?? initialTitle ?? "")
+        .navigationTitle(page == nil ? (initialTitle ?? "") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -153,7 +157,7 @@ struct CollectionView: View {
         // The "Queued N songs" banner is transient: it clears once this
         // page's songs are all downloaded, or after a few seconds, so it
         // never sits there for the rest of the visit.
-        .onChange(of: library.downloading) { _ in
+        .onChange(of: library.downloading) {
             if downloadedAllBanner, let page, page.songs.allSatisfy({ library.isDownloaded($0) }) {
                 downloadedAllBanner = false
             }
@@ -221,7 +225,7 @@ struct CollectionView: View {
 }
 
 struct ArtistView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
     @AppStorage("appearance.artworkColors") private var artworkColors = true
@@ -259,7 +263,9 @@ struct ArtistView: View {
                         .padding(.horizontal)
 
                         LazyVStack(spacing: 10) {
-                            ForEach(Array(page.songs.enumerated()), id: \.element.videoId) { i, song in
+                            ForEach(page.songs.indexed) { entry in
+                                let i = entry.index
+                                let song = entry.song
                                 SongRow(song: song) {
                                     player.play(page.songs, from: i)
                                 }

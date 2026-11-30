@@ -81,7 +81,7 @@ struct SingContentView: View {
         .navigationTitle("Sing")
         .navigationBarTitleDisplayMode(.inline)
         .task { await viewModel.refresh() }
-        .onChange(of: player.current?.videoId) { _ in
+        .onChange(of: player.current?.videoId) {
             Task { await viewModel.refresh() }
         }
     }

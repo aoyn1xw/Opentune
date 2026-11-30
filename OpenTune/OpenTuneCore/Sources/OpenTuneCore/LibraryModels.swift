@@ -67,8 +67,16 @@ public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
 
     /** Up to four different covers, for the playlist's tile. */
     public var covers: [String] {
+        // Stops at the fourth distinct cover: this runs per playlist row, and
+        // walking a whole 500-song playlist for four URLs made lists stutter.
         var seen = Set<String>()
-        return songs.compactMap(\.thumbnailUrl).filter { seen.insert($0).inserted }.prefix(4).map { $0 }
+        var covers: [String] = []
+        for song in songs {
+            guard let url = song.thumbnailUrl, seen.insert(url).inserted else { continue }
+            covers.append(url)
+            if covers.count == 4 { break }
+        }
+        return covers
     }
 }
 

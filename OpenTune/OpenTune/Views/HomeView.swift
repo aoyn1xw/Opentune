@@ -2,9 +2,10 @@ import OpenTuneCore
 import SwiftUI
 
 struct HomeView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
+    @Environment(\.openSettings) private var openSettings
     @ScaledMetric(relativeTo: .subheadline) private var recentCardWidth: CGFloat = 150
 
     @State private var shelves: [HomeShelf] = []
@@ -149,7 +150,9 @@ struct HomeView: View {
         .navigationTitle("Home")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink(destination: AppearanceView()) {
+                Button {
+                    openSettings?()
+                } label: {
                     Image(systemName: "gearshape")
                 }
                 .accessibilityLabel("Settings")
@@ -462,7 +465,7 @@ private struct ShelfSelection: Identifiable {
 
 /** The full Recently Played list: songs play in place, albums open the album or the played-tracks sheet. */
 private struct RecentlyPlayedListView: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
     @Environment(\.dismiss) private var dismiss
@@ -529,7 +532,7 @@ private struct RecentlyPlayedListView: View {
 }
 
 struct RecentCollectionSheet: View {
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @Environment(\.dismiss) private var dismiss
 
     let collection: RecentAlbumCollection
@@ -584,7 +587,9 @@ struct RecentCollectionSheet: View {
                 }
 
                 Section("Played Tracks") {
-                    ForEach(Array(collection.songs.enumerated()), id: \.element.videoId) { index, song in
+                    ForEach(collection.songs.indexed) { entry in
+                        let index = entry.index
+                        let song = entry.song
                         SongRow(song: song) {
                             player.play(collection.songs, from: index)
                             dismiss()

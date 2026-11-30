@@ -11,9 +11,8 @@ struct PlayerView: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @AppStorage("player.background") private var background = "artwork"
     @AppStorage("player.animatedBackground") private var animatedBackground = true
@@ -25,7 +24,6 @@ struct PlayerView: View {
     /** The single sheet router for this view: one sheet at a time, no races
      between competing `.sheet` modifiers. */
     @State private var activeSheet: PlayerSheet?
-    @State private var animateBackdropPhase = false
 
     /** Every sheet the player can present. The route case carries the
      destination directly — no wrapper struct needed. */
@@ -70,7 +68,14 @@ struct PlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { backdrop }
+        .background {
+            PlayerBackdrop(
+                artworkURL: player.current?.thumbnailUrl,
+                tint: activeTint,
+                style: background,
+                animated: animatedBackground
+            )
+        }
         .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
         .task(id: player.current?.videoId) {
             await loadArtworkTint(for: player.current)
@@ -187,96 +192,6 @@ struct PlayerView: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
-    }
-
-    // MARK: - Backdrop
-
-    private var backdrop: some View {
-        ZStack {
-            if background == "amoled" {
-                Color.black
-            } else if reduceTransparency {
-                // Reduce Transparency: no blurred artwork, gradients, or
-                // animated glow — a flat surface, same as the amoled path.
-                AppTheme.background
-            } else {
-                AppTheme.background
-
-                if background == "artwork" {
-                    GeometryReader { geo in
-                        Artwork(url: player.current?.thumbnailUrl, size: Art.card, corner: 0)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .scaleEffect(animatedBackground && !reduceMotion && animateBackdropPhase ? 1.75 : 1.55)
-                            .rotationEffect(.degrees(animatedBackground && !reduceMotion && animateBackdropPhase ? 8 : -4))
-                            .blur(radius: 75)
-                            .opacity(0.55)
-                    }
-                    .clipped()
-                }
-
-                // The scrim grades toward the backdrop colour of the current
-                // appearance — white over the blurred artwork in light mode,
-                // black in dark mode — so foreground text stays readable
-                // without pinning the player dark.
-                LinearGradient(
-                    colors: [
-                        activeTint.opacity(background == "gradient" ? 0.42 : 0.24),
-                        scrimColor.opacity(0.45),
-                        scrimColor.opacity(0.78)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                // plusLighter only reads on a dark canvas; in light mode the
-                // blur + scrim is the backdrop.
-                if animatedBackground && !reduceMotion && background != "amoled" && colorScheme == .dark {
-                    RadialGradient(
-                        colors: [activeTint.opacity(0.28), .clear],
-                        center: animateBackdropPhase ? .topTrailing : .bottomLeading,
-                        startRadius: 20,
-                        endRadius: 420
-                    )
-                    .blendMode(.plusLighter)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .ignoresSafeArea()
-        .adaptiveAnimation(.easeInOut(duration: 0.65), value: player.current?.videoId, reduceMotion: reduceMotion)
-        .adaptiveAnimation(.easeInOut(duration: 0.65), value: artworkTint, reduceMotion: reduceMotion)
-        .onAppear {
-            guard animatedBackground, !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
-                animateBackdropPhase = true
-            }
-        }
-        .onChange(of: reduceMotion) { reduced in
-            if reduced {
-                animateBackdropPhase = false
-            } else if animatedBackground {
-                withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
-                    animateBackdropPhase = true
-                }
-            }
-        }
-        .onChange(of: animatedBackground) { enabled in
-            if enabled && !reduceMotion {
-                withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
-                    animateBackdropPhase = true
-                }
-            } else {
-                animateBackdropPhase = false
-            }
-        }
-    }
-
-    /** The backdrop scrim colour for the current appearance: black in dark
-     mode, white in light mode. The "amoled" background choice stays black
-     in both modes — that is the user's explicit setting, not a force. */
-    private var scrimColor: Color {
-        colorScheme == .dark ? .black : .white
     }
 
     private func loadArtworkTint(for song: Song?) async {
@@ -423,8 +338,9 @@ struct PlayerView: View {
                         .stroke(Color.primary.opacity(0.12), lineWidth: 1)
                 )
                 .scaleEffect(player.isPlaying ? 1.0 : 0.88)
-                .shadow(color: activeTint.opacity(player.isPlaying ? 0.38 : 0.14), radius: 28, y: 14)
-                .shadow(color: .black.opacity(0.55), radius: 24, y: 16)
+                // One shadow: two large-radius shadows were re-rendered offscreen on
+                // every frame of the play/pause spring.
+                .shadow(color: .black.opacity(0.35), radius: 22, y: 14)
                 .adaptiveAnimation(.spring(response: 0.5, dampingFraction: 0.72), value: player.isPlaying, reduceMotion: reduceMotion)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -658,65 +574,167 @@ struct PlayerView: View {
         .font(.title3)
     }
 
-    /** Lyrics / Sleep / AirPlay / Speed / Queue. Items take their intrinsic width
-     with spacers between them — the old equal-share cells are what clipped the
-     Speed and Sleep labels on ≤390 pt screens. The equalizer button is gone:
-     it duplicated the "Equalizer & Audio" item in the header menu.
-     At accessibility sizes the five items may not fit side by side, so
-     `ViewThatFits` falls back to a horizontally scrollable row instead of
-     clipping — Dynamic Type is never capped. */
+    /** Lyrics / Sleep / AirPlay / Speed / Queue as five equal cells, each an
+     icon over a caption, in one glass bar. Every control sits on the same
+     grid and says what it is, instead of five unlabelled glyphs of different
+     widths floating between spacers. At accessibility text sizes the captions
+     are dropped (the cells keep their accessibility labels), so the row never
+     clips and Dynamic Type is never capped. */
     private var bottomBar: some View {
-        LiquidGlassContainer(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                bottomBarContent
-                ScrollView(.horizontal, showsIndicators: false) {
-                    bottomBarContent
-                }
+        let showsCaptions = !dynamicTypeSize.isAccessibilitySize
+        return HStack(spacing: 0) {
+            paneButton(.lyrics, "quote.bubble", label: "Lyrics", showsCaption: showsCaptions)
+            SleepMenu(accentTint: activeTint, showsCaption: showsCaptions)
+            PlayerUtilityCell(caption: "AirPlay", showsCaption: showsCaptions) {
+                AirPlayButton(activeTint: UIColor(activeTint))
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, AppSpacing.xs)
-            .padding(.vertical, 6)
-            .liquidGlass(in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Audio output")
+            .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
+            SpeedMenu(accentTint: activeTint, showsCaption: showsCaptions)
+            paneButton(.queue, "list.bullet", label: "Queue", showsCaption: showsCaptions)
         }
+        .padding(.horizontal, AppSpacing.xs)
+        .padding(.vertical, 6)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
     }
 
-    private var bottomBarContent: some View {
-        HStack(spacing: 0) {
-            paneButton(.lyrics, "quote.bubble", label: "Lyrics")
-            Spacer(minLength: 2)
-            SleepMenu(accentTint: activeTint)
-            Spacer(minLength: 2)
-            AirPlayButton(activeTint: UIColor(activeTint))
-                .frame(width: 36, height: 36)
-                .accessibilityLabel("Audio output")
-                .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
-            Spacer(minLength: 2)
-            SpeedMenu()
-            Spacer(minLength: 2)
-            paneButton(.queue, "list.bullet", label: "Queue")
-        }
-    }
-
-    private func paneButton(_ target: Pane, _ icon: String, label: String) -> some View {
+    private func paneButton(_ target: Pane, _ icon: String, label: String, showsCaption: Bool) -> some View {
         Button {
             Haptics.selection()
             pane = pane == target ? .cover : target
         } label: {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(pane == target ? Color(.systemBackground) : AppTheme.primaryText)
-                .frame(width: 38, height: 34)
-                .background(
-                    // Shared selected-pill treatment: primary fill with
-                    // system-background content — same as the speed menu and
-                    // the EQ preset chips.
-                    pane == target ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.clear),
-                    in: Capsule()
-                )
+            PlayerUtilityCell(caption: label, isOn: pane == target, tint: activeTint, showsCaption: showsCaption) {
+                Image(systemName: icon)
+                    .symbolVariant(pane == target ? .fill : .none)
+                    .font(.title3)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(LocalizedStringKey(label)))
         .accessibilityValue(pane == target ? Text("Showing") : Text(""))
         .accessibilityAddTraits(pane == target ? [.isSelected] : [])
+    }
+}
+
+/** One cell of the player's utility bar: an icon over a caption, filling an equal share of the row. */
+struct PlayerUtilityCell<Icon: View>: View {
+    let caption: String
+    var isOn = false
+    var tint: Color = AppTheme.accent
+    var showsCaption = true
+    @ViewBuilder var icon: () -> Icon
+
+    var body: some View {
+        VStack(spacing: 3) {
+            icon()
+                .frame(height: 26)
+            if showsCaption {
+                Text(LocalizedStringKey(caption))
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+        }
+        .foregroundStyle(isOn ? tint : AppTheme.primaryText)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+/**
+ * The player's backdrop: a blurred copy of the artwork under a readability
+ * scrim.
+ *
+ * The blur is baked into a small bitmap once per track
+ * (`BlurredArtworkCache`). The old backdrop applied a live 75 pt blur to a
+ * full-screen image that was also scaling and rotating forever, so the blur
+ * was recomputed for every frame the player was on screen — the main reason
+ * the player stuttered. Drifting an already-blurred bitmap is a plain layer
+ * transform. The animated radial glow is gone for the same reason: its blend
+ * mode forced an extra offscreen pass per frame.
+ */
+private struct PlayerBackdrop: View {
+    let artworkURL: String?
+    let tint: Color
+    /** "artwork", "gradient" or "amoled" (Settings › Playback). */
+    let style: String
+    let animated: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var image: UIImage?
+    @State private var drifting = false
+
+    private var moves: Bool { animated && !reduceMotion }
+
+    /** The scrim grades toward the current appearance's canvas — white in light mode, black in dark — so text stays readable without pinning the player dark. */
+    private var scrim: Color { colorScheme == .dark ? .black : .white }
+
+    var body: some View {
+        ZStack {
+            if style == "amoled" {
+                Color.black
+            } else if reduceTransparency {
+                // Reduce Transparency: a flat surface, same as the amoled path.
+                AppTheme.background
+            } else {
+                AppTheme.background
+
+                if style == "artwork", let image {
+                    Color.clear
+                        .overlay {
+                            Image(uiImage: image)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
+                                .scaleEffect(drifting ? 1.5 : 1.3)
+                                .rotationEffect(.degrees(drifting ? 7 : -4))
+                        }
+                        .clipped()
+                        .opacity(0.6)
+                        .transition(.opacity)
+                }
+
+                LinearGradient(
+                    colors: [
+                        tint.opacity(style == "gradient" ? 0.42 : 0.24),
+                        scrim.opacity(0.45),
+                        scrim.opacity(0.78)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .ignoresSafeArea()
+        .task(id: [style, artworkURL ?? ""]) {
+            // Only the artwork style draws the image; the others never load it.
+            guard style == "artwork", !reduceTransparency else {
+                image = nil
+                return
+            }
+            let blurred = await BlurredArtworkCache.shared.image(for: artworkURL)
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                image = blurred
+            } else {
+                withAnimation(.easeInOut(duration: 0.6)) { image = blurred }
+            }
+        }
+        .onAppear { setDrifting(moves) }
+        .onChange(of: moves) { _, moves in setDrifting(moves) }
+    }
+
+    private func setDrifting(_ on: Bool) {
+        if on {
+            withAnimation(.easeInOut(duration: 12).repeatForever(autoreverses: true)) { drifting = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.3)) { drifting = false }
+        }
     }
 }
 
@@ -752,13 +770,19 @@ struct QueuePane: View {
     }
 
     var body: some View {
+        // Split once per body: the computed properties re-ran the whole
+        // partition every time a section, header or handler read them.
+        let manuallyQueued = self.manuallyQueued
+        let autoplayUpcoming = self.autoplayUpcoming
         VStack(spacing: AppSpacing.xs) {
             queueToolbar
 
             List {
                 if !manuallyQueued.isEmpty {
                     Section {
-                        ForEach(manuallyQueued, id: \.song.videoId) { item in
+                        // Identified by queue position: the same song can be queued twice,
+                        // and a List with duplicate row ids is undefined (it has crashed on reorder).
+                        ForEach(manuallyQueued, id: \.offset) { item in
                             SongRow(song: item.song) {
                                 player.jump(to: player.index + 1 + item.offset)
                             }
@@ -792,7 +816,7 @@ struct QueuePane: View {
                             .foregroundStyle(AppTheme.subtle)
                             .listRowBackground(Color.clear)
                     } else {
-                        ForEach(autoplayUpcoming, id: \.song.videoId) { item in
+                        ForEach(autoplayUpcoming, id: \.offset) { item in
                             SongRow(song: item.song) {
                                 player.jump(to: player.index + 1 + item.offset)
                             }
@@ -928,11 +952,9 @@ struct QueuePane: View {
         var tracks: [Song] = []
         if let current = player.current { tracks.append(current) }
         tracks.append(contentsOf: player.upNext)
-        guard let first = tracks.first else { return }
-        let id = library.createPlaylist(name, with: first)
-        for song in tracks.dropFirst() {
-            library.add(song, to: id)
-        }
+        guard !tracks.isEmpty else { return }
+        // One write for the whole queue, not one save and refresh per song.
+        library.createPlaylist(name, songs: tracks)
         Haptics.notification(.success)
     }
 }
@@ -1062,9 +1084,11 @@ private struct TrackDiagnosticsSheet: View {
 
 // MARK: - Speed & Sleep Menus & AirPlay
 
-/// Playback speed and pitch preservation menu.
+/// Playback speed and pitch preservation menu, as a cell of the player's utility bar.
 struct SpeedMenu: View {
     @EnvironmentObject private var player: Player
+    var accentTint: Color = AppTheme.accent
+    var showsCaption = true
     static let speeds: [Float] = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2]
 
     var body: some View {
@@ -1076,23 +1100,19 @@ struct SpeedMenu: View {
             }
             Toggle("Keep the pitch", isOn: Binding(get: { player.keepPitch }, set: { player.keepPitch = $0 }))
         } label: {
-            Text(Self.label(player.speed))
-                .font(.subheadline.weight(.bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(player.speed == 1 ? AppTheme.primaryText : Color(.systemBackground))
-                .frame(minWidth: 38, minHeight: 34)
-                .padding(.horizontal, 6)
-                .background(
-                    // Shared selected-pill treatment: primary fill with
-                    // system-background content — same as the player pane
-                    // buttons and the EQ preset chips.
-                    player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(Color.primary),
-                    in: Capsule()
-                )
+            PlayerUtilityCell(caption: "Speed", isOn: player.speed != 1, tint: accentTint, showsCaption: showsCaption) {
+                Text(Self.label(player.speed))
+                    .font(.headline.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
         }
         .accessibilityLabel("Playback speed")
-        .accessibilityValue(Text(verbatim: Self.label(player.speed)) + Text(player.keepPitch ? ", pitch preserved" : ""))
+        .accessibilityValue(
+            player.keepPitch
+                ? Text("\(Self.label(player.speed)), pitch preserved")
+                : Text(verbatim: Self.label(player.speed))
+        )
     }
 
     static func label(_ v: Float) -> String {
@@ -1101,12 +1121,14 @@ struct SpeedMenu: View {
     }
 }
 
-/// Stops playback after a selected duration or at the end of the current song.
+/// Stops playback after a selected duration or at the end of the current song; a cell of the player's utility bar.
 struct SleepMenu: View {
     @EnvironmentObject private var player: Player
     var accentTint: Color = AppTheme.accent
+    var showsCaption = true
 
     var body: some View {
+        let on = player.sleepAt != nil || player.sleepAtSongEnd
         Menu {
             ForEach([15, 30, 45, 60], id: \.self) { minutes in
                 Button(String(localized: "\(minutes) minutes")) {
@@ -1118,7 +1140,7 @@ struct SleepMenu: View {
                 Haptics.selection()
                 player.sleepAtEndOfSong()
             }
-            if player.sleepAt != nil || player.sleepAtSongEnd {
+            if on {
                 Divider()
                 Button("Turn Off", role: .destructive) {
                     Haptics.selection()
@@ -1126,21 +1148,30 @@ struct SleepMenu: View {
                 }
             }
         } label: {
-            let on = player.sleepAt != nil || player.sleepAtSongEnd
-            HStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: on ? "moon.zzz.fill" : "moon.zzz")
-                if let at = player.sleepAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(formatTime(max(0, at.timeIntervalSince(context.date))))
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                    .font(.title3)
+                    .frame(height: 26)
+                if showsCaption {
+                    Group {
+                        if let at = player.sleepAt {
+                            // The countdown replaces the caption while a timer runs.
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                Text(formatTime(max(0, at.timeIntervalSince(context.date))))
+                                    .monospacedDigit()
+                            }
+                        } else {
+                            Text(player.sleepAtSongEnd ? "End of Song" : "Sleep")
+                        }
                     }
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 }
             }
-            .font(.title3)
             .foregroundStyle(on ? accentTint : AppTheme.primaryText)
-            .frame(minWidth: 38, minHeight: 34)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("Sleep timer")
         .accessibilityValue(

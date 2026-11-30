@@ -216,6 +216,9 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync { doc.skips.filter { $0.videoId == videoId }.count }
     }
 
+    /** When each song first entered the library, by video id. */
+    public var songAddedDates: [String: Date] { queue.sync { doc.songAddedDates } }
+
     public func dateAdded(for videoId: String) -> Date? {
         queue.sync { doc.songAddedDates[videoId] }
     }
@@ -332,6 +335,29 @@ public final class LibraryStore: @unchecked Sendable {
             save()
             return true
         }
+    }
+
+    /** Adds every song in [songs] the playlist doesn't hold yet, with one save; returns how many were added. */
+    @discardableResult
+    public func addToPlaylist(_ id: String, songs: [Song]) -> Int {
+        queue.sync {
+            guard let i = doc.playlists.firstIndex(where: { $0.id == id }) else { return 0 }
+            var present = Set(doc.playlists[i].songs.map(\.videoId))
+            var added = 0
+            for song in songs where present.insert(song.videoId).inserted {
+                doc.playlists[i].songs.append(song)
+                recordAddedIfNeeded(song.videoId)
+                added += 1
+            }
+            if added > 0 { save() }
+            return added
+        }
+    }
+
+    /** Removes every song whose id is in [videoIds] from the playlist, with one save. */
+    public func removeFromPlaylist(_ id: String, videoIds: Set<String>) {
+        guard !videoIds.isEmpty else { return }
+        editPlaylist(id) { $0.songs.removeAll { videoIds.contains($0.videoId) } }
     }
 
     public func containsSong(_ playlistId: String, videoId: String) -> Bool {
@@ -821,8 +847,14 @@ public final class LibraryStore: @unchecked Sendable {
 
     // MARK: Playback Session & Lyric Offsets
 
+    /**
+     * Stores the playback session. Asynchronous on the store's serial queue: the player
+     * calls this from the main thread on every track change, and encoding the whole
+     * library there stalled scrolling. Reads and writes that follow still see it —
+     * they queue behind this block.
+     */
     public func saveSession(_ state: PlaybackSessionState) {
-        queue.sync {
+        queue.async { [self] in
             doc.playbackSession = state
             save()
         }

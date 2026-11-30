@@ -29,6 +29,52 @@ struct ProgressReader<Content: View>: View {
     var body: some View { content(progress) }
 }
 
+/**
+ * Which song is current and whether it is playing — all a song row draws
+ * from the player. Split from `Player` like `PlaybackProgress`, so the rows
+ * of a long list redraw only when one of these two changes, not on every
+ * publish of the player's ~40 other properties.
+ */
+@MainActor
+final class NowPlayingStatus: ObservableObject {
+    @Published fileprivate(set) var currentId: String?
+    @Published fileprivate(set) var isPlaying = false
+}
+
+private struct PlayerHandleKey: EnvironmentKey {
+    static let defaultValue: Player? = nil
+}
+
+extension EnvironmentValues {
+    /** The player as a plain reference; set once at the app root. See `PlayerHandle`. */
+    var playerHandle: Player? {
+        get { self[PlayerHandleKey.self] }
+        set { self[PlayerHandleKey.self] = newValue }
+    }
+}
+
+/**
+ * The player, for views that only command it (play, queue, skip) and never
+ * draw its state. Unlike `@EnvironmentObject`, reading it does not subscribe
+ * the view: a screen full of shelves or a long list is not re-evaluated each
+ * time the player publishes. Views that draw player state keep
+ * `@EnvironmentObject`, or observe `NowPlayingStatus` / `PlaybackProgress`.
+ */
+@MainActor
+@propertyWrapper
+struct PlayerHandle: DynamicProperty {
+    @Environment(\.playerHandle) private var player
+
+    var wrappedValue: Player {
+        // The bridge holds the same player: it covers content hosted outside
+        // the SwiftUI environment (menus, previews) instead of trapping there.
+        guard let player = player ?? AppPlaybackBridge.shared.player else {
+            preconditionFailure("No Player in the environment: set .environment(\\.playerHandle, player) at the root.")
+        }
+        return player
+    }
+}
+
 /** Live audio pipeline diagnostics for the currently loaded track. */
 struct AudioDiagnostics: Sendable {
     var codec: String?
@@ -755,7 +801,7 @@ final class AudioEnginePlayer {
                     frameCount: AVAudioFrameCount(vocalsRemaining),
                     at: nil,
                     completionCallbackType: .dataPlayedBack
-                ) { [weak self] _ in
+                ) { @Sendable [weak self] _ in
                     Task { @MainActor [weak self] in
                         self?.handleSegmentCompleted(gen: gen, segment: segment)
                     }
@@ -779,7 +825,7 @@ final class AudioEnginePlayer {
             frameCount: AVAudioFrameCount(remaining),
             at: nil,
             completionCallbackType: .dataPlayedBack
-        ) { [weak self] _ in
+        ) { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleSegmentCompleted(gen: gen, segment: segment)
             }
@@ -934,6 +980,9 @@ final class Player: ObservableObject {
     }
     /** High-frequency playback progress, observed only by views that draw the playhead. */
     let progress = PlaybackProgress()
+    /** The current song's id and play state, observed by song rows instead of the whole player. */
+    let status = NowPlayingStatus()
+    private var statusCancellables: Set<AnyCancellable> = []
     @Published private(set) var error: String?
     @Published private(set) var lyrics: Lyrics?
     @Published private(set) var lyricsLoading = false
@@ -1306,6 +1355,15 @@ final class Player: ObservableObject {
         configureSession()
         configureRemoteCommands()
         updateDiagnostics()
+        $queueState
+            .map { $0.current?.videoId }
+            .removeDuplicates()
+            .sink { [status] in status.currentId = $0 }
+            .store(in: &statusCancellables)
+        $isPlaying
+            .removeDuplicates()
+            .sink { [status] in status.isPlaying = $0 }
+            .store(in: &statusCancellables)
         libraryCancellable = library.$importedTracks
             .dropFirst()
             .receive(on: RunLoop.main)
@@ -1656,7 +1714,7 @@ final class Player: ObservableObject {
             updateNowPlaying()
         } else {
             let t = CMTime(seconds: target, preferredTimescale: 600)
-            player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { @Sendable [weak self] _ in
                 Task { @MainActor in self?.updateNowPlaying() }
             }
         }
@@ -2305,7 +2363,7 @@ final class Player: ObservableObject {
         // A new item starts a fresh failure identity.
         lastFailureRecoveryItem = nil
         itemObservers = [
-            item.observe(\.status) { [weak self] item, _ in
+            item.observe(\.status) { @Sendable [weak self] item, _ in
                 Task { @MainActor in
                     guard let self else { return }
                     if item.status == .failed {

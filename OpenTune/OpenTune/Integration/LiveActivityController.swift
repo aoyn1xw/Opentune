@@ -32,7 +32,7 @@ final class LiveActivityController {
             defaultsObserver = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification,
                 object: nil, queue: .main
-            ) { [weak self] _ in self?.sync() }
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
         }
         // Adopt (or clean up) an activity left over from a previous launch.
         let existing = Activity<PlaybackActivityAttributes>.activities

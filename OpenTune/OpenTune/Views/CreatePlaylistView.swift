@@ -17,7 +17,7 @@ import SwiftUI
  */
 struct CreatePlaylistView: View {
     @EnvironmentObject private var library: Library
-    @EnvironmentObject private var player: Player
+    @PlayerHandle private var player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     @Environment(\.supportsImagePlayground) private var supportsImagePlayground
@@ -50,118 +50,20 @@ struct CreatePlaylistView: View {
     @State private var isEditingSelection = false
     @State private var errorMessage: String?
 
-    private var selectedIds: Set<String> { Set(selected.map(\.videoId)) }
     private var canCreate: Bool { !selected.isEmpty }
 
     var body: some View {
-        NavigationStack {
+        // Built once per body: every row asks whether its song is selected.
+        let selectedIds = Set(selected.map(\.videoId))
+        return NavigationStack {
             List {
-                Section {
-                    coverRow
-                    TextField("Playlist name", text: $name)
-                    TextField("Description (optional)", text: $descriptionText, axis: .vertical)
-                        .lineLimit(1...3)
-                } header: {
-                    Text("Details")
-                }
-
-                Section {
-                    if selected.isEmpty {
-                        Text("No songs yet — add songs from the recommendations or search below.")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.subtle)
-                    } else {
-                        ForEach(selected) { song in
-                            HStack(spacing: AppSpacing.sm) {
-                                Artwork(url: song.thumbnailUrl)
-                                    .frame(width: 44, height: 44)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.title)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(AppTheme.primaryText)
-                                        .lineLimit(1)
-                                    SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
-                                }
-                                Spacer(minLength: 0)
-                                PreviewButton(song: song, previews: previews)
-                            }
-                        }
-                        .onDelete { offsets in selected.remove(atOffsets: offsets) }
-                        .onMove { from, to in selected.move(fromOffsets: from, toOffset: to) }
-                    }
-                } header: {
-                    HStack {
-                        Text("Songs (\(selected.count))")
-                        Spacer()
-                        if !selected.isEmpty {
-                            Button(isEditingSelection ? "Done" : "Edit") {
-                                isEditingSelection.toggle()
-                            }
-                            .font(.caption.weight(.semibold))
-                            Button("Clear") {
-                                selected.removeAll()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.destructive)
-                        }
-                    }
-                }
-                .environment(\.editMode, .constant(isEditingSelection ? .active : .inactive))
-
-                Section {
-                    HStack(spacing: AppSpacing.sm) {
-                        TextField("Describe the playlist — mood, activity, artists…", text: $prompt, axis: .vertical)
-                            .lineLimit(1...3)
-                        Button("Suggest") {
-                            Task { await loadRecommendations(prompt: prompt) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || loadingRecommendations)
-                    }
-
-                    if loadingRecommendations {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else if recommendations.isEmpty {
-                        Text("No suggestions for this playlist yet — try describing it above, or search below.")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.subtle)
-                    } else {
-                        ForEach(recommendations) { song in
-                            recommendationRow(song)
-                        }
-                        Button("Add all \(recommendations.count) songs") {
-                            for song in recommendations where !selectedIds.contains(song.videoId) {
-                                selected.append(song)
-                            }
-                            Haptics.notification(.success)
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textAccent)
-                    }
-                } header: {
-                    Text("Recommended for you")
-                } footer: {
-                    Text("Suggestions come from your listening history and the catalogue — every track is a real song you can add.")
-                }
-
-                Section {
-                    TextField("Search songs", text: $searchQuery)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if searching {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        ForEach(searchResults) { song in
-                            recommendationRow(song)
-                        }
-                    }
-                } header: {
-                    Text("Add songs")
-                }
+                detailsSection
+                songsSection
+                suggestionsSection(selectedIds)
+                searchSection(selectedIds)
             }
+            .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("New Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -170,6 +72,7 @@ struct CreatePlaylistView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") { create() }
+                        .fontWeight(.semibold)
                         .disabled(!canCreate)
                 }
             }
@@ -190,9 +93,9 @@ struct CreatePlaylistView: View {
                 defer { searching = false }
                 let found = (try? await MusicCatalogSearch.shared.songs(query)) ?? []
                 guard !Task.isCancelled, searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
-                searchResults = found.filter { !selectedIds.contains($0.videoId) }
+                searchResults = found
             }
-            .onChange(of: photoItem) { item in
+            .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task {
                     do {
@@ -222,45 +125,198 @@ struct CreatePlaylistView: View {
         }
     }
 
+    // MARK: - Sections
+
+    /** Cover, name and description: the cover is centred with its picker on it, the fields sit under it as one card. */
+    @ViewBuilder
+    private var detailsSection: some View {
+        Section {
+            coverPicker
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: AppSpacing.xs, leading: 0, bottom: AppSpacing.xs, trailing: 0))
+                .listRowSeparator(.hidden)
+        }
+
+        Section {
+            TextField("Playlist name", text: $name)
+                .font(.headline)
+            TextField("Description (optional)", text: $descriptionText, axis: .vertical)
+                .lineLimit(1...3)
+        }
+    }
+
+    private var songsSection: some View {
+        Section {
+            if selected.isEmpty {
+                Label("Add songs from the suggestions or search below.", systemImage: "music.note.list")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+            } else {
+                ForEach(selected) { song in
+                    songRow(song) { EmptyView() }
+                }
+                .onDelete { offsets in selected.remove(atOffsets: offsets) }
+                .onMove { from, to in selected.move(fromOffsets: from, toOffset: to) }
+            }
+        } header: {
+            HStack {
+                Text("Songs")
+                if !selected.isEmpty {
+                    Text("\(selected.count)")
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.subtle)
+                }
+                Spacer()
+                if !selected.isEmpty {
+                    Button {
+                        isEditingSelection.toggle()
+                    } label: {
+                        Image(systemName: isEditingSelection ? "checkmark" : "arrow.up.arrow.down")
+                    }
+                    .accessibilityLabel(isEditingSelection ? "Done reordering" : "Reorder or remove songs")
+                    Button(role: .destructive) {
+                        selected.removeAll()
+                        isEditingSelection = false
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .foregroundStyle(AppTheme.destructive)
+                    .accessibilityLabel("Remove all songs")
+                    .padding(.leading, AppSpacing.sm)
+                }
+            }
+        }
+        .environment(\.editMode, .constant(isEditingSelection ? .active : .inactive))
+    }
+
+    private func suggestionsSection(_ selectedIds: Set<String>) -> some View {
+        Section {
+            HStack(spacing: AppSpacing.xs) {
+                Image(systemName: "wand.and.stars")
+                    .foregroundStyle(AppTheme.textAccent)
+                    .accessibilityHidden(true)
+                TextField("Describe it — mood, activity, artists…", text: $prompt, axis: .vertical)
+                    .lineLimit(1...3)
+                    .submitLabel(.search)
+                if loadingRecommendations {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        Task { await loadRecommendations(prompt: prompt) }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.textAccent)
+                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Suggest songs")
+                }
+            }
+
+            if recommendations.isEmpty {
+                if !loadingRecommendations {
+                    Text("No suggestions yet — describe the playlist above, or search below.")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            } else {
+                ForEach(recommendations) { song in
+                    recommendationRow(song, added: selectedIds.contains(song.videoId))
+                }
+                if recommendations.contains(where: { !selectedIds.contains($0.videoId) }) {
+                    Button {
+                        selected.append(contentsOf: recommendations.filter { !selectedIds.contains($0.videoId) })
+                        Haptics.notification(.success)
+                    } label: {
+                        Label("Add all \(recommendations.count) songs", systemImage: "plus.circle")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(AppTheme.textAccent)
+                }
+            }
+        } header: {
+            Text("Suggestions")
+        } footer: {
+            Text("Suggestions come from your listening history and the catalogue — every track is a real song you can add.")
+        }
+    }
+
+    private func searchSection(_ selectedIds: Set<String>) -> some View {
+        Section {
+            HStack(spacing: AppSpacing.xs) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(AppTheme.subtle)
+                    .accessibilityHidden(true)
+                TextField("Search songs", text: $searchQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if searching {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            ForEach(searchResults) { song in
+                recommendationRow(song, added: selectedIds.contains(song.videoId))
+            }
+        } header: {
+            Text("Search")
+        }
+    }
+
     // MARK: - Cover
 
-    @ViewBuilder
-    private var coverRow: some View {
-        HStack(spacing: AppSpacing.md) {
+    /** The cover with its picker menu on the corner: tap the badge to choose a photo, create one, or go back to the automatic collage. */
+    private var coverPicker: some View {
+        VStack(spacing: AppSpacing.xs) {
             coverPreview
-                .frame(width: 96, height: 96)
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                Text("Cover")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-                Text(customArtworkData == nil ? "Automatic collage from the songs you add." : "Custom cover.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.subtle)
-                Menu {
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Label("Choose from Photos", systemImage: "photo.on.rectangle")
-                    }
-                    if supportsImagePlayground {
-                        Button {
-                            showImagePlayground = true
-                        } label: {
-                            Label("Create with Image Playground", systemImage: "apple.intelligence")
+                .frame(width: 160, height: 160)
+                .shadow(color: .black.opacity(0.2), radius: 14, y: 8)
+                .overlay(alignment: .bottomTrailing) {
+                    Menu {
+                        PhotosPicker(selection: $photoItem, matching: .images) {
+                            Label("Choose from Photos", systemImage: "photo.on.rectangle")
                         }
-                    }
-                    if customArtworkData != nil {
-                        Button(role: .destructive) {
-                            customArtworkData = nil
-                        } label: {
-                            Label("Use Automatic Cover", systemImage: "square.grid.2x2")
+                        if supportsImagePlayground {
+                            Button {
+                                showImagePlayground = true
+                            } label: {
+                                Label("Create with Image Playground", systemImage: "apple.intelligence")
+                            }
                         }
+                        if customArtworkData != nil {
+                            Button(role: .destructive) {
+                                customArtworkData = nil
+                            } label: {
+                                Label("Use Automatic Cover", systemImage: "square.grid.2x2")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.primaryText)
+                            .frame(width: 40, height: 40)
+                            .liquidGlass(in: Circle(), interactive: true)
                     }
-                } label: {
-                    Label("Change Cover", systemImage: "photo")
-                        .font(.subheadline.weight(.medium))
+                    .offset(x: 10, y: 10)
+                    .accessibilityLabel("Change cover")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+
+            Text(customArtworkData == nil ? "Automatic collage from the songs you add" : "Custom cover")
+                .font(.caption)
+                .foregroundStyle(AppTheme.subtle)
+                .padding(.top, AppSpacing.xs)
         }
     }
 
@@ -270,21 +326,22 @@ struct CreatePlaylistView: View {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .clipShape(RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
+                .frame(width: 160, height: 160)
+                .clipShape(RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
         } else {
             // The automatic collage, from the songs selected so far.
             PlaylistCover(
                 playlist: LocalPlaylist(id: "create-preview", name: name, songs: selected, createdAt: Date()),
-                corner: AppRadius.md
+                corner: AppRadius.lg
             )
         }
     }
 
     // MARK: - Rows
 
-    private func recommendationRow(_ song: Song) -> some View {
-        let added = selectedIds.contains(song.videoId)
-        return HStack(spacing: AppSpacing.sm) {
+    /** Artwork, title, artist, the preview button, then whatever the caller puts on the trailing edge. */
+    private func songRow<Trailing: View>(_ song: Song, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: AppSpacing.sm) {
             Artwork(url: song.thumbnailUrl)
                 .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
@@ -296,6 +353,12 @@ struct CreatePlaylistView: View {
             }
             Spacer(minLength: 0)
             PreviewButton(song: song, previews: previews)
+            trailing()
+        }
+    }
+
+    private func recommendationRow(_ song: Song, added: Bool) -> some View {
+        songRow(song) {
             Button {
                 if added {
                     selected.removeAll { $0.videoId == song.videoId }
@@ -305,8 +368,9 @@ struct CreatePlaylistView: View {
                 }
             } label: {
                 Image(systemName: added ? "checkmark.circle.fill" : "plus.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(added ? AppTheme.textAccent : AppTheme.subtle)
+                    .font(.title2)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(added ? AppTheme.subtle : AppTheme.textAccent)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(added ? "Remove \(song.title)" : "Add \(song.title)")
@@ -319,13 +383,16 @@ struct CreatePlaylistView: View {
     private func loadRecommendations(prompt: String?) async {
         loadingRecommendations = true
         defer { loadingRecommendations = false }
-        let store = openTuneStoreSnapshot()
+        // The library's own store: no second copy decoded from disk.
+        let store = library.intelligenceStore
         if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: store)
             let songs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
+            let selectedIds = Set(selected.map(\.videoId))
             recommendations = Array(songs.filter { !selectedIds.contains($0.videoId) }.prefix(25))
         } else {
             let mixes = await LibraryIntelligence.generateActivityPlaylists(for: store, limitPerPlaylist: 20)
+            let selectedIds = Set(selected.map(\.videoId))
             var seen = Set<String>()
             let songs = mixes.flatMap(\.songs).filter { song in
                 !selectedIds.contains(song.videoId) && seen.insert(song.videoId).inserted
@@ -344,14 +411,14 @@ struct CreatePlaylistView: View {
             finalName = "\(baseName) (\(suffix))"
             suffix += 1
         }
-        let id = library.createPlaylist(finalName)
-        for song in selected {
-            _ = library.add(song, to: id)
-        }
+        // One write for the name, description and every song — not a save
+        // and a full library refresh per song.
         let trimmedDescription = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDescription.isEmpty {
-            library.setPlaylistDescription(id, description: trimmedDescription)
-        }
+        let id = library.createPlaylist(
+            finalName,
+            description: trimmedDescription.isEmpty ? nil : trimmedDescription,
+            songs: selected
+        )
         if let customArtworkData {
             do {
                 try library.setPlaylistArtwork(id, imageData: customArtworkData)
