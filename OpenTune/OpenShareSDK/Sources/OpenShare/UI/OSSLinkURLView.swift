@@ -321,9 +321,21 @@ struct OSSLinkURLView: View {
                     .foregroundStyle(.secondary)
             }
 
-            importFileButton
+            // The blocking-error preview card already offers this exact
+            // fallback right where the error is; showing it twice in one
+            // scroll view is the D6-3 duplicate, so it hides here while
+            // that card is up.
+            if !previewShowsBlockingImportFallback {
+                importFileButton
+            }
         }
         .osAnimation(value: coordinator.detectedProvider)
+    }
+
+    /** True when the preview card is showing a blocking error — it already offers the file-import fallback there. */
+    private var previewShowsBlockingImportFallback: Bool {
+        if case .unavailable(_, let blocks) = coordinator.preview { return blocks }
+        return false
     }
 
     /** The file-import fallback, always reachable from the link screen. */

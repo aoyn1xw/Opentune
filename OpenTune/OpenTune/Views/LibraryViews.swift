@@ -1407,7 +1407,7 @@ struct CollectionsListView: View {
                 EmptyState(
                     systemImage: "sparkles.rectangle.stack",
                     title: "No automatic collections yet",
-                    message: "Listen to and like songs to generate Heavy Rotation, Forgotten Favorites, and more."
+                    message: "Listen to and like songs to generate Top Tracks, Forgotten Favorites, and more."
                 )
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
