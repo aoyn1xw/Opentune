@@ -150,7 +150,6 @@ struct OSSLinkURLView: View {
         if !coordinator.configuration.destination.capabilities.contains(.playlistArtwork) {
             return "\(coordinator.destinationName) doesn't store playlist covers."
         }
-        if coordinator.sourceArtworkURL != nil { return "The original playlist's cover will be used." }
         return "The original playlist's cover is used when it has one."
     }
 
@@ -228,18 +227,22 @@ struct OSSLinkURLView: View {
             }
             .padding(OSMetrics.spacingM)
             .osCardBackground(cornerRadius: OSMetrics.radiusM)
-            Text(nameCaption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // No caption when the field is empty and there is no source name:
+            // the placeholder already says "Use the original name".
+            if let nameCaption {
+                Text(nameCaption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
-    private var nameCaption: String {
+    private var nameCaption: String? {
         if !coordinator.nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "The new playlist will use this name."
         }
         if let name = coordinator.sourcePlaylistName { return "The original name, “\(name)”, will be used." }
-        return "Leave empty to use the original playlist's name."
+        return nil
     }
 
     // MARK: URL or file
@@ -459,7 +462,7 @@ struct OSSLinkURLView: View {
                     VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
                         Label("100 songs retrieved — this playlist may contain more.", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(OSColor.inProgress)
+                            .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
                             showsPlaylistFileImporter = true

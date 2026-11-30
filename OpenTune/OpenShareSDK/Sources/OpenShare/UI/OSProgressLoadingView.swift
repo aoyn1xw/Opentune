@@ -73,7 +73,7 @@ struct OSProgressLoadingView: View {
             VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
                 HStack(spacing: OSMetrics.spacingS) {
                     Image(systemName: Self.symbol(for: stage))
-                        .foregroundStyle(OSColor.inProgress)
+                        .foregroundStyle(brandAccent)
                         .accessibilityHidden(true)
                     Text(stage.label)
                         .font(.subheadline.weight(.semibold))
@@ -107,13 +107,13 @@ struct OSProgressLoadingView: View {
     private var progressBar: some View {
         if let fraction = counts.fraction {
             ProgressView(value: fraction)
-                .tint(OSColor.inProgress)
+                .tint(brandAccent)
                 .accessibilityLabel("Transfer progress")
                 .accessibilityValue("\(counts.processed) of \(counts.total) songs processed")
         } else {
             ProgressView()
                 .progressViewStyle(.linear)
-                .tint(OSColor.inProgress)
+                .tint(brandAccent)
                 .accessibilityLabel(stage.label)
         }
     }
@@ -191,6 +191,26 @@ struct OSProgressLoadingView: View {
                         .accessibilityLabel("\(filter.title), \(filter.count(in: counts)) songs")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
+                    // Follow lives here as a chip, not in the bottom bar, so that bar
+                    // holds at most two actions and fits at 320 pt.
+                    let follows = coordinator.followsActive
+                    Button {
+                        coordinator.followsActive.toggle()
+                    } label: {
+                        HStack(spacing: OSMetrics.spacingXS) {
+                            Image(systemName: "scope")
+                            Text("Follow")
+                        }
+                        .font(.footnote.weight(follows ? .semibold : .regular))
+                        .padding(.horizontal, OSMetrics.spacingM)
+                        .padding(.vertical, 7)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .osGlassCapsule(interactive: true, tint: follows ? brandAccent.opacity(0.35) : nil)
+                    .accessibilityLabel("Follow the song being processed")
+                    .accessibilityHint("Scrolls the queue to the active song automatically")
+                    .accessibilityAddTraits(follows ? .isSelected : [])
                 }
                 .padding(.horizontal, OSMetrics.spacingL)
                 .padding(.vertical, OSMetrics.spacingXS)
@@ -250,14 +270,6 @@ struct OSProgressLoadingView: View {
 
     private var controls: some View {
         HStack(spacing: OSMetrics.spacingM) {
-            Toggle(isOn: $coordinator.followsActive) {
-                Label("Follow", systemImage: "scope")
-            }
-            .toggleStyle(.button)
-            .osGlassButton()
-            .accessibilityLabel("Follow the song being processed")
-            .accessibilityHint("Scrolls the queue to the active song automatically")
-
             if counts.failed > 0 {
                 Button {
                     Task { await coordinator.retryFailed() }

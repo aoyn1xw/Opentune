@@ -94,8 +94,8 @@ struct OSTransferFinishedView: View {
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: result.outcome.symbolName)
                     .font(.largeTitle.bold())
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, result.outcome.color)
+                    .foregroundStyle(result.outcome.color)
+                    .background(Circle().fill(OSColor.cardBackground))
                     .background(Circle().fill(OSColor.groupedBackground).padding(-3))
                     .accessibilityHidden(true)
             }
@@ -144,8 +144,6 @@ struct OSTransferFinishedView: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             OSSectionHeader(title: "Transfer Summary")
-            summaryRow("Source songs", "\(result.totalTracks)")
-            summaryRow("Transferred", "\(result.transferredTracks.count)")
             if !result.failedTracks.isEmpty {
                 summaryRow("Failed", "\(result.failedTracks.count)")
             }
