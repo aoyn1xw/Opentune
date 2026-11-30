@@ -1,88 +1,70 @@
 import Foundation
 
-/** One listen: a song that played long enough to count. */
-public struct PlayRecord: Codable, Hashable, Sendable {
-    public var song: Song
-    public var playedAt: Date
-}
-
-/** A playlist made on the phone. */
-public struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
-    public var id: String
-    public var name: String
-    public var songs: [Song]
-    public var createdAt: Date
-
-    /** Up to four different covers, for the playlist's tile. */
-    public var covers: [String] {
-        var seen = Set<String>()
-        return songs.compactMap(\.thumbnailUrl).filter { seen.insert($0).inserted }.prefix(4).map { $0 }
-    }
-}
-
-/** An album or YouTube Music playlist kept in the library with the heart on its page. */
-public struct SavedCollection: Codable, Hashable, Identifiable, Sendable {
-    public var browseId: String
-    public var title: String
-    public var subtitle: String
-    public var thumbnailUrl: String?
-    public var savedAt: Date
-
-    public var id: String { browseId }
-
-    public init(browseId: String, title: String, subtitle: String, thumbnailUrl: String?, savedAt: Date = Date()) {
-        self.browseId = browseId
-        self.title = title
-        self.subtitle = subtitle
-        self.thumbnailUrl = thumbnailUrl
-        self.savedAt = savedAt
-    }
-}
-
-/** A song saved for listening offline: its file sits in the downloads folder under [fileName]. */
-public struct DownloadedSong: Codable, Hashable, Identifiable, Sendable {
-    public var song: Song
-    public var fileName: String
-    public var bytes: Int64
-    public var loudnessDb: Double?
-    public var savedAt: Date
-
-    public var id: String { song.videoId }
-
-    public init(song: Song, fileName: String, bytes: Int64, loudnessDb: Double?, savedAt: Date = Date()) {
-        self.song = song
-        self.fileName = fileName
-        self.bytes = bytes
-        self.loudnessDb = loudnessDb
-        self.savedAt = savedAt
-    }
-}
-
 /**
- * Liked songs, playlists, saved albums, downloads, recent searches and
- * listening history, kept on the phone in one JSON file, the way the Android
- * app keeps them. Nothing leaves the device.
+ * Liked songs, playlists, saved albums, downloads, recent searches,
+ * listening history, smart playlists, EQ presets, and session state,
+ * kept on the phone in one JSON file. Nothing leaves the device.
  */
 public final class LibraryStore: @unchecked Sendable {
+    public static let currentSchemaVersion = 2
+
     struct Document: Codable {
+        var schemaVersion: Int = LibraryStore.currentSchemaVersion
         var liked: [Song] = []
         var history: [PlayRecord] = []
         var playlists: [LocalPlaylist] = []
         var saved: [SavedCollection] = []
         var downloads: [DownloadedSong] = []
         var searches: [String] = []
+        var skips: [SkipRecord] = []
+        var folders: [PlaylistFolder] = []
+        var smartPlaylists: [SmartPlaylist] = []
+        var equalizerPresets: [EqualizerPreset] = []
+        var playbackSession: PlaybackSessionState?
+        var lyricOffsets: [String: Int64] = [:]
+        var importedTracks: [Song] = []
+        var songAddedDates: [String: Date] = [:]
 
         init() {}
 
-        // A library from before playlists and downloads has only the first two; the rest start empty.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
             liked = try c.decodeIfPresent([Song].self, forKey: .liked) ?? []
             history = try c.decodeIfPresent([PlayRecord].self, forKey: .history) ?? []
             playlists = try c.decodeIfPresent([LocalPlaylist].self, forKey: .playlists) ?? []
             saved = try c.decodeIfPresent([SavedCollection].self, forKey: .saved) ?? []
             downloads = try c.decodeIfPresent([DownloadedSong].self, forKey: .downloads) ?? []
             searches = try c.decodeIfPresent([String].self, forKey: .searches) ?? []
+            skips = try c.decodeIfPresent([SkipRecord].self, forKey: .skips) ?? []
+            folders = try c.decodeIfPresent([PlaylistFolder].self, forKey: .folders) ?? []
+            smartPlaylists = try c.decodeIfPresent([SmartPlaylist].self, forKey: .smartPlaylists) ?? []
+            equalizerPresets = try c.decodeIfPresent([EqualizerPreset].self, forKey: .equalizerPresets) ?? []
+            playbackSession = try c.decodeIfPresent(PlaybackSessionState.self, forKey: .playbackSession)
+            lyricOffsets = try c.decodeIfPresent([String: Int64].self, forKey: .lyricOffsets) ?? [:]
+            importedTracks = try c.decodeIfPresent([Song].self, forKey: .importedTracks) ?? []
+            songAddedDates = try c.decodeIfPresent([String: Date].self, forKey: .songAddedDates) ?? [:]
+
+            if decodedVersion < LibraryStore.currentSchemaVersion {
+                migrate(from: decodedVersion)
+            } else {
+                schemaVersion = decodedVersion
+            }
+        }
+
+        private mutating func migrate(from oldVersion: Int) {
+            if oldVersion < 2 {
+                // Backfill songAddedDates from downloads and playlists where available.
+                for d in downloads where songAddedDates[d.song.videoId] == nil {
+                    songAddedDates[d.song.videoId] = d.savedAt
+                }
+                for p in playlists {
+                    for s in p.songs where songAddedDates[s.videoId] == nil {
+                        songAddedDates[s.videoId] = p.createdAt
+                    }
+                }
+            }
+            schemaVersion = LibraryStore.currentSchemaVersion
         }
     }
 
@@ -92,6 +74,8 @@ public final class LibraryStore: @unchecked Sendable {
 
     /** How many plays history keeps. */
     public static let historyLimit = 500
+    /** How many skips history keeps. */
+    public static let skipLimit = 500
     /** How many recent searches are kept. */
     public static let searchLimit = 20
 
@@ -110,12 +94,23 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    public var schemaVersion: Int { queue.sync { doc.schemaVersion } }
     public var liked: [Song] { queue.sync { doc.liked } }
     public var history: [PlayRecord] { queue.sync { doc.history } }
     public var playlists: [LocalPlaylist] { queue.sync { doc.playlists } }
     public var saved: [SavedCollection] { queue.sync { doc.saved } }
     public var downloads: [DownloadedSong] { queue.sync { doc.downloads } }
     public var searches: [String] { queue.sync { doc.searches } }
+    public var skips: [SkipRecord] { queue.sync { doc.skips } }
+    public var folders: [PlaylistFolder] { queue.sync { doc.folders } }
+    public var smartPlaylists: [SmartPlaylist] { queue.sync { doc.smartPlaylists } }
+    public var importedTracks: [Song] { queue.sync { doc.importedTracks } }
+
+    public var equalizerPresets: [EqualizerPreset] {
+        queue.sync { EqualizerPreset.builtInPresets + doc.equalizerPresets }
+    }
+
+    // MARK: Likes & History
 
     public func isLiked(_ videoId: String) -> Bool { queue.sync { doc.liked.contains { $0.videoId == videoId } } }
 
@@ -129,19 +124,49 @@ public final class LibraryStore: @unchecked Sendable {
                 return false
             }
             doc.liked.insert(song, at: 0)
+            recordAddedIfNeeded(song.videoId)
             save()
             return true
         }
     }
 
-    public func recordPlay(_ song: Song, at date: Date = Date()) {
+    public func recordPlay(
+        _ song: Song,
+        at date: Date = Date(),
+        durationListenedMs: Int64? = nil,
+        completed: Bool? = nil
+    ) {
         queue.sync {
             // Played again soon after: one listen, moved to the top.
             doc.history.removeAll { $0.song.videoId == song.videoId && date.timeIntervalSince($0.playedAt) < 600 }
-            doc.history.insert(PlayRecord(song: song, playedAt: date), at: 0)
+            doc.history.insert(
+                PlayRecord(song: song, playedAt: date, durationListenedMs: durationListenedMs, completed: completed),
+                at: 0
+            )
             if doc.history.count > Self.historyLimit { doc.history.removeLast(doc.history.count - Self.historyLimit) }
+            recordAddedIfNeeded(song.videoId, at: date)
             save()
         }
+    }
+
+    public func recordSkip(_ song: Song, at positionMs: Int64, date: Date = Date()) {
+        queue.sync {
+            doc.skips.insert(SkipRecord(videoId: song.videoId, skippedAt: date, positionMs: positionMs), at: 0)
+            if doc.skips.count > Self.skipLimit { doc.skips.removeLast(doc.skips.count - Self.skipLimit) }
+            save()
+        }
+    }
+
+    public func playCount(for videoId: String) -> Int {
+        queue.sync { doc.history.filter { $0.song.videoId == videoId }.count }
+    }
+
+    public func skipCount(for videoId: String) -> Int {
+        queue.sync { doc.skips.filter { $0.videoId == videoId }.count }
+    }
+
+    public func dateAdded(for videoId: String) -> Date? {
+        queue.sync { doc.songAddedDates[videoId] }
     }
 
     /** Recent distinct songs, newest first. */
@@ -157,7 +182,28 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Playlists
+    /** All unique songs across liked, playlists, downloads, imported tracks, and history. */
+    public func allLibrarySongs() -> [Song] {
+        queue.sync { collectAllLibrarySongsLocked() }
+    }
+
+    private func collectAllLibrarySongsLocked() -> [Song] {
+        var seen = Set<String>()
+        var result: [Song] = []
+        func appendUnique(_ song: Song) {
+            if seen.insert(song.videoId).inserted {
+                result.append(song)
+            }
+        }
+        doc.liked.forEach(appendUnique)
+        doc.importedTracks.forEach(appendUnique)
+        doc.downloads.map(\.song).forEach(appendUnique)
+        doc.playlists.flatMap(\.songs).forEach(appendUnique)
+        doc.history.map(\.song).forEach(appendUnique)
+        return result
+    }
+
+    // MARK: Playlists & Folders
 
     /** A new, empty playlist at the top of the list; its id is returned. */
     @discardableResult
@@ -177,6 +223,41 @@ public final class LibraryStore: @unchecked Sendable {
         editPlaylist(id) { $0.name = clean }
     }
 
+    public func setPlaylistDescription(_ id: String, description: String?) {
+        let clean = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        editPlaylist(id) { $0.description = (clean?.isEmpty == false) ? clean : nil }
+    }
+
+    public func setPlaylistArtwork(_ id: String, path: String?) {
+        editPlaylist(id) { $0.customArtworkPath = path }
+    }
+
+    public func movePlaylist(_ playlistId: String, toFolder folderId: String?) {
+        editPlaylist(playlistId) { $0.folderId = folderId }
+    }
+
+    @discardableResult
+    public func duplicatePlaylist(_ id: String, newName: String? = nil, at date: Date = Date()) -> String? {
+        queue.sync {
+            guard let source = doc.playlists.first(where: { $0.id == id }) else { return nil }
+            let newId = "pl-" + UUID().uuidString.prefix(8).lowercased()
+            let cleanName = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = (cleanName?.isEmpty == false) ? cleanName! : "\(source.name) Copy"
+            let copy = LocalPlaylist(
+                id: newId,
+                name: resolvedName,
+                songs: source.songs,
+                createdAt: date,
+                description: source.description,
+                folderId: source.folderId,
+                customArtworkPath: source.customArtworkPath
+            )
+            doc.playlists.insert(copy, at: 0)
+            save()
+            return newId
+        }
+    }
+
     public func deletePlaylist(_ id: String) {
         queue.sync {
             doc.playlists.removeAll { $0.id == id }
@@ -187,13 +268,28 @@ public final class LibraryStore: @unchecked Sendable {
     /** Adds [song] at the end; false when it was already there. */
     @discardableResult
     public func addToPlaylist(_ id: String, _ song: Song) -> Bool {
-        var added = false
-        editPlaylist(id) { p in
-            guard !p.songs.contains(where: { $0.videoId == song.videoId }) else { return }
-            p.songs.append(song)
-            added = true
+        queue.sync {
+            guard let i = doc.playlists.firstIndex(where: { $0.id == id }) else { return false }
+            guard !doc.playlists[i].songs.contains(where: { $0.videoId == song.videoId }) else { return false }
+            doc.playlists[i].songs.append(song)
+            recordAddedIfNeeded(song.videoId)
+            save()
+            return true
         }
-        return added
+    }
+
+    public func containsSong(_ playlistId: String, videoId: String) -> Bool {
+        queue.sync {
+            doc.playlists.first { $0.id == playlistId }?.songs.contains { $0.videoId == videoId } ?? false
+        }
+    }
+
+    public func duplicateTracks(in playlistId: String) -> [Song] {
+        queue.sync {
+            guard let playlist = doc.playlists.first(where: { $0.id == playlistId }) else { return [] }
+            var seen = Set<String>()
+            return playlist.songs.filter { !seen.insert($0.videoId).inserted }
+        }
     }
 
     public func removeFromPlaylist(_ id: String, videoId: String) {
@@ -217,6 +313,214 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    public func createFolder(_ name: String, at date: Date = Date()) -> String {
+        let id = "fld-" + UUID().uuidString.prefix(8).lowercased()
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        queue.sync {
+            doc.folders.insert(PlaylistFolder(id: id, name: clean.isEmpty ? "New folder" : clean, createdAt: date), at: 0)
+            save()
+        }
+        return id
+    }
+
+    public func renameFolder(_ id: String, to name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        queue.sync {
+            guard let i = doc.folders.firstIndex(where: { $0.id == id }) else { return }
+            doc.folders[i].name = clean
+            save()
+        }
+    }
+
+    public func deleteFolder(_ id: String) {
+        queue.sync {
+            doc.folders.removeAll { $0.id == id }
+            for i in doc.playlists.indices where doc.playlists[i].folderId == id {
+                doc.playlists[i].folderId = nil
+            }
+            save()
+        }
+    }
+
+    // MARK: Smart Playlists
+
+    @discardableResult
+    public func createSmartPlaylist(
+        _ name: String,
+        rules: [SmartPlaylistRule],
+        matchAll: Bool = true,
+        at date: Date = Date()
+    ) -> String {
+        let id = "spl-" + UUID().uuidString.prefix(8).lowercased()
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        queue.sync {
+            let sp = SmartPlaylist(
+                id: id,
+                name: clean.isEmpty ? "Smart Playlist" : clean,
+                rules: rules,
+                matchAll: matchAll,
+                createdAt: date
+            )
+            doc.smartPlaylists.insert(sp, at: 0)
+            save()
+        }
+        return id
+    }
+
+    public func updateSmartPlaylist(
+        _ id: String,
+        name: String? = nil,
+        rules: [SmartPlaylistRule]? = nil,
+        matchAll: Bool? = nil
+    ) {
+        queue.sync {
+            guard let i = doc.smartPlaylists.firstIndex(where: { $0.id == id }) else { return }
+            if let name {
+                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { doc.smartPlaylists[i].name = clean }
+            }
+            if let rules { doc.smartPlaylists[i].rules = rules }
+            if let matchAll { doc.smartPlaylists[i].matchAll = matchAll }
+            save()
+        }
+    }
+
+    public func deleteSmartPlaylist(_ id: String) {
+        queue.sync {
+            doc.smartPlaylists.removeAll { $0.id == id }
+            save()
+        }
+    }
+
+    public func evaluate(_ smartPlaylist: SmartPlaylist, now: Date = Date()) -> [Song] {
+        queue.sync {
+            let songs = collectAllLibrarySongsLocked()
+            guard !smartPlaylist.rules.isEmpty else { return songs }
+
+            let likedIds = Set(doc.liked.map(\.videoId))
+            let downloadedIds = Set(doc.downloads.map(\.song.videoId))
+            var playCounts: [String: Int] = [:]
+            var lastPlayedMap: [String: Date] = [:]
+            for record in doc.history {
+                let vid = record.song.videoId
+                playCounts[vid, default: 0] += 1
+                if let existing = lastPlayedMap[vid] {
+                    if record.playedAt > existing { lastPlayedMap[vid] = record.playedAt }
+                } else {
+                    lastPlayedMap[vid] = record.playedAt
+                }
+            }
+            var skipCounts: [String: Int] = [:]
+            for skip in doc.skips {
+                skipCounts[skip.videoId, default: 0] += 1
+            }
+
+            return songs.filter { song in
+                let results = smartPlaylist.rules.map { rule in
+                    matchesRule(
+                        rule,
+                        song: song,
+                        playCount: playCounts[song.videoId] ?? 0,
+                        skipCount: skipCounts[song.videoId] ?? 0,
+                        isLiked: likedIds.contains(song.videoId),
+                        isDownloaded: downloadedIds.contains(song.videoId),
+                        dateAdded: doc.songAddedDates[song.videoId],
+                        lastPlayed: lastPlayedMap[song.videoId],
+                        now: now
+                    )
+                }
+                return smartPlaylist.matchAll ? results.allSatisfy { $0 } : results.contains(true)
+            }
+        }
+    }
+
+    private func matchesRule(
+        _ rule: SmartPlaylistRule,
+        song: Song,
+        playCount: Int,
+        skipCount: Int,
+        isLiked: Bool,
+        isDownloaded: Bool,
+        dateAdded: Date?,
+        lastPlayed: Date?,
+        now: Date
+    ) -> Bool {
+        switch rule.field {
+        case .artist:
+            return matchString(song.artist, comparison: rule.comparison, target: rule.value)
+        case .album:
+            return matchString(song.albumName ?? "", comparison: rule.comparison, target: rule.value)
+        case .genre:
+            return matchString(song.genre ?? "", comparison: rule.comparison, target: rule.value)
+        case .title:
+            return matchString(song.title, comparison: rule.comparison, target: rule.value)
+        case .duration:
+            let seconds = Double(song.durationMs) / 1000.0
+            return matchNumber(seconds, comparison: rule.comparison, target: Double(rule.value) ?? 0)
+        case .playCount:
+            return matchNumber(Double(playCount), comparison: rule.comparison, target: Double(rule.value) ?? 0)
+        case .skipCount:
+            return matchNumber(Double(skipCount), comparison: rule.comparison, target: Double(rule.value) ?? 0)
+        case .releaseYear:
+            guard let year = song.releaseYear else { return false }
+            return matchNumber(Double(year), comparison: rule.comparison, target: Double(rule.value) ?? 0)
+        case .isLiked:
+            return matchBool(isLiked, comparison: rule.comparison)
+        case .isDownloaded:
+            return matchBool(isDownloaded, comparison: rule.comparison)
+        case .dateAdded:
+            return matchDate(dateAdded, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
+        case .lastPlayed:
+            return matchDate(lastPlayed, comparison: rule.comparison, daysValue: Double(rule.value) ?? 0, now: now)
+        }
+    }
+
+    private func matchString(_ actual: String, comparison: SmartPlaylistRule.Comparison, target: String) -> Bool {
+        let a = actual.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch comparison {
+        case .equals: return a.caseInsensitiveCompare(t) == .orderedSame
+        case .notEquals: return a.caseInsensitiveCompare(t) != .orderedSame
+        case .contains: return !t.isEmpty && a.localizedCaseInsensitiveContains(t)
+        case .notContains: return t.isEmpty || !a.localizedCaseInsensitiveContains(t)
+        default: return false
+        }
+    }
+
+    private func matchNumber(_ actual: Double, comparison: SmartPlaylistRule.Comparison, target: Double) -> Bool {
+        switch comparison {
+        case .equals: return actual == target
+        case .notEquals: return actual != target
+        case .greaterThan: return actual > target
+        case .lessThan: return actual < target
+        case .atLeast: return actual >= target
+        case .atMost: return actual <= target
+        default: return false
+        }
+    }
+
+    private func matchBool(_ actual: Bool, comparison: SmartPlaylistRule.Comparison) -> Bool {
+        switch comparison {
+        case .isTrue: return actual
+        case .isFalse: return !actual
+        default: return false
+        }
+    }
+
+    private func matchDate(_ actual: Date?, comparison: SmartPlaylistRule.Comparison, daysValue: Double, now: Date) -> Bool {
+        guard let actual else {
+            return comparison == .olderThanDays
+        }
+        let daysAgo = now.timeIntervalSince(actual) / 86_400.0
+        switch comparison {
+        case .withinDays: return daysAgo >= 0 && daysAgo <= daysValue
+        case .olderThanDays: return daysAgo > daysValue
+        default: return false
+        }
+    }
+
     // MARK: Saved albums and playlists
 
     public func isSaved(_ browseId: String) -> Bool { queue.sync { doc.saved.contains { $0.browseId == browseId } } }
@@ -236,7 +540,7 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    // MARK: Downloads
+    // MARK: Downloads & Imported Tracks
 
     public func download(_ videoId: String) -> DownloadedSong? { queue.sync { doc.downloads.first { $0.song.videoId == videoId } } }
 
@@ -251,6 +555,7 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync {
             doc.downloads.removeAll { $0.song.videoId == d.song.videoId }
             doc.downloads.insert(d, at: 0)
+            recordAddedIfNeeded(d.song.videoId, at: d.savedAt)
             save()
         }
     }
@@ -263,6 +568,162 @@ public final class LibraryStore: @unchecked Sendable {
             }
             doc.downloads.removeAll { $0.song.videoId == videoId }
             save()
+        }
+    }
+
+    public func addImportedTrack(_ song: Song, at date: Date = Date()) {
+        queue.sync {
+            doc.importedTracks.removeAll { $0.videoId == song.videoId }
+            doc.importedTracks.insert(song, at: 0)
+            recordAddedIfNeeded(song.videoId, at: date)
+            save()
+        }
+    }
+
+    public func removeImportedTrack(_ videoId: String) {
+        queue.sync {
+            doc.importedTracks.removeAll { $0.videoId == videoId }
+            save()
+        }
+    }
+
+    // MARK: Equalizer Presets
+
+    public func saveEqualizerPreset(_ preset: EqualizerPreset) {
+        guard !preset.isBuiltIn else { return }
+        queue.sync {
+            doc.equalizerPresets.removeAll { $0.id == preset.id }
+            doc.equalizerPresets.append(preset)
+            save()
+        }
+    }
+
+    public func deleteEqualizerPreset(_ id: String) {
+        queue.sync {
+            doc.equalizerPresets.removeAll { $0.id == id && !$0.isBuiltIn }
+            save()
+        }
+    }
+
+    public func exportEqualizerPreset(_ preset: EqualizerPreset) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(preset)
+    }
+
+    public func importEqualizerPreset(_ data: Data) throws -> EqualizerPreset {
+        var preset = try JSONDecoder().decode(EqualizerPreset.self, from: data)
+        preset.isBuiltIn = false
+        if preset.id.hasPrefix("eq-") || preset.id.isEmpty {
+            preset.id = "eq-custom-" + UUID().uuidString.prefix(8).lowercased()
+        }
+        saveEqualizerPreset(preset)
+        return preset
+    }
+
+    // MARK: Playback Session & Lyric Offsets
+
+    public func saveSession(_ state: PlaybackSessionState) {
+        queue.sync {
+            doc.playbackSession = state
+            save()
+        }
+    }
+
+    public func loadSession() -> PlaybackSessionState? {
+        queue.sync { doc.playbackSession }
+    }
+
+    public func clearSession() {
+        queue.sync {
+            doc.playbackSession = nil
+            save()
+        }
+    }
+
+    public func lyricOffset(for videoId: String) -> Int64 {
+        queue.sync { doc.lyricOffsets[videoId] ?? 0 }
+    }
+
+    public func setLyricOffset(_ offsetMs: Int64, for videoId: String) {
+        queue.sync {
+            if offsetMs == 0 {
+                doc.lyricOffsets.removeValue(forKey: videoId)
+            } else {
+                doc.lyricOffsets[videoId] = offsetMs
+            }
+            save()
+        }
+    }
+
+    // MARK: Backup & Storage Cleanup
+
+    public func exportBackup() -> Data {
+        queue.sync {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return (try? encoder.encode(doc)) ?? Data()
+        }
+    }
+
+    public func importBackup(_ data: Data) throws {
+        let decoded = try JSONDecoder().decode(Document.self, from: data)
+        queue.sync {
+            doc = decoded
+            save()
+        }
+    }
+
+    public func storageUsageBytes() -> Int64 {
+        queue.sync {
+            var total: Int64 = 0
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+               let size = attrs[.size] as? Int64 {
+                total += size
+            }
+            if let files = try? FileManager.default.contentsOfDirectory(
+                at: downloadsFolder,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: .skipsHiddenFiles
+            ) {
+                for url in files {
+                    if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        total += Int64(size)
+                    }
+                }
+            }
+            return total
+        }
+    }
+
+    @discardableResult
+    public func cleanupOrphanedDownloads() -> Int {
+        queue.sync {
+            var removedCount = 0
+            let validFileNames = Set(doc.downloads.map(\.fileName))
+
+            if let files = try? FileManager.default.contentsOfDirectory(
+                at: downloadsFolder,
+                includingPropertiesForKeys: nil,
+                options: .skipsHiddenFiles
+            ) {
+                for url in files where !validFileNames.contains(url.lastPathComponent) {
+                    if (try? FileManager.default.removeItem(at: url)) != nil {
+                        removedCount += 1
+                    }
+                }
+            }
+
+            let beforeCount = doc.downloads.count
+            doc.downloads.removeAll { d in
+                !FileManager.default.fileExists(atPath: downloadsFolder.appendingPathComponent(d.fileName).path)
+            }
+            let missingEntries = beforeCount - doc.downloads.count
+            if missingEntries > 0 {
+                removedCount += missingEntries
+                save()
+            }
+            return removedCount
         }
     }
 
@@ -291,6 +752,12 @@ public final class LibraryStore: @unchecked Sendable {
         queue.sync {
             doc.searches = []
             save()
+        }
+    }
+
+    private func recordAddedIfNeeded(_ videoId: String, at date: Date = Date()) {
+        if doc.songAddedDates[videoId] == nil {
+            doc.songAddedDates[videoId] = date
         }
     }
 

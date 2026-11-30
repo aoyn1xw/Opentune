@@ -1,7 +1,8 @@
+import AVFoundation
 import Foundation
 import OpenTuneCore
 
-/** Likes, playlists, saved albums, downloads and history for the screens, on top of the core's store. */
+/** Likes, playlists, saved albums, downloads, smart playlists, local imports, and analytics on top of `LibraryStore`. */
 @MainActor
 final class Library: ObservableObject {
     @Published private(set) var liked: [Song] = []
@@ -11,20 +12,44 @@ final class Library: ObservableObject {
     @Published private(set) var saved: [SavedCollection] = []
     @Published private(set) var downloads: [DownloadedSong] = []
     @Published private(set) var searches: [String] = []
+    @Published private(set) var smartPlaylists: [SmartPlaylist] = []
+    @Published private(set) var folders: [PlaylistFolder] = []
+    @Published private(set) var equalizerPresets: [EqualizerPreset] = []
+    @Published private(set) var importedTracks: [Song] = []
+    @Published private(set) var allLibrarySongs: [Song] = []
+    @Published private(set) var automaticCollections: [AutomaticCollection] = []
+    @Published private(set) var intelligentMixes: [IntelligentMix] = []
+    @Published private(set) var listeningStats: ListeningStats
+
     /** Songs being saved now, with how far along each is, 0 to 1. */
     @Published private(set) var downloading: [String: Double] = [:]
     /** The last download that failed, for a message. */
     @Published var downloadError: String?
 
     private let store: LibraryStore
+    private let importedDirectory: URL
+    private let importedArtworkDirectory: URL
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var waiting: [Song] = []
 
     init() {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OpenTune")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("OpenTune", isDirectory: true)
         store = LibraryStore(directory: dir)
+        importedDirectory = dir.appendingPathComponent("Imported", isDirectory: true)
+        importedArtworkDirectory = importedDirectory.appendingPathComponent("Artwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: importedDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: importedArtworkDirectory, withIntermediateDirectories: true)
+
+        listeningStats = AnalyticsEngine.computeStats(from: store)
         refresh()
+
+        Task {
+            await NetworkMonitor.shared.start()
+        }
     }
+
+    // MARK: - Likes & History
 
     func isLiked(_ song: Song) -> Bool { liked.contains { $0.videoId == song.videoId } }
 
@@ -33,9 +58,22 @@ final class Library: ObservableObject {
         refresh()
     }
 
-    func recordPlay(_ song: Song) {
-        store.recordPlay(song)
+    func recordPlay(_ song: Song, durationListenedMs: Int64? = nil, completed: Bool? = nil) {
+        store.recordPlay(song, durationListenedMs: durationListenedMs, completed: completed)
         refresh()
+    }
+
+    func recordSkip(_ song: Song, at positionMs: Int64) {
+        store.recordSkip(song, at: positionMs)
+        refresh()
+    }
+
+    func playCount(for videoId: String) -> Int {
+        store.playCount(for: videoId)
+    }
+
+    func dateAdded(for videoId: String) -> Date? {
+        store.dateAdded(for: videoId)
     }
 
     func clearHistory() {
@@ -45,7 +83,7 @@ final class Library: ObservableObject {
 
     var history: [PlayRecord] { store.history }
 
-    // MARK: Playlists
+    // MARK: - Playlists & Folders
 
     @discardableResult
     func createPlaylist(_ name: String, with song: Song? = nil) -> String {
@@ -63,6 +101,22 @@ final class Library: ObservableObject {
     func deletePlaylist(_ id: String) {
         store.deletePlaylist(id)
         refresh()
+    }
+
+    @discardableResult
+    func duplicatePlaylist(_ id: String, newName: String? = nil) -> String? {
+        let copyId = store.duplicatePlaylist(id, newName: newName)
+        refresh()
+        return copyId
+    }
+
+    func setPlaylistDescription(_ id: String, description: String?) {
+        store.setPlaylistDescription(id, description: description)
+        refresh()
+    }
+
+    func duplicateTracks(in playlistId: String) -> [Song] {
+        store.duplicateTracks(in: playlistId)
     }
 
     @discardableResult
@@ -84,7 +138,52 @@ final class Library: ObservableObject {
 
     func playlist(_ id: String) -> LocalPlaylist? { playlists.first { $0.id == id } }
 
-    // MARK: Saved albums and playlists
+    @discardableResult
+    func createFolder(_ name: String) -> String {
+        let id = store.createFolder(name)
+        refresh()
+        return id
+    }
+
+    func renameFolder(_ id: String, to name: String) {
+        store.renameFolder(id, to: name)
+        refresh()
+    }
+
+    func deleteFolder(_ id: String) {
+        store.deleteFolder(id)
+        refresh()
+    }
+
+    func movePlaylist(_ playlistId: String, toFolder folderId: String?) {
+        store.movePlaylist(playlistId, toFolder: folderId)
+        refresh()
+    }
+
+    // MARK: - Smart Playlists
+
+    @discardableResult
+    func createSmartPlaylist(name: String, rules: [SmartPlaylistRule], matchAll: Bool = true) -> String {
+        let id = store.createSmartPlaylist(name, rules: rules, matchAll: matchAll)
+        refresh()
+        return id
+    }
+
+    func updateSmartPlaylist(_ playlist: SmartPlaylist) {
+        store.updateSmartPlaylist(playlist.id, name: playlist.name, rules: playlist.rules, matchAll: playlist.matchAll)
+        refresh()
+    }
+
+    func deleteSmartPlaylist(_ id: String) {
+        store.deleteSmartPlaylist(id)
+        refresh()
+    }
+
+    func evaluateSmartPlaylist(_ playlist: SmartPlaylist) -> [Song] {
+        store.evaluate(playlist)
+    }
+
+    // MARK: - Saved Albums & Playlists
 
     func isSaved(_ browseId: String) -> Bool { saved.contains { $0.browseId == browseId } }
 
@@ -93,19 +192,28 @@ final class Library: ObservableObject {
         refresh()
     }
 
-    // MARK: Downloads
+    // MARK: - Downloads & Offline
 
     func isDownloaded(_ song: Song) -> Bool { downloads.contains { $0.song.videoId == song.videoId } }
 
-    /** The saved file and its loudness, for playing without the network. */
+    /** The saved file (or local imported file) and its loudness, for playing without the network. */
     func offline(_ videoId: String) -> (url: URL, loudnessDb: Double?)? {
-        guard let url = store.downloadedFile(videoId) else { return nil }
-        return (url, store.download(videoId)?.loudnessDb)
+        if let url = store.downloadedFile(videoId) {
+            return (url, store.download(videoId)?.loudnessDb)
+        }
+        if let imported = importedTracks.first(where: { $0.videoId == videoId }),
+           let fileName = imported.localFileName {
+            let url = importedDirectory.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return (url, nil)
+            }
+        }
+        return nil
     }
 
     /** Queues [song] to be saved; two download at a time, the rest wait their turn. */
     func download(_ song: Song) {
-        guard !isDownloaded(song), downloading[song.videoId] == nil else { return }
+        guard !song.isLocalTrack, !isDownloaded(song), downloading[song.videoId] == nil else { return }
         downloading[song.videoId] = 0
         waiting.append(song)
         startDownloads()
@@ -118,6 +226,18 @@ final class Library: ObservableObject {
             downloadTasks[id] = Task { [weak self] in
                 guard let self else { return }
                 do {
+                    if UserDefaults.standard.bool(forKey: "downloads.wifiOnly") {
+                        let isWiFi = await NetworkMonitor.shared.isWiFi
+                        if !isWiFi {
+                            self.downloadError = "Wi-Fi only downloads is enabled. Connect to Wi-Fi to save “\(song.title)”."
+                            self.downloadTasks[id] = nil
+                            self.downloading[id] = nil
+                            self.refresh()
+                            self.startDownloads()
+                            return
+                        }
+                    }
+
                     let stream = try await Innertube.shared.stream(id)
                     let ext = (stream.mimeType ?? "").contains("mp4") ? "m4a" : "audio"
                     let name = id + "." + ext
@@ -159,7 +279,151 @@ final class Library: ObservableObject {
 
     var downloadedBytes: Int64 { downloads.reduce(0) { $0 + $1.bytes } }
 
-    // MARK: Recent searches
+    // MARK: - Local Audio Import
+
+    @discardableResult
+    func importLocalAudio(from url: URL) async throws -> Song {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
+
+        let ext = url.pathExtension.isEmpty ? "m4a" : url.pathExtension
+        let fileId = UUID().uuidString.prefix(8).lowercased()
+        let fileName = "local-\(fileId).\(ext)"
+        let destURL = importedDirectory.appendingPathComponent(fileName)
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.copyItem(at: url, to: destURL)
+
+        let asset = AVURLAsset(url: destURL)
+        let metadata = (try? await asset.load(.commonMetadata)) ?? []
+        let duration = try? await asset.load(.duration)
+        let seconds = duration.map { CMTimeGetSeconds($0) } ?? 0
+        let durationText: String? = (seconds.isFinite && seconds > 0) ? Self.formatDuration(seconds) : nil
+
+        var title = url.deletingPathExtension().lastPathComponent
+        var artist = "Unknown Artist"
+        var albumName: String?
+        var thumbnailUrl: String?
+
+        for item in metadata {
+            guard let key = item.commonKey else { continue }
+            switch key {
+            case .commonKeyTitle:
+                if let value = try? await item.load(.stringValue) {
+                    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { title = clean }
+                }
+            case .commonKeyArtist:
+                if let value = try? await item.load(.stringValue) {
+                    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { artist = clean }
+                }
+            case .commonKeyAlbumName:
+                if let value = try? await item.load(.stringValue) {
+                    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { albumName = clean }
+                }
+            case .commonKeyArtwork:
+                if let data = try? await item.load(.dataValue), !data.isEmpty {
+                    let artURL = importedArtworkDirectory.appendingPathComponent("local-\(fileId).jpg")
+                    if (try? data.write(to: artURL)) != nil {
+                        thumbnailUrl = artURL.absoluteString
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        let song = Song(
+            videoId: "local-\(fileId)",
+            title: title,
+            artist: artist,
+            thumbnailUrl: thumbnailUrl,
+            durationText: durationText,
+            albumName: albumName,
+            localFileName: fileName
+        )
+        store.addImportedTrack(song)
+        refresh()
+        return song
+    }
+
+    func removeImportedTrack(_ videoId: String) {
+        if let track = importedTracks.first(where: { $0.videoId == videoId }),
+           let fileName = track.localFileName {
+            try? FileManager.default.removeItem(at: importedDirectory.appendingPathComponent(fileName))
+        }
+        let artURL = importedArtworkDirectory.appendingPathComponent("\(videoId).jpg")
+        try? FileManager.default.removeItem(at: artURL)
+        store.removeImportedTrack(videoId)
+        refresh()
+    }
+
+    // MARK: - Equalizer Presets
+
+    func saveEqualizerPreset(_ preset: EqualizerPreset) {
+        store.saveEqualizerPreset(preset)
+        refresh()
+    }
+
+    func deleteEqualizerPreset(_ id: String) {
+        store.deleteEqualizerPreset(id)
+        refresh()
+    }
+
+    func exportEqualizerPreset(_ preset: EqualizerPreset) -> Data? {
+        try? store.exportEqualizerPreset(preset)
+    }
+
+    func importEqualizerPreset(_ data: Data) throws -> EqualizerPreset {
+        let preset = try store.importEqualizerPreset(data)
+        refresh()
+        return preset
+    }
+
+    // MARK: - Lyric Offsets & Session State
+
+    func lyricOffset(for videoId: String) -> Int64 {
+        store.lyricOffset(for: videoId)
+    }
+
+    func setLyricOffset(_ offsetMs: Int64, for videoId: String) {
+        store.setLyricOffset(offsetMs, for: videoId)
+    }
+
+    func saveSession(_ state: PlaybackSessionState) {
+        store.saveSession(state)
+    }
+
+    func loadSession() -> PlaybackSessionState? {
+        store.loadSession()
+    }
+
+    // MARK: - Backup & Storage Management
+
+    func exportBackup() -> Data {
+        store.exportBackup()
+    }
+
+    func importBackup(_ data: Data) throws {
+        try store.importBackup(data)
+        refresh()
+    }
+
+    var storageUsageBytes: Int64 {
+        store.storageUsageBytes() + directoryBytes(at: importedDirectory)
+    }
+
+    func cleanupStorage() {
+        store.cleanupOrphanedDownloads()
+        refresh()
+    }
+
+    // MARK: - Recent Searches
 
     func recordSearch(_ query: String) {
         store.recordSearch(query)
@@ -176,6 +440,8 @@ final class Library: ObservableObject {
         refresh()
     }
 
+    // MARK: - Helpers
+
     private func refresh() {
         liked = store.liked
         recent = store.recentSongs(limit: 20)
@@ -184,5 +450,38 @@ final class Library: ObservableObject {
         saved = store.saved
         downloads = store.downloads
         searches = store.searches
+        smartPlaylists = store.smartPlaylists
+        folders = store.folders
+        equalizerPresets = store.equalizerPresets
+        importedTracks = store.importedTracks
+        allLibrarySongs = store.allLibrarySongs()
+        automaticCollections = RecommendationEngine.generateCollections(from: store)
+        intelligentMixes = RecommendationEngine.generateMixes(from: store)
+        listeningStats = AnalyticsEngine.computeStats(from: store)
+        AppPlaybackBridge.shared.syncWidgetSnapshot()
+        SpotlightIndexer.shared.indexLibrary(self)
+    }
+
+    private func directoryBytes(at url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    private static func formatDuration(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }

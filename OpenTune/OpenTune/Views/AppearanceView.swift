@@ -1,54 +1,537 @@
+import OpenTuneCore
 import SwiftUI
 
-/** Local appearance preferences; shared by the app and its player. */
+/** Complete Settings screen for OpenTune (keeps `AppearanceView` symbol for existing navigation links). */
 struct AppearanceView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+
+    // General
+    @AppStorage("general.language") private var language = Locale.current.language.languageCode?.identifier ?? "en"
+    @AppStorage("general.region") private var region = Locale.current.region?.identifier ?? "US"
+    @AppStorage("general.startupTab") private var startupTab = AppTab.home.rawValue
+    @AppStorage("general.restoreSession") private var restoreSession = true
+
+    // Appearance
+    @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "dark"
+    @AppStorage(AppTheme.accentStorageKey) private var accentPresetRaw = AppTheme.AccentPreset.crimson.rawValue
+    @AppStorage("appearance.artworkColors") private var artworkColors = true
+    @AppStorage("appearance.animatedBackgrounds") private var animatedBackgrounds = true
+    @AppStorage(Haptics.enabledKey) private var hapticsEnabled = true
+    @AppStorage("appearance.libraryLayout") private var libraryLayout = "list"
+    @AppStorage("appearance.lyricsSize") private var lyricsSize = "standard"
     @AppStorage("appearance.font") private var font = "system"
     @AppStorage("appearance.weight") private var weight = "medium"
-    @AppStorage("player.background") private var background = "artwork"
+    @AppStorage("player.background") private var playerBackground = "artwork"
     @AppStorage("player.lyricsPreview") private var lyricsPreview = true
+
+    // Playback & Audio
+    @AppStorage("player.crossfadeDuration") private var crossfadeDuration: Double = 0
+    @AppStorage("player.loudnessNormalization") private var loudnessNormalization = true
+    @AppStorage("player.defaultSleepMinutes") private var defaultSleepMinutes = 0
+    @AppStorage("audio.wifiQuality") private var wifiQuality = "high"
+    @AppStorage("audio.cellularQuality") private var cellularQuality = "medium"
+
+    // Downloads & Discovery
+    @AppStorage("downloads.wifiOnly") private var wifiOnlyDownloads = false
+    @AppStorage("discovery.personalizationEnabled") private var personalizationEnabled = true
+
+    // UI State
+    @State private var showAudioSettings = false
+    @State private var storageBytes: Int64 = 0
+    @State private var cleanupMessage: String?
+    @State private var exportURL: URL?
+    @State private var confirmClearDownloads = false
+    @State private var confirmResetProfile = false
+    @State private var confirmClearHistory = false
+    @State private var confirmClearSearches = false
+    @State private var confirmResetAll = false
+
+    private let languages: [(code: String, name: String)] = [
+        ("en", "English"),
+        ("es", "Español"),
+        ("fr", "Français"),
+        ("de", "Deutsch"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
+        ("pt", "Português")
+    ]
+
+    private let regions: [(code: String, name: String)] = [
+        ("US", "United States"),
+        ("GB", "United Kingdom"),
+        ("CA", "Canada"),
+        ("AU", "Australia"),
+        ("DE", "Germany"),
+        ("FR", "France"),
+        ("JP", "Japan"),
+        ("KR", "South Korea"),
+        ("BR", "Brazil")
+    ]
+
+    private var storeDirectory: URL {
+        FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("OpenTune")
+    }
 
     var body: some View {
         Form {
-            Section("Fonts & readability") {
-                Picker("Font", selection: $font) {
-                    Text("System sans").tag("system")
-                    Text("Rounded").tag("rounded")
-                    Text("Serif").tag("serif")
-                    Text("Monospace").tag("monospaced")
+            generalSection
+            appearanceSection
+            playbackSection
+            audioSection
+            downloadsSection
+            discoverySection
+            privacySection
+            aboutSection
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showAudioSettings) {
+            AudioSettingsSheet()
+        }
+        .sheet(item: Binding(
+            get: { exportURL.map { ExportFile(url: $0) } },
+            set: { if $0 == nil { exportURL = nil } }
+        )) { item in
+            ShareSheet(items: [item.url])
+        }
+        .confirmationDialog("Clear all downloaded songs?", isPresented: $confirmClearDownloads, titleVisibility: .visible) {
+            Button("Clear Downloads", role: .destructive) {
+                for download in library.downloads {
+                    library.removeDownload(download.song.videoId)
                 }
-                Picker("Text weight", selection: $weight) {
-                    Text("Regular").tag("regular")
-                    Text("Medium").tag("medium")
-                    Text("Bold").tag("bold")
-                }
-                Text("OpenTune").font(.system(size: 28, weight: chosenWeight, design: chosenDesign))
-            }
-            Section("Player") {
-                Picker("Background", selection: $background) {
-                    Text("Artwork blur").tag("artwork")
-                    Text("Gradient").tag("gradient")
-                    Text("AMOLED black").tag("amoled")
-                }
-                Toggle("Lyrics preview", isOn: $lyricsPreview)
+                refreshStorage()
             }
         }
-        .navigationTitle("Appearance")
+        .confirmationDialog("Reset recommendation & skip profile?", isPresented: $confirmResetProfile, titleVisibility: .visible) {
+            Button("Reset Profile", role: .destructive) {
+                library.clearHistory()
+                refreshStorage()
+            }
+        } message: {
+            Text("This clears listening signals used for personalized mixes and recommendations.")
+        }
+        .confirmationDialog("Clear listening history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) {
+                library.clearHistory()
+            }
+        }
+        .confirmationDialog("Clear recent searches?", isPresented: $confirmClearSearches, titleVisibility: .visible) {
+            Button("Clear Searches", role: .destructive) {
+                library.clearSearches()
+            }
+        }
+        .confirmationDialog("Reset all OpenTune data?", isPresented: $confirmResetAll, titleVisibility: .visible) {
+            Button("Reset Everything", role: .destructive) {
+                resetAllData()
+            }
+        } message: {
+            Text("This deletes your listening history, recent searches, downloads, and resets preferences to defaults.")
+        }
+        .task {
+            refreshStorage()
+        }
     }
 
-    private var chosenDesign: Font.Design { appFontDesign(font) }
-    private var chosenWeight: Font.Weight { textWeight(weight) }
+    // MARK: - Sections
+
+    private var generalSection: some View {
+        Section("General") {
+            Picker("Language", selection: $language) {
+                ForEach(languages, id: \.code) { item in
+                    Text(item.name).tag(item.code)
+                }
+            }
+            .onChange(of: language) { newLang in
+                Task { await Innertube.shared.setLocale(language: newLang, region: region) }
+            }
+
+            Picker("Region", selection: $region) {
+                ForEach(regions, id: \.code) { item in
+                    Text(item.name).tag(item.code)
+                }
+            }
+            .onChange(of: region) { newRegion in
+                Task { await Innertube.shared.setLocale(language: language, region: newRegion) }
+            }
+
+            Picker("Startup tab", selection: $startupTab) {
+                ForEach(AppTab.allCases) { tab in
+                    Text(tab.title).tag(tab.rawValue)
+                }
+            }
+
+            Toggle("Restore playback session", isOn: $restoreSession)
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            Picker("Theme", selection: $colorSchemeSetting) {
+                Text("System").tag("system")
+                Text("Light").tag("light")
+                Text("Dark").tag("dark")
+            }
+
+            Picker("Accent color", selection: $accentPresetRaw) {
+                ForEach(AppTheme.AccentPreset.allCases) { preset in
+                    Label {
+                        Text(preset.displayName)
+                    } icon: {
+                        Image(systemName: "circle.fill")
+                            .foregroundStyle(preset.color)
+                    }
+                    .tag(preset.rawValue)
+                }
+            }
+
+            Toggle("Artwork-based colors", isOn: $artworkColors)
+            Toggle("Animated backgrounds", isOn: $animatedBackgrounds)
+            Toggle("Haptic feedback", isOn: $hapticsEnabled)
+
+            Picker("Library layout", selection: $libraryLayout) {
+                Text("List").tag("list")
+                Text("Grid").tag("grid")
+            }
+
+            Picker("Player background", selection: $playerBackground) {
+                Text("Artwork blur").tag("artwork")
+                Text("Gradient").tag("gradient")
+                Text("AMOLED black").tag("amoled")
+            }
+
+            Picker("Lyrics text size", selection: $lyricsSize) {
+                Text("Compact").tag("compact")
+                Text("Standard").tag("standard")
+                Text("Large").tag("large")
+            }
+
+            Toggle("Lyrics preview", isOn: $lyricsPreview)
+
+            Picker("Font", selection: $font) {
+                Text("System sans").tag("system")
+                Text("Rounded").tag("rounded")
+                Text("Serif").tag("serif")
+                Text("Monospace").tag("monospaced")
+            }
+
+            Picker("Text weight", selection: $weight) {
+                Text("Regular").tag("regular")
+                Text("Medium").tag("medium")
+                Text("Bold").tag("bold")
+            }
+        }
+    }
+
+    private var playbackSection: some View {
+        Section("Playback") {
+            Toggle("Autoplay similar songs", isOn: $player.autoplay)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Crossfade")
+                    Spacer()
+                    Text(crossfadeDuration == 0 ? "Off" : "\(Int(crossfadeDuration))s")
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                Slider(value: $crossfadeDuration, in: 0...12, step: 1)
+            }
+
+            Toggle("Loudness normalization", isOn: $loudnessNormalization)
+
+            Picker("Default sleep timer", selection: $defaultSleepMinutes) {
+                Text("Off").tag(0)
+                Text("15 minutes").tag(15)
+                Text("30 minutes").tag(30)
+                Text("45 minutes").tag(45)
+                Text("60 minutes").tag(60)
+            }
+        }
+    }
+
+    private var audioSection: some View {
+        Section("Audio") {
+            Button {
+                showAudioSettings = true
+            } label: {
+                HStack {
+                    Label("Equalizer & Audio Effects", systemImage: "slider.vertical.3")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Playback speed")
+                    Spacer()
+                    Text(String(format: "%.2gx", player.speed))
+                        .foregroundStyle(AppTheme.subtle)
+                        .monospacedDigit()
+                }
+                Slider(value: $player.speed, in: 0.5...2.0, step: 0.05)
+            }
+
+            Toggle("Keep pitch when changing speed", isOn: $player.keepPitch)
+
+            Picker("Wi-Fi quality", selection: $wifiQuality) {
+                Text("Auto").tag("auto")
+                Text("High").tag("high")
+                Text("Medium").tag("medium")
+                Text("Low").tag("low")
+            }
+
+            Picker("Cellular quality", selection: $cellularQuality) {
+                Text("Auto").tag("auto")
+                Text("High").tag("high")
+                Text("Medium").tag("medium")
+                Text("Low").tag("low")
+            }
+        }
+    }
+
+    private var downloadsSection: some View {
+        Section("Downloads & Storage") {
+            Toggle("Download over Wi-Fi only", isOn: $wifiOnlyDownloads)
+
+            HStack {
+                Text("Storage used")
+                Spacer()
+                Text(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
+                    .foregroundStyle(AppTheme.subtle)
+                    .monospacedDigit()
+            }
+
+            HStack {
+                Text("Downloaded songs")
+                Spacer()
+                Text("\(library.downloads.count)")
+                    .foregroundStyle(AppTheme.subtle)
+                    .monospacedDigit()
+            }
+
+            Button {
+                let removed = LibraryStore(directory: storeDirectory).cleanupOrphanedDownloads()
+                cleanupMessage = removed == 0 ? "No orphaned files found." : "Removed \(removed) orphaned file(s)."
+                refreshStorage()
+            } label: {
+                Label("Clean up orphaned files", systemImage: "sparkles")
+            }
+
+            if let cleanupMessage {
+                Text(cleanupMessage)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+
+            Button(role: .destructive) {
+                confirmClearDownloads = true
+            } label: {
+                Label("Clear all downloads", systemImage: "trash")
+            }
+            .disabled(library.downloads.isEmpty)
+        }
+    }
+
+    private var discoverySection: some View {
+        Section("Discovery & Intelligence") {
+            Toggle("Personalized mixes & collections", isOn: $personalizationEnabled)
+
+            Button(role: .destructive) {
+                confirmResetProfile = true
+            } label: {
+                Label("Reset recommendation & skip profile", systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    private var privacySection: some View {
+        Section("Privacy") {
+            Button {
+                exportLibraryBackup()
+            } label: {
+                Label("Export library backup (JSON)", systemImage: "square.and.arrow.up")
+            }
+
+            Button(role: .destructive) {
+                confirmClearHistory = true
+            } label: {
+                Label("Clear listening history", systemImage: "clock.arrow.circlepath")
+            }
+            .disabled(library.historyCount == 0)
+
+            Button(role: .destructive) {
+                confirmClearSearches = true
+            } label: {
+                Label("Clear recent searches", systemImage: "magnifyingglass")
+            }
+            .disabled(library.searches.isEmpty)
+
+            Button(role: .destructive) {
+                confirmResetAll = true
+            } label: {
+                Label("Reset all data", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    private var aboutSection: some View {
+        Section("About") {
+            HStack {
+                Text("Version")
+                Spacer()
+                Text(appVersionString)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Attribution")
+                    .font(.subheadline.weight(.medium))
+                Text("Powered by YouTube Music InnerTube & LRCLIB synced lyrics.")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+
+            NavigationLink("Open-source licenses") {
+                OpenSourceLicensesView()
+            }
+
+            NavigationLink("Diagnostics") {
+                DiagnosticsView(storageBytes: storageBytes)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var appVersionString: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(version) (\(build))"
+    }
+
+    private func refreshStorage() {
+        storageBytes = LibraryStore(directory: storeDirectory).storageUsageBytes()
+    }
+
+    private func exportLibraryBackup() {
+        let data = LibraryStore(directory: storeDirectory).exportBackup()
+        let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? data.write(to: url, options: .atomic)
+        exportURL = url
+    }
+
+    private func resetAllData() {
+        library.clearHistory()
+        library.clearSearches()
+        for download in library.downloads {
+            library.removeDownload(download.song.videoId)
+        }
+        if let bundleId = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bundleId)
+        }
+        refreshStorage()
+        Haptics.notification(.warning)
+    }
 }
 
-func appFontDesign(_ name: String) -> Font.Design {
-    switch name { case "rounded": return .rounded; case "serif": return .serif; case "monospaced": return .monospaced; default: return .default }
+private struct ExportFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }
+
+private struct OpenSourceLicensesView: View {
+    var body: some View {
+        List {
+            Section("OpenTune") {
+                Text("OpenTune for iOS — built with Swift, SwiftUI, AVFoundation, and OpenTuneCore.")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+            Section("LRCLIB") {
+                Text("Synchronized and plain lyrics provided by LRCLIB (lrclib.net).")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+        }
+        .navigationTitle("Licenses")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DiagnosticsView: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var player: Player
+    let storageBytes: Int64
+
+    @State private var networkStatus = NetworkStatus()
+
+    var body: some View {
+        List {
+            Section("Network") {
+                LabeledContent("Status", value: networkStatus.isConnected ? "Online" : "Offline")
+                LabeledContent("Interface", value: networkStatus.connectionType.rawValue.capitalized)
+                LabeledContent("Expensive", value: networkStatus.isExpensive ? "Yes" : "No")
+                LabeledContent("Constrained", value: networkStatus.isConstrained ? "Yes" : "No")
+            }
+
+            Section("Library") {
+                LabeledContent("Liked songs", value: "\(library.liked.count)")
+                LabeledContent("Playlists", value: "\(library.playlists.count)")
+                LabeledContent("Saved collections", value: "\(library.saved.count)")
+                LabeledContent("Downloads", value: "\(library.downloads.count)")
+                LabeledContent("History entries", value: "\(library.historyCount)")
+                LabeledContent("Storage used", value: ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
+            }
+
+            Section("Playback") {
+                LabeledContent("Queue length", value: "\(player.queue.count)")
+                LabeledContent("Speed", value: String(format: "%.2gx", player.speed))
+                LabeledContent("Keep pitch", value: player.keepPitch ? "On" : "Off")
+                LabeledContent("Autoplay", value: player.autoplay ? "On" : "Off")
+            }
+
+            Section("System") {
+                LabeledContent("iOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
+            }
+        }
+        .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            networkStatus = await NetworkMonitor.shared.status
+        }
+    }
+}
+
+// MARK: - Shared Readability Helpers
+
+func appFontDesign(_ name: String) -> Font.Design {
+    switch name {
+    case "rounded": return .rounded
+    case "serif": return .serif
+    case "monospaced": return .monospaced
+    default: return .default
+    }
+}
+
 func textWeight(_ name: String) -> Font.Weight {
-    switch name { case "bold": return .bold; case "regular": return .regular; default: return .medium }
+    switch name {
+    case "bold": return .bold
+    case "regular": return .regular
+    default: return .medium
+    }
 }
 
 struct AppReadability: ViewModifier {
     @AppStorage("appearance.font") private var font = "system"
     @AppStorage("appearance.weight") private var weight = "medium"
+
     func body(content: Content) -> some View {
         if #available(iOS 16.1, *) {
             content.fontDesign(appFontDesign(font)).fontWeight(textWeight(weight))

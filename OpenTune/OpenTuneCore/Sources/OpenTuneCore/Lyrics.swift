@@ -3,10 +3,31 @@ import Foundation
 import FoundationNetworking
 #endif
 
+public struct LyricWord: Codable, Hashable, Sendable {
+    public var startMs: Int64
+    public var endMs: Int64
+    public var text: String
+
+    public init(startMs: Int64, endMs: Int64, text: String) {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+    }
+}
+
 public struct LyricLine: Codable, Hashable, Sendable {
     public var startMs: Int64
     public var endMs: Int64
     public var text: String
+    /** Word-level timings, populated ONLY when genuine enhanced LRC `<mm:ss.xx>` word tags exist. */
+    public var words: [LyricWord]?
+
+    public init(startMs: Int64, endMs: Int64, text: String, words: [LyricWord]? = nil) {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+        self.words = words
+    }
 }
 
 public enum Lyrics: Codable, Hashable, Sendable {
@@ -16,6 +37,43 @@ public enum Lyrics: Codable, Hashable, Sendable {
     public var source: String {
         switch self {
         case let .synced(_, s), let .plain(_, s): return s
+        }
+    }
+
+    /** Returns a copy of the lyrics with [offsetMs] applied to all synced timestamps. */
+    public func applyingOffset(_ offsetMs: Int64) -> Lyrics {
+        guard offsetMs != 0 else { return self }
+        switch self {
+        case let .plain(text, source):
+            return .plain(text, source: source)
+        case let .synced(lines, source):
+            let shifted = lines.map { line in
+                let newStart = max(0, line.startMs + offsetMs)
+                let newEnd = max(newStart, line.endMs + offsetMs)
+                let newWords = line.words?.map { word in
+                    let wStart = max(0, word.startMs + offsetMs)
+                    let wEnd = max(wStart, word.endMs + offsetMs)
+                    return LyricWord(startMs: wStart, endMs: wEnd, text: word.text)
+                }
+                return LyricLine(startMs: newStart, endMs: newEnd, text: line.text, words: newWords)
+            }
+            return .synced(shifted, source: source)
+        }
+    }
+
+    /** Indices of lines matching [query] (case-insensitive). */
+    public func search(_ query: String) -> [Int] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        switch self {
+        case let .synced(lines, _):
+            return lines.enumerated().compactMap { idx, line in
+                line.text.localizedCaseInsensitiveContains(q) ? idx : nil
+            }
+        case let .plain(text, _):
+            return text.components(separatedBy: .newlines).enumerated().compactMap { idx, line in
+                line.localizedCaseInsensitiveContains(q) ? idx : nil
+            }
         }
     }
 }
@@ -32,7 +90,7 @@ public extension Array where Element == LyricLine {
     }
 }
 
-/** LRC, including the enhanced `<mm:ss.xx>` word tags some sources carry (stripped here). */
+/** LRC, including the enhanced `<mm:ss.xx>` word tags some sources carry. */
 public enum LrcParser {
     static let lineTag = try! NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#)
     static let wordTag = try! NSRegularExpression(pattern: #"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>"#)
@@ -55,12 +113,45 @@ public enum LrcParser {
         var out: [LyricLine] = []
         for (i, (start, body)) in raw.enumerated() {
             let end = i + 1 < raw.count ? raw[i + 1].0 : (durationMs > start ? min(durationMs, start + lastLineMs * 2) : start + lastLineMs)
-            let stripped = wordTag.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: (body as NSString).length), withTemplate: "")
+            let bodyNs = body as NSString
+            let wordMatches = wordTag.matches(in: body, range: NSRange(location: 0, length: bodyNs.length))
+            let stripped = wordTag.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: bodyNs.length), withTemplate: "")
             let text = stripped.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
             if text.isEmpty { continue } // an instrumental gap
-            out.append(LyricLine(startMs: start, endMs: end, text: text))
+
+            let parsedWords: [LyricWord]?
+            if !wordMatches.isEmpty {
+                parsedWords = parseWords(wordMatches, in: bodyNs, offset: offset, lineEndMs: end)
+            } else {
+                parsedWords = nil
+            }
+            out.append(LyricLine(startMs: start, endMs: end, text: text, words: parsedWords))
         }
         return out
+    }
+
+    private static func parseWords(_ matches: [NSTextCheckingResult], in body: NSString, offset: Int64, lineEndMs: Int64) -> [LyricWord]? {
+        var segments: [(startMs: Int64, text: String)] = []
+        for (idx, match) in matches.enumerated() {
+            let wStart = max(0, ms(match, in: body) - offset)
+            let contentStart = match.range.location + match.range.length
+            let contentEnd = idx + 1 < matches.count ? matches[idx + 1].range.location : body.length
+            guard contentEnd >= contentStart else { continue }
+            let rawText = body.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
+            let normalized = rawText.components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
+            if !normalized.isEmpty {
+                segments.append((wStart, normalized))
+            }
+        }
+        guard !segments.isEmpty else { return nil }
+        var words: [LyricWord] = []
+        words.reserveCapacity(segments.count)
+        for (idx, seg) in segments.enumerated() {
+            let nextStart = idx + 1 < segments.count ? segments[idx + 1].startMs : lineEndMs
+            let wEnd = max(seg.startMs, nextStart)
+            words.append(LyricWord(startMs: seg.startMs, endMs: wEnd, text: seg.text))
+        }
+        return words
     }
 
     static func ms(_ m: NSTextCheckingResult, in s: NSString) -> Int64 {
@@ -208,5 +299,169 @@ public enum Lrclib {
             return JSON.parse(data)
         }
         return nil
+    }
+}
+
+/**
+ * Bounded memory + disk cache for lyrics, with stale request cancellation
+ * when track changes occur rapidly.
+ */
+public actor LyricsCache {
+    private struct CacheEntry: Codable {
+        var lyrics: Lyrics
+        var cachedAt: Date
+    }
+
+    private var memory: [String: CacheEntry] = [:]
+    private var accessOrder: [String] = []
+    private let maxMemoryEntries: Int
+    private let maxDiskEntries: Int
+    private let diskDirectory: URL?
+    private var activeTask: (videoId: String, task: Task<Lyrics?, Error>)?
+
+    public init(directory: URL? = nil, maxMemoryEntries: Int = 100, maxDiskEntries: Int = 250) {
+        self.maxMemoryEntries = max(1, maxMemoryEntries)
+        self.maxDiskEntries = max(1, maxDiskEntries)
+        if let directory {
+            let folder = directory.appendingPathComponent("LyricsCache", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            self.diskDirectory = folder
+        } else {
+            self.diskDirectory = nil
+        }
+    }
+
+    public func get(videoId: String) -> Lyrics? {
+        if let entry = memory[videoId] {
+            touch(videoId)
+            return entry.lyrics
+        }
+        guard let url = diskURL(for: videoId),
+              let data = try? Data(contentsOf: url),
+              let entry = try? JSONDecoder().decode(CacheEntry.self, from: data) else {
+            return nil
+        }
+        insertMemory(entry, for: videoId)
+        return entry.lyrics
+    }
+
+    public func set(_ lyrics: Lyrics, for videoId: String, at date: Date = Date()) {
+        let entry = CacheEntry(lyrics: lyrics, cachedAt: date)
+        insertMemory(entry, for: videoId)
+        if let url = diskURL(for: videoId), let data = try? JSONEncoder().encode(entry) {
+            try? data.write(to: url, options: .atomic)
+            pruneDiskIfNeeded()
+        }
+    }
+
+    public func remove(videoId: String) {
+        memory.removeValue(forKey: videoId)
+        accessOrder.removeAll { $0 == videoId }
+        if let url = diskURL(for: videoId) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    public func clear() {
+        memory.removeAll()
+        accessOrder.removeAll()
+        cancelActiveFetch()
+        if let diskDirectory,
+           let files = try? FileManager.default.contentsOfDirectory(at: diskDirectory, includingPropertiesForKeys: nil) {
+            for file in files {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    public func cancelActiveFetch() {
+        activeTask?.task.cancel()
+        activeTask = nil
+    }
+
+    /**
+     * Fetches lyrics for [videoId], cancelling any previous in-flight request for a
+     * different track so stale responses never overwrite or delay the current track.
+     */
+    public func fetch(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Int64,
+        provider: any LyricsProvider = LrclibLyricsProvider()
+    ) async throws -> Lyrics? {
+        if let cached = get(videoId: videoId) {
+            return cached
+        }
+        if let current = activeTask, current.videoId != videoId {
+            current.task.cancel()
+            activeTask = nil
+        } else if let current = activeTask, current.videoId == videoId {
+            return try await current.task.value
+        }
+
+        let task = Task<Lyrics?, Error> {
+            try Task.checkCancellation()
+            let fetched = try await provider.lyrics(title: title, artist: artist, durationMs: durationMs)
+            try Task.checkCancellation()
+            return fetched
+        }
+        activeTask = (videoId, task)
+
+        do {
+            let result = try await task.value
+            if activeTask?.videoId == videoId {
+                activeTask = nil
+            }
+            if let result {
+                set(result, for: videoId)
+            }
+            return result
+        } catch {
+            if activeTask?.videoId == videoId {
+                activeTask = nil
+            }
+            throw error
+        }
+    }
+
+    private func insertMemory(_ entry: CacheEntry, for videoId: String) {
+        memory[videoId] = entry
+        touch(videoId)
+        while accessOrder.count > maxMemoryEntries {
+            let evicted = accessOrder.removeFirst()
+            memory.removeValue(forKey: evicted)
+        }
+    }
+
+    private func touch(_ videoId: String) {
+        accessOrder.removeAll { $0 == videoId }
+        accessOrder.append(videoId)
+    }
+
+    private func diskURL(for videoId: String) -> URL? {
+        guard let diskDirectory else { return nil }
+        let safe = videoId.replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        return diskDirectory.appendingPathComponent("\(safe).json")
+    }
+
+    private func pruneDiskIfNeeded() {
+        guard let diskDirectory,
+              let urls = try? FileManager.default.contentsOfDirectory(
+                  at: diskDirectory,
+                  includingPropertiesForKeys: [.contentModificationDateKey],
+                  options: .skipsHiddenFiles
+              ),
+              urls.count > maxDiskEntries else { return }
+
+        let sorted = urls.sorted { lhs, rhs in
+            let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d1 < d2
+        }
+        for url in sorted.prefix(urls.count - maxDiskEntries) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

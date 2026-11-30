@@ -1,236 +1,1267 @@
 import OpenTuneCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-/** Liked songs, playlists, saved albums, downloads and history. */
+/** Unified music library with playlists, folders, smart playlists, local imports, collections, and statistics. */
 struct LibraryView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
-    @AppStorage("library.tab") private var tab = Tab.playlists.rawValue
-    @State private var confirmClear = false
-    @State private var naming = false
-    @State private var newName = ""
 
-    enum Tab: String, CaseIterable {
-        case playlists = "Playlists", liked = "Liked", saved = "Albums", downloads = "Downloads", history = "History"
+    @AppStorage("library.tab") private var tabRaw = Tab.playlists.rawValue
+    @AppStorage("library.layoutGrid") private var isGrid = false
+    @AppStorage("library.sortField") private var sortFieldRaw = SortField.title.rawValue
+    @AppStorage("library.sortAscending") private var sortAscending = true
+
+    @State private var searchText = ""
+    @State private var isSelecting = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBulkPlaylistPicker = false
+
+    @State private var showNewPlaylistAlert = false
+    @State private var newPlaylistName = ""
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var showSmartPlaylistEditor = false
+    @State private var editingSmartPlaylist: SmartPlaylist?
+
+    @State private var showAudioImporter = false
+    @State private var showBackupExporter = false
+    @State private var showBackupImporter = false
+    @State private var backupDocument = LibraryBackupDocument(data: Data())
+    @State private var statusBanner: String?
+    @State private var confirmClearHistory = false
+
+    enum Tab: String, CaseIterable, Identifiable {
+        case playlists = "Playlists"
+        case songs = "Songs"
+        case albums = "Albums"
+        case artists = "Artists"
+        case favorites = "Favorites"
+        case downloads = "Downloads"
+        case recentlyAdded = "Recently Added"
+        case recentlyPlayed = "Recently Played"
+        case mostPlayed = "Most Played"
+        case history = "History"
+        case collections = "Collections"
+        case smartPlaylists = "Smart Playlists"
+        case imported = "Imported"
+        case statistics = "Statistics"
+
+        var id: String { rawValue }
+
+        var supportsSongSelection: Bool {
+            switch self {
+            case .songs, .favorites, .downloads, .recentlyAdded, .recentlyPlayed, .mostPlayed, .imported:
+                return true
+            default:
+                return false
+            }
+        }
     }
 
-    private var current: Tab { Tab(rawValue: tab) ?? .playlists }
+    enum SortField: String, CaseIterable, Identifiable {
+        case title = "Title"
+        case artist = "Artist"
+        case album = "Album"
+        case dateAdded = "Date Added"
+        case playCount = "Play Count"
+        var id: String { rawValue }
+    }
+
+    private var currentTab: Tab { Tab(rawValue: tabRaw) ?? .playlists }
+    private var sortField: SortField { SortField(rawValue: sortFieldRaw) ?? .title }
+
+    private var supportedAudioTypes: [UTType] {
+        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        if let aac = UTType(filenameExtension: "aac") { types.append(aac) }
+        return types
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            chips
+            tabChips
+
+            if let statusBanner {
+                HStack(spacing: AppSpacing.xs) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(AppTheme.accent)
+                    Text(statusBanner)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.primaryText)
+                    Spacer()
+                    Button {
+                        self.statusBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                }
+                .padding(.horizontal, AppSpacing.md)
+                .padding(.vertical, AppSpacing.xs)
+                .background(AppTheme.card)
+            }
+
+            contentArea
+
+            if isSelecting, currentTab.supportsSongSelection {
+                bulkActionBar
+            }
+        }
+        .background(AppTheme.background)
+        .navigationTitle("Library")
+        .searchable(text: $searchText, prompt: "Search your library")
+        .toolbar { toolbarContent }
+        .onChange(of: tabRaw) { _ in
+            isSelecting = false
+            selectedIds.removeAll()
+        }
+        .confirmationDialog("Clear listening history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { library.clearHistory() }
+        }
+        .alert("New Playlist", isPresented: $showNewPlaylistAlert) {
+            TextField("Name", text: $newPlaylistName)
+            Button("Create") {
+                let id = library.createPlaylist(newPlaylistName)
+                newPlaylistName = ""
+                openRoute?(.playlist(id: id))
+            }
+            Button("Cancel", role: .cancel) { newPlaylistName = "" }
+        }
+        .alert("New Folder", isPresented: $showNewFolderAlert) {
+            TextField("Folder Name", text: $newFolderName)
+            Button("Create") {
+                library.createFolder(newFolderName)
+                newFolderName = ""
+            }
+            Button("Cancel", role: .cancel) { newFolderName = "" }
+        }
+        .alert("Download Failed", isPresented: Binding(
+            get: { library.downloadError != nil },
+            set: { if !$0 { library.downloadError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.downloadError ?? "")
+        }
+        .sheet(isPresented: $showSmartPlaylistEditor) {
+            SmartPlaylistEditorSheet(existing: editingSmartPlaylist) { name, rules, matchAll in
+                if var existing = editingSmartPlaylist {
+                    existing.name = name
+                    existing.rules = rules
+                    existing.matchAll = matchAll
+                    library.updateSmartPlaylist(existing)
+                } else {
+                    library.createSmartPlaylist(name: name, rules: rules, matchAll: matchAll)
+                }
+                editingSmartPlaylist = nil
+            }
+        }
+        .sheet(isPresented: $showBulkPlaylistPicker) {
+            BulkPlaylistPicker(songs: selectedSongsForCurrentTab) {
+                isSelecting = false
+                selectedIds.removeAll()
+            }
+        }
+        .fileImporter(
+            isPresented: $showAudioImporter,
+            allowedContentTypes: supportedAudioTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            handleAudioImport(result)
+        }
+        .fileExporter(
+            isPresented: $showBackupExporter,
+            document: backupDocument,
+            contentType: .json,
+            defaultFilename: "OpenTune-Library-Backup"
+        ) { result in
+            if case .success = result {
+                Haptics.notification(.success)
+                statusBanner = "Library backup exported."
+            }
+        }
+        .fileImporter(
+            isPresented: $showBackupImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleBackupImport(result)
+        }
+    }
+
+    // MARK: - Toolbar & Chips
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if currentTab.supportsSongSelection {
+                Button {
+                    Haptics.selection()
+                    isSelecting.toggle()
+                    if !isSelecting { selectedIds.removeAll() }
+                } label: {
+                    Text(isSelecting ? "Done" : "Select")
+                        .font(.subheadline.weight(.medium))
+                }
+            }
+
+            Menu {
+                Section("Sort By") {
+                    ForEach(SortField.allCases) { field in
+                        Button {
+                            Haptics.selection()
+                            if sortField == field {
+                                sortAscending.toggle()
+                            } else {
+                                sortFieldRaw = field.rawValue
+                                sortAscending = true
+                            }
+                        } label: {
+                            HStack {
+                                Text(field.rawValue)
+                                if sortField == field {
+                                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Layout") {
+                    Button {
+                        Haptics.selection()
+                        isGrid.toggle()
+                    } label: {
+                        Label(isGrid ? "List View" : "Grid View", systemImage: isGrid ? "list.bullet" : "square.grid.2x2")
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down.circle")
+                    .accessibilityLabel("Sort and layout")
+            }
+
+            Menu {
+                Button {
+                    showNewPlaylistAlert = true
+                } label: {
+                    Label("New Playlist", systemImage: "music.note.list")
+                }
+                Button {
+                    editingSmartPlaylist = nil
+                    showSmartPlaylistEditor = true
+                } label: {
+                    Label("New Smart Playlist", systemImage: "wand.and.stars")
+                }
+                Button {
+                    showNewFolderAlert = true
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                }
+
+                Divider()
+
+                Button {
+                    showAudioImporter = true
+                } label: {
+                    Label("Import Audio Files", systemImage: "square.and.arrow.down")
+                }
+
+                Divider()
+
+                Button {
+                    backupDocument = LibraryBackupDocument(data: library.exportBackup())
+                    showBackupExporter = true
+                } label: {
+                    Label("Export Backup", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    showBackupImporter = true
+                } label: {
+                    Label("Import Backup", systemImage: "arrow.down.doc")
+                }
+                Button {
+                    library.cleanupStorage()
+                    statusBanner = "Storage cleaned up (\(ByteCountFormatter.string(fromByteCount: library.storageUsageBytes, countStyle: .file)) used)."
+                } label: {
+                    Label("Clean Up Storage", systemImage: "sparkles")
+                }
+
+                Divider()
+
+                NavigationLink {
+                    AppearanceView()
+                } label: {
+                    Label("Appearance & Settings", systemImage: "gearshape")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .accessibilityLabel("Library options")
+            }
+        }
+    }
+
+    private var tabChips: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: AppSpacing.xs) {
+                    ForEach(Tab.allCases) { tab in
+                        let selected = currentTab == tab
+                        Button {
+                            Haptics.selection()
+                            tabRaw = tab.rawValue
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(tab.id, anchor: .center)
+                            }
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(selected ? .black : AppTheme.primaryText)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(
+                                    selected ? AnyShapeStyle(.white) : AnyShapeStyle(AppTheme.card),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .id(tab.id)
+                    }
+                }
+                .padding(.horizontal, AppSpacing.md)
+                .padding(.vertical, AppSpacing.xs)
+            }
+        }
+    }
+
+    // MARK: - Content Router
+
+    @ViewBuilder
+    private var contentArea: some View {
+        switch currentTab {
+        case .statistics:
+            StatisticsView()
+        case .playlists:
+            playlistsView
+        case .songs:
+            songSectionView(
+                songs: filteredAndSorted(library.allLibrarySongs),
+                emptyTitle: "No songs in library",
+                emptyMessage: "Like songs, save playlists, download tracks, or import local audio to build your library."
+            )
+        case .albums:
+            albumsView
+        case .artists:
+            artistsView
+        case .favorites:
+            songSectionView(
+                songs: filteredAndSorted(library.liked),
+                emptyTitle: "No liked songs yet",
+                emptyMessage: "Tap the heart in the player to keep a song here."
+            )
+        case .downloads:
+            downloadsView
+        case .recentlyAdded:
+            let sortedByDate = library.allLibrarySongs.sorted {
+                (library.dateAdded(for: $0.videoId) ?? .distantPast) > (library.dateAdded(for: $1.videoId) ?? .distantPast)
+            }
+            songSectionView(
+                songs: filteredSongs(sortedByDate),
+                emptyTitle: "No recently added songs",
+                emptyMessage: "Songs you add or download will appear here."
+            )
+        case .recentlyPlayed:
+            songSectionView(
+                songs: filteredSongs(library.recent),
+                emptyTitle: "Nothing played recently",
+                emptyMessage: "Your recent listening activity appears here."
+            )
+        case .mostPlayed:
+            let mostPlayed = library.allLibrarySongs
+                .filter { library.playCount(for: $0.videoId) > 0 }
+                .sorted { library.playCount(for: $0.videoId) > library.playCount(for: $1.videoId) }
+            songSectionView(
+                songs: filteredSongs(mostPlayed),
+                emptyTitle: "No play counts yet",
+                emptyMessage: "Play tracks to see your most played songs ranked here."
+            )
+        case .history:
+            historyView
+        case .collections:
+            collectionsView
+        case .smartPlaylists:
+            smartPlaylistsView
+        case .imported:
+            importedView
+        }
+    }
+
+    // MARK: - Playlists & Folders
+
+    private var playlistsView: some View {
+        List {
+            HStack(spacing: AppSpacing.sm) {
+                Button {
+                    showNewPlaylistAlert = true
+                } label: {
+                    Label("New Playlist", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: true)
+
+                Button {
+                    showNewFolderAlert = true
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: false)
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if !library.folders.isEmpty {
+                Section("Folders") {
+                    ForEach(library.folders) { folder in
+                        let folderPlaylists = filteredPlaylists.filter { $0.folderId == folder.id }
+                        DisclosureGroup {
+                            if folderPlaylists.isEmpty {
+                                Text("No playlists in this folder")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                            } else {
+                                ForEach(folderPlaylists) { playlist in
+                                    playlistRow(playlist)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(AppTheme.accent)
+                                Text(folder.name)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryText)
+                                Spacer()
+                                Text("\(folderPlaylists.count)")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                library.deleteFolder(folder.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+
+            let rootPlaylists = filteredPlaylists.filter { playlist in playlist.folderId == nil || !library.folders.contains(where: { f in f.id == playlist.folderId }) }
+            if !rootPlaylists.isEmpty {
+                Section(library.folders.isEmpty ? "" : "Playlists") {
+                    ForEach(rootPlaylists) { playlist in
+                        playlistRow(playlist)
+                    }
+                }
+            }
+
+            if library.playlists.isEmpty && library.folders.isEmpty {
+                EmptyState(
+                    systemImage: "music.note.list",
+                    title: "No playlists yet",
+                    message: "Create a playlist here or add songs from any track's menu.",
+                    actionTitle: "New Playlist"
+                ) {
+                    showNewPlaylistAlert = true
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func playlistRow(_ playlist: LocalPlaylist) -> some View {
+        Button {
+            openRoute?(.playlist(id: playlist.id))
+        } label: {
+            HStack(spacing: AppSpacing.sm) {
+                PlaylistCover(playlist: playlist)
+                    .frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(AppTheme.primaryText)
+                        .lineLimit(1)
+                    Text(songCount(playlist.songs.count))
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+        .contextMenu {
+            Button {
+                library.duplicatePlaylist(playlist.id)
+            } label: {
+                Label("Duplicate", systemImage: "doc.on.doc")
+            }
+            if !library.folders.isEmpty {
+                Menu("Move to Folder") {
+                    if playlist.folderId != nil {
+                        Button("Remove from Folder") {
+                            library.movePlaylist(playlist.id, toFolder: nil)
+                        }
+                    }
+                    ForEach(library.folders) { folder in
+                        Button(folder.name) {
+                            library.movePlaylist(playlist.id, toFolder: folder.id)
+                        }
+                    }
+                }
+            }
+            Button(role: .destructive) {
+                library.deletePlaylist(playlist.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        .swipeActions {
+            Button(role: .destructive) {
+                library.deletePlaylist(playlist.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - Songs / Grid & List
+
+    @ViewBuilder
+    private func songSectionView(songs: [Song], emptyTitle: String, emptyMessage: String) -> some View {
+        if songs.isEmpty {
+            ScrollView {
+                EmptyState(systemImage: "music.note", title: emptyTitle, message: emptyMessage)
+                    .padding(.top, AppSpacing.xl)
+            }
+        } else if isGrid {
+            ScrollView {
+                VStack(spacing: AppSpacing.md) {
+                    playShuffleHeader(songs)
+                        .padding(.horizontal, AppSpacing.md)
+
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 150), spacing: AppSpacing.md)],
+                        spacing: AppSpacing.md
+                    ) {
+                        ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                            Button {
+                                if isSelecting {
+                                    toggleSelection(song.videoId)
+                                } else {
+                                    Haptics.selection()
+                                    player.play(songs, from: index)
+                                }
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    MediaCard(
+                                        title: song.title,
+                                        subtitle: song.artist,
+                                        thumbnailUrl: song.thumbnailUrl,
+                                        explicit: song.isExplicit == true,
+                                        width: nil
+                                    )
+                                    if isSelecting {
+                                        Image(systemName: selectedIds.contains(song.videoId) ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(selectedIds.contains(song.videoId) ? AppTheme.accent : .white)
+                                            .padding(AppSpacing.xs)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, AppSpacing.md)
+                }
+                .padding(.vertical, AppSpacing.sm)
+            }
+        } else {
             List {
-                switch current {
-                case .playlists: playlists
-                case .liked: liked
-                case .saved: saved
-                case .downloads: downloads
-                case .history: history
+                playShuffleHeader(songs)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                    SongRow(
+                        song: song,
+                        isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil
+                    ) {
+                        if isSelecting {
+                            toggleSelection(song.videoId)
+                        } else {
+                            player.play(songs, from: index)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .animation(.easeInOut(duration: 0.2), value: tab)
         }
-        .background(Theme.background)
-        .navigationTitle("Library")
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) {
-            NavigationLink { AppearanceView() } label: { Image(systemName: "gearshape").accessibilityLabel("Settings") }
-        } }
-        .confirmationDialog("Clear listening history?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear", role: .destructive) { library.clearHistory() }
-        }
-        .alert("New playlist", isPresented: $naming) {
-            TextField("Name", text: $newName)
-            Button("Create") {
-                let id = library.createPlaylist(newName)
-                newName = ""
-                openRoute?(.playlist(id: id))
-            }
-            Button("Cancel", role: .cancel) { newName = "" }
-        }
-        .alert("Download failed", isPresented: Binding(get: { library.downloadError != nil }, set: { if !$0 { library.downloadError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(library.downloadError ?? "") }
     }
 
-    private var chips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Tab.allCases, id: \.self) { t in
-                    let on = current == t
-                    Button { tab = t.rawValue } label: {
-                        Text(t.rawValue)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(on ? .black : .white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(on ? AnyShapeStyle(.white) : AnyShapeStyle(Theme.card), in: Capsule())
+    // MARK: - Albums & Artists
+
+    private var albumsView: some View {
+        let grouped = Dictionary(grouping: library.allLibrarySongs.filter { ($0.albumName ?? "").isEmpty == false }) {
+            $0.albumName ?? ""
+        }
+        let albumNames = grouped.keys.sorted().filter {
+            searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText)
+        }
+        let savedFiltered = library.saved.filter {
+            searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText) || $0.subtitle.localizedCaseInsensitiveContains(searchText)
+        }
+
+        return List {
+            if !savedFiltered.isEmpty {
+                Section("Saved Albums & Collections") {
+                    ForEach(savedFiltered) { item in
+                        Button {
+                            openRoute?(.collection(browseId: item.browseId, title: item.title))
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                Artwork(url: item.thumbnailUrl)
+                                    .frame(width: 56, height: 56)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
+                                    Text(item.subtitle).font(.subheadline).foregroundStyle(AppTheme.subtle).lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.subtle)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .swipeActions {
+                            Button(role: .destructive) { library.toggleSaved(item) } label: {
+                                Label("Remove", systemImage: "heart.slash")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !albumNames.isEmpty {
+                Section("Library Albums") {
+                    ForEach(albumNames, id: \.self) { album in
+                        let tracks = grouped[album] ?? []
+                        Button {
+                            if let albumId = tracks.first?.albumId {
+                                openRoute?(.collection(browseId: albumId, title: album))
+                            } else if !tracks.isEmpty {
+                                player.play(tracks)
+                            }
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                Artwork(url: tracks.first?.thumbnailUrl)
+                                    .frame(width: 56, height: 56)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(album).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
+                                    Text("\(tracks.first?.artist ?? "Various Artists") • \(songCount(tracks.count))")
+                                        .font(.subheadline).foregroundStyle(AppTheme.subtle).lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle").foregroundStyle(AppTheme.accent)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+
+            if savedFiltered.isEmpty && albumNames.isEmpty {
+                EmptyState(
+                    systemImage: "square.stack",
+                    title: "No albums yet",
+                    message: "Save albums or add tracks to your library to see them grouped here."
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var artistsView: some View {
+        let grouped = Dictionary(grouping: library.allLibrarySongs.filter { !$0.artist.isEmpty }) { $0.artist }
+        let artistNames = grouped.keys.sorted().filter {
+            searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText)
+        }
+
+        return List {
+            if artistNames.isEmpty {
+                EmptyState(
+                    systemImage: "person.2",
+                    title: "No artists yet",
+                    message: "Songs in your library will be grouped by artist here."
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(artistNames, id: \.self) { artist in
+                    let tracks = grouped[artist] ?? []
+                    Button {
+                        if let artistId = tracks.first?.artistId {
+                            openRoute?(.artist(browseId: artistId))
+                        } else if !tracks.isEmpty {
+                            player.play(tracks)
+                        }
+                    } label: {
+                        HStack(spacing: AppSpacing.sm) {
+                            Artwork(url: tracks.first?.thumbnailUrl, circle: true)
+                                .frame(width: 52, height: 52)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(artist).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
+                                Text(songCount(tracks.count)).font(.subheadline).foregroundStyle(AppTheme.subtle)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.subtle)
+                        }
                     }
                     .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
-        }
-    }
-
-    @ViewBuilder private var playlists: some View {
-        Button { naming = true } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(Theme.card)
-                    Image(systemName: "plus").font(.title3.weight(.semibold))
-                }
-                .frame(width: 56, height: 56)
-                Text("New playlist").font(.body.weight(.medium))
-            }
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(Color.clear)
-        ForEach(library.playlists) { p in
-            Button { openRoute?(.playlist(id: p.id)) } label: {
-                HStack(spacing: 12) {
-                    PlaylistCover(playlist: p).frame(width: 56, height: 56)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.name).font(.body.weight(.medium)).lineLimit(1)
-                        Text(songCount(p.songs.count)).font(.subheadline).foregroundStyle(Theme.subtle)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.subtle)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(Color.clear)
-            .swipeActions { Button(role: .destructive) { library.deletePlaylist(p.id) } label: { Label("Delete", systemImage: "trash") } }
-        }
-        if library.playlists.isEmpty {
-            empty("No playlists yet", "Make one here, or add a song to one from its menu.")
-        }
-    }
-
-    @ViewBuilder private var liked: some View {
-        if library.liked.isEmpty {
-            empty("No liked songs yet", "Tap the heart in the player to keep a song here.")
-        } else {
-            playShuffle(library.liked)
-            ForEach(Array(library.liked.enumerated()), id: \.element.videoId) { i, song in
-                SongRow(song: song) { player.play(library.liked, from: i) }.listRowBackground(Color.clear)
-            }
-        }
-    }
-
-    @ViewBuilder private var saved: some View {
-        if library.saved.isEmpty {
-            empty("No saved albums or playlists", "Tap the heart at the top of an album or playlist to keep it here.")
-        } else {
-            ForEach(library.saved) { item in
-                Button { openRoute?(.collection(browseId: item.browseId, title: item.title)) } label: {
-                    HStack(spacing: 12) {
-                        Artwork(url: item.thumbnailUrl).frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.body.weight(.medium)).lineLimit(1)
-                            Text(item.subtitle).font(.subheadline).foregroundStyle(Theme.subtle).lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.subtle)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Color.clear)
-                .swipeActions { Button(role: .destructive) { library.toggleSaved(item) } label: { Label("Remove", systemImage: "heart.slash") } }
-            }
-        }
-    }
-
-    @ViewBuilder private var downloads: some View {
-        let songs = library.downloads.map(\.song)
-        if songs.isEmpty && library.downloading.isEmpty {
-            empty("Nothing downloaded", "Choose Download in a song's menu, or Download all on an album, to listen without the internet.")
-        } else {
-            if !songs.isEmpty {
-                playShuffle(songs)
-                Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on this phone")
-                    .font(.caption).foregroundStyle(Theme.subtle).listRowBackground(Color.clear)
-            }
-            if !library.downloading.isEmpty {
-                Text("Downloading \(library.downloading.count)…").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).listRowBackground(Color.clear)
-            }
-            ForEach(Array(songs.enumerated()), id: \.element.videoId) { i, song in
-                SongRow(song: song) { player.play(songs, from: i) }
                     .listRowBackground(Color.clear)
-                    .swipeActions { Button(role: .destructive) { library.removeDownload(song.videoId) } label: { Label("Remove", systemImage: "trash") } }
+                }
             }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    // MARK: - Downloads, History, Collections, Smart Playlists, Imported
+
+    private var downloadsView: some View {
+        let songs = filteredAndSorted(library.downloads.map(\.song))
+        return List {
+            if songs.isEmpty && library.downloading.isEmpty {
+                EmptyState(
+                    systemImage: "arrow.down.circle",
+                    title: "Nothing downloaded",
+                    message: "Choose Download in a song's menu to listen offline."
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                if !songs.isEmpty {
+                    playShuffleHeader(songs)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                    Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on device")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                        .listRowBackground(Color.clear)
+                }
+
+                if !library.downloading.isEmpty {
+                    Text("Downloading \(library.downloading.count)…")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .listRowBackground(Color.clear)
+                }
+
+                ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                    SongRow(
+                        song: song,
+                        isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil
+                    ) {
+                        if isSelecting {
+                            toggleSelection(song.videoId)
+                        } else {
+                            player.play(songs, from: index)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            library.removeDownload(song.videoId)
+                        } label: {
+                            Label("Remove", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var historyView: some View {
+        let records = library.history.filter {
+            searchText.isEmpty ||
+            $0.song.title.localizedCaseInsensitiveContains(searchText) ||
+            $0.song.artist.localizedCaseInsensitiveContains(searchText)
+        }
+
+        return List {
+            if records.isEmpty {
+                EmptyState(
+                    systemImage: "clock.arrow.circlepath",
+                    title: "Nothing played yet",
+                    message: "Songs you listen to show up here and stay on your device."
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(Array(records.enumerated()), id: \.offset) { _, record in
+                    SongRow(song: record.song) {
+                        player.play([record.song])
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                Button("Clear History", role: .destructive) {
+                    confirmClearHistory = true
+                }
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var collectionsView: some View {
+        let collections = library.automaticCollections.filter {
+            searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText)
+        }
+
+        return List {
+            if collections.isEmpty {
+                EmptyState(
+                    systemImage: "sparkles.rectangle.stack",
+                    title: "No automatic collections yet",
+                    message: "Listen to and like songs to generate Heavy Rotation, Forgotten Favorites, and more."
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(collections) { collection in
+                    NavigationLink {
+                        AutomaticCollectionDetailView(collection: collection)
+                    } label: {
+                        HStack(spacing: AppSpacing.sm) {
+                            Artwork(url: collection.songs.first?.thumbnailUrl)
+                                .frame(width: 56, height: 56)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(collection.title)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryText)
+                                Text(collection.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                                    .lineLimit(1)
+                                Text(songCount(collection.songs.count))
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var smartPlaylistsView: some View {
+        let filtered = library.smartPlaylists.filter {
+            searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)
+        }
+
+        return List {
+            Button {
+                editingSmartPlaylist = nil
+                showSmartPlaylistEditor = true
+            } label: {
+                Label("New Smart Playlist", systemImage: "wand.and.stars")
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: true)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if filtered.isEmpty {
+                EmptyState(
+                    systemImage: "wand.and.stars",
+                    title: "No smart playlists",
+                    message: "Build rule-based playlists that update automatically as your library grows.",
+                    actionTitle: "Create Smart Playlist"
+                ) {
+                    editingSmartPlaylist = nil
+                    showSmartPlaylistEditor = true
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(filtered) { sp in
+                    let matches = library.evaluateSmartPlaylist(sp)
+                    NavigationLink {
+                        SmartPlaylistDetailView(smartPlaylist: sp) {
+                            editingSmartPlaylist = sp
+                            showSmartPlaylistEditor = true
+                        }
+                    } label: {
+                        HStack(spacing: AppSpacing.sm) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                                    .fill(AppTheme.accent.opacity(0.2))
+                                Image(systemName: "wand.and.stars")
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .frame(width: 52, height: 52)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sp.name)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryText)
+                                Text("\(songCount(matches.count)) • \(sp.rules.count) \(sp.rules.count == 1 ? "rule" : "rules")")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            library.deleteSmartPlaylist(sp.id)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        Button {
+                            editingSmartPlaylist = sp
+                            showSmartPlaylistEditor = true
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        .tint(.blue)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var importedView: some View {
+        let songs = filteredAndSorted(library.importedTracks)
+
+        return List {
+            Button {
+                showAudioImporter = true
+            } label: {
+                Label("Import Local Audio", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: true)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if songs.isEmpty {
+                EmptyState(
+                    systemImage: "waveform.badge.plus",
+                    title: "No imported music",
+                    message: "Import MP3, M4A, WAV, FLAC, or AAC files from the Files app to play them offline.",
+                    actionTitle: "Import Audio Files"
+                ) {
+                    showAudioImporter = true
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                playShuffleHeader(songs)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                    SongRow(
+                        song: song,
+                        isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil
+                    ) {
+                        if isSelecting {
+                            toggleSelection(song.videoId)
+                        } else {
+                            player.play(songs, from: index)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            library.removeImportedTrack(song.videoId)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    // MARK: - Bulk Action Bar
+
+    private var bulkActionBar: some View {
+        HStack(spacing: AppSpacing.sm) {
+            Text("\(selectedIds.count) selected")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryText)
+
+            Spacer()
+
+            Button {
+                showBulkPlaylistPicker = true
+            } label: {
+                Label("Add to Playlist", systemImage: "text.badge.plus")
+            }
+            .liquidGlassButton(prominent: true)
+            .disabled(selectedIds.isEmpty)
+
+            if currentTab == .favorites || currentTab == .downloads || currentTab == .imported {
+                Button(role: .destructive) {
+                    bulkRemoveSelected()
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+                .liquidGlassButton(prominent: false, tint: AppTheme.destructive)
+                .disabled(selectedIds.isEmpty)
+            }
+        }
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.vertical, AppSpacing.sm)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), prominentFallback: true)
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.bottom, AppSpacing.xs)
+    }
+
+    private func bulkRemoveSelected() {
+        let targets = selectedSongsForCurrentTab
+        for song in targets {
+            switch currentTab {
+            case .favorites:
+                if library.isLiked(song) { library.toggleLike(song) }
+            case .downloads:
+                library.removeDownload(song.videoId)
+            case .imported:
+                library.removeImportedTrack(song.videoId)
+            default:
+                break
+            }
+        }
+        Haptics.notification(.success)
+        selectedIds.removeAll()
+        isSelecting = false
+    }
+
+    // MARK: - Helpers
+
+    private var filteredPlaylists: [LocalPlaylist] {
+        library.playlists.filter {
+            searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)
         }
     }
 
-    @ViewBuilder private var history: some View {
-        let history = library.history
-        if history.isEmpty {
-            empty("Nothing played yet", "Songs you listen to show up here. They stay on this phone.")
+    private var selectedSongsForCurrentTab: [Song] {
+        let pool: [Song]
+        switch currentTab {
+        case .songs: pool = library.allLibrarySongs
+        case .favorites: pool = library.liked
+        case .downloads: pool = library.downloads.map(\.song)
+        case .recentlyAdded: pool = library.allLibrarySongs
+        case .recentlyPlayed: pool = library.recent
+        case .mostPlayed: pool = library.allLibrarySongs
+        case .imported: pool = library.importedTracks
+        default: pool = []
+        }
+        return pool.filter { selectedIds.contains($0.videoId) }
+    }
+
+    private func toggleSelection(_ id: String) {
+        Haptics.selection()
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
         } else {
-            ForEach(Array(history.enumerated()), id: \.offset) { _, record in
-                SongRow(song: record.song) { player.play([record.song]) }.listRowBackground(Color.clear)
+            selectedIds.insert(id)
+        }
+    }
+
+    private func filteredSongs(_ songs: [Song]) -> [Song] {
+        guard !searchText.isEmpty else { return songs }
+        return songs.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText) ||
+            $0.artist.localizedCaseInsensitiveContains(searchText) ||
+            ($0.albumName ?? "").localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    private func filteredAndSorted(_ songs: [Song]) -> [Song] {
+        let filtered = filteredSongs(songs)
+        return filtered.sorted { lhs, rhs in
+            let ordered: Bool
+            switch sortField {
+            case .title:
+                ordered = lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            case .artist:
+                ordered = lhs.artist.localizedCaseInsensitiveCompare(rhs.artist) == .orderedAscending
+            case .album:
+                ordered = (lhs.albumName ?? "").localizedCaseInsensitiveCompare(rhs.albumName ?? "") == .orderedAscending
+            case .dateAdded:
+                ordered = (library.dateAdded(for: lhs.videoId) ?? .distantPast) < (library.dateAdded(for: rhs.videoId) ?? .distantPast)
+            case .playCount:
+                ordered = library.playCount(for: lhs.videoId) < library.playCount(for: rhs.videoId)
             }
-            Button("Clear history", role: .destructive) { confirmClear = true }.listRowBackground(Color.clear)
+            return sortAscending ? ordered : !ordered
         }
     }
 
-    private func playShuffle(_ songs: [Song]) -> some View {
-        HStack(spacing: 12) {
-            Button { player.play(songs) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
-            Button { player.play(songs.shuffled()) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
-                .buttonStyle(.bordered)
+    private func playShuffleHeader(_ songs: [Song]) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            Button {
+                Haptics.impact(.light)
+                player.play(songs)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: true)
+
+            Button {
+                Haptics.impact(.light)
+                player.play(songs.shuffled())
+            } label: {
+                Label("Shuffle", systemImage: "shuffle")
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: false)
         }
-        .controlSize(.regular)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
     }
 
-    private func empty(_ title: String, _ message: String) -> some View {
-        VStack(spacing: 6) {
-            Text(title).font(.headline)
-            Text(message).font(.subheadline).foregroundStyle(Theme.subtle).multilineTextAlignment(.center)
+    private func handleAudioImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            Task {
+                var importedCount = 0
+                for url in urls {
+                    if (try? await library.importLocalAudio(from: url)) != nil {
+                        importedCount += 1
+                    }
+                }
+                if importedCount > 0 {
+                    Haptics.notification(.success)
+                    statusBanner = "Imported \(importedCount) audio \(importedCount == 1 ? "file" : "files")."
+                }
+            }
+        case .failure(let error):
+            library.downloadError = "Import failed: \(error.localizedDescription)"
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+    }
+
+    private func handleBackupImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                try library.importBackup(data)
+                Haptics.notification(.success)
+                statusBanner = "Library backup restored."
+            } catch {
+                library.downloadError = "Couldn't restore backup: \(error.localizedDescription)"
+            }
+        case .failure(let error):
+            library.downloadError = "Couldn't open backup file: \(error.localizedDescription)"
+        }
     }
 }
 
-/** A playlist made on the phone: play it, reorder it, rename it, download it. */
+// MARK: - Local Playlist View
+
+/** A playlist made on the phone: play it, reorder it, rename it, edit description, move to folder, download it. */
 struct LocalPlaylistView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
+
     let id: String
     @State private var renaming = false
     @State private var name = ""
+    @State private var editingDescription = false
+    @State private var descriptionText = ""
     @State private var confirmDelete = false
 
     var body: some View {
         Group {
             if let p = library.playlist(id) {
+                let duplicates = library.duplicateTracks(in: id)
                 List {
-                    header(p).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    ForEach(Array(p.songs.enumerated()), id: \.element.videoId) { i, song in
-                        SongRow(song: song, inPlaylist: id) { player.play(p.songs, from: i) }.listRowBackground(Color.clear)
+                    header(p)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                    if !duplicates.isEmpty {
+                        HStack(spacing: AppSpacing.xs) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.yellow)
+                            Text("\(duplicates.count) duplicate \(duplicates.count == 1 ? "track" : "tracks") detected")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.primaryText)
+                            Spacer()
+                        }
+                        .padding(AppSpacing.sm)
+                        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
-                    .onDelete { offsets in offsets.map { p.songs[$0].videoId }.forEach { library.remove($0, from: id) } }
+
+                    ForEach(Array(p.songs.enumerated()), id: \.element.videoId) { i, song in
+                        SongRow(song: song, inPlaylist: id) {
+                            player.play(p.songs, from: i)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    .onDelete { offsets in
+                        offsets.map { p.songs[$0].videoId }.forEach { library.remove($0, from: id) }
+                    }
                     .onMove { from, to in
                         var songs = p.songs
                         songs.move(fromOffsets: from, toOffset: to)
                         library.reorder(id, songs)
                     }
+
                     if p.songs.isEmpty {
-                        Text("Add songs from any song's menu: Add to playlist.")
-                            .font(.subheadline).foregroundStyle(Theme.subtle).frame(maxWidth: .infinity).padding(.vertical, 30)
-                            .listRowBackground(Color.clear)
+                        EmptyState(
+                            systemImage: "music.note",
+                            title: "Playlist is empty",
+                            message: "Add songs from any song's menu: Add to playlist."
+                        )
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                 }
                 .listStyle(.plain)
@@ -241,20 +1272,70 @@ struct LocalPlaylistView: View {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
                         EditButton()
                         Menu {
-                            Button { name = p.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
-                            Button { library.downloadAll(p.songs) } label: { Label("Download all", systemImage: "arrow.down.circle") }
-                            Button(role: .destructive) { confirmDelete = true } label: { Label("Delete playlist", systemImage: "trash") }
-                        } label: { Image(systemName: "ellipsis.circle") }
+                            Button {
+                                name = p.name
+                                renaming = true
+                            } label: {
+                                Label("Rename", systemImage: "pencil")
+                            }
+                            Button {
+                                descriptionText = p.description ?? ""
+                                editingDescription = true
+                            } label: {
+                                Label("Edit Description", systemImage: "text.alignleft")
+                            }
+                            Button {
+                                library.duplicatePlaylist(id)
+                                Haptics.notification(.success)
+                            } label: {
+                                Label("Duplicate Playlist", systemImage: "doc.on.doc")
+                            }
+                            if !library.folders.isEmpty {
+                                Menu("Move to Folder") {
+                                    if p.folderId != nil {
+                                        Button("Remove from Folder") {
+                                            library.movePlaylist(id, toFolder: nil)
+                                        }
+                                    }
+                                    ForEach(library.folders) { folder in
+                                        Button(folder.name) {
+                                            library.movePlaylist(id, toFolder: folder.id)
+                                        }
+                                    }
+                                }
+                            }
+                            Button {
+                                library.downloadAll(p.songs)
+                            } label: {
+                                Label("Download All", systemImage: "arrow.down.circle")
+                            }
+                            Button(role: .destructive) {
+                                confirmDelete = true
+                            } label: {
+                                Label("Delete Playlist", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
                     }
                 }
             } else {
-                Text("This playlist was deleted.").foregroundStyle(Theme.subtle)
+                EmptyState(
+                    systemImage: "music.note.list",
+                    title: "Playlist deleted",
+                    message: "This playlist is no longer in your library."
+                )
             }
         }
-        .background(Theme.background)
-        .alert("Rename playlist", isPresented: $renaming) {
+        .background(AppTheme.background)
+        .alert("Rename Playlist", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Save") { library.renamePlaylist(id, to: name) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Playlist Description", isPresented: $editingDescription) {
+            TextField("Description", text: $descriptionText)
+            Button("Save") { library.setPlaylistDescription(id, description: descriptionText) }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Delete this playlist?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -266,29 +1347,369 @@ struct LocalPlaylistView: View {
     }
 
     private func header(_ p: LocalPlaylist) -> some View {
-        VStack(spacing: 12) {
-            PlaylistCover(playlist: p, corner: 14)
+        VStack(spacing: AppSpacing.sm) {
+            PlaylistCover(playlist: p, corner: AppRadius.md)
                 .frame(width: 200, height: 200)
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
-            Text(p.name).font(.title2.weight(.bold)).multilineTextAlignment(.center)
-            Text([songCount(p.songs.count), totalLength(p.songs)].filter { !$0.isEmpty }.joined(separator: " • "))
-                .font(.subheadline).foregroundStyle(Theme.subtle)
-            HStack(spacing: 12) {
-                Button { player.play(p.songs) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
-                Button { player.play(p.songs.shuffled()) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered)
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+
+            Text(p.name)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(AppTheme.primaryText)
+                .multilineTextAlignment(.center)
+
+            if let desc = p.description, !desc.isEmpty {
+                Text(desc)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+                    .multilineTextAlignment(.center)
             }
-            .controlSize(.large)
+
+            Text([songCount(p.songs.count), totalLength(p.songs)].filter { !$0.isEmpty }.joined(separator: " • "))
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.subtle)
+
+            HStack(spacing: AppSpacing.sm) {
+                Button {
+                    Haptics.impact(.light)
+                    player.play(p.songs)
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: true)
+
+                Button {
+                    Haptics.impact(.light)
+                    player.play(p.songs.shuffled())
+                } label: {
+                    Label("Shuffle", systemImage: "shuffle")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: false)
+            }
             .disabled(p.songs.isEmpty)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.vertical, AppSpacing.sm)
     }
 
     private func totalLength(_ songs: [Song]) -> String {
         let total = songs.reduce(Int64(0)) { $0 + $1.durationMs } / 1000
         guard total > 0 else { return "" }
         return total >= 3600 ? "\(total / 3600) h \(total % 3600 / 60) min" : "\(total / 60) min"
+    }
+}
+
+// MARK: - Smart Playlist Editor & Detail
+
+struct SmartPlaylistEditorSheet: View {
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    let existing: SmartPlaylist?
+    let onSave: (String, [SmartPlaylistRule], Bool) -> Void
+
+    @State private var name: String
+    @State private var matchAll: Bool
+    @State private var rules: [SmartPlaylistRule]
+
+    init(existing: SmartPlaylist?, onSave: @escaping (String, [SmartPlaylistRule], Bool) -> Void) {
+        self.existing = existing
+        self.onSave = onSave
+        _name = State(initialValue: existing?.name ?? "")
+        _matchAll = State(initialValue: existing?.matchAll ?? true)
+        _rules = State(initialValue: existing?.rules ?? [
+            SmartPlaylistRule(field: .isLiked, comparison: .isTrue)
+        ])
+    }
+
+    private var previewCount: Int {
+        let preview = SmartPlaylist(id: "preview", name: name, rules: rules, matchAll: matchAll)
+        return library.evaluateSmartPlaylist(preview).count
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Details") {
+                    TextField("Smart Playlist Name", text: $name)
+                    Picker("Match", selection: $matchAll) {
+                        Text("All rules (AND)").tag(true)
+                        Text("Any rule (OR)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section("Rules (\(previewCount) matching tracks)") {
+                    ForEach(rules.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                            Picker("Field", selection: Binding(
+                                get: { rules[index].field },
+                                set: { newField in
+                                    rules[index].field = newField
+                                    let valid = validComparisons(for: newField)
+                                    if !valid.contains(rules[index].comparison), let first = valid.first {
+                                        rules[index].comparison = first
+                                    }
+                                }
+                            )) {
+                                ForEach(SmartPlaylistRule.Field.allCases, id: \.self) { field in
+                                    Text(fieldLabel(field)).tag(field)
+                                }
+                            }
+
+                            Picker("Comparison", selection: $rules[index].comparison) {
+                                ForEach(validComparisons(for: rules[index].field), id: \.self) { comp in
+                                    Text(comparisonLabel(comp)).tag(comp)
+                                }
+                            }
+
+                            if needsValue(rules[index].comparison) {
+                                TextField("Value", text: $rules[index].value)
+                                    .textInputAutocapitalization(.never)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onDelete { offsets in
+                        rules.remove(atOffsets: offsets)
+                    }
+
+                    Button {
+                        rules.append(SmartPlaylistRule(field: .artist, comparison: .contains, value: ""))
+                    } label: {
+                        Label("Add Rule", systemImage: "plus.circle")
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "New Smart Playlist" : "Edit Smart Playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let resolved = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onSave(resolved.isEmpty ? "Smart Playlist" : resolved, rules, matchAll)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private func validComparisons(for field: SmartPlaylistRule.Field) -> [SmartPlaylistRule.Comparison] {
+        switch field {
+        case .artist, .album, .genre, .title:
+            return [.contains, .notContains, .equals, .notEquals]
+        case .duration, .playCount, .skipCount, .releaseYear:
+            return [.equals, .notEquals, .greaterThan, .lessThan, .atLeast, .atMost]
+        case .isLiked, .isDownloaded:
+            return [.isTrue, .isFalse]
+        case .dateAdded, .lastPlayed:
+            return [.withinDays, .olderThanDays]
+        }
+    }
+
+    private func needsValue(_ comp: SmartPlaylistRule.Comparison) -> Bool {
+        comp != .isTrue && comp != .isFalse
+    }
+
+    private func fieldLabel(_ field: SmartPlaylistRule.Field) -> String {
+        switch field {
+        case .artist: return "Artist"
+        case .album: return "Album"
+        case .genre: return "Genre"
+        case .title: return "Title"
+        case .duration: return "Duration (sec)"
+        case .playCount: return "Play Count"
+        case .skipCount: return "Skip Count"
+        case .isLiked: return "Liked"
+        case .isDownloaded: return "Downloaded"
+        case .dateAdded: return "Date Added"
+        case .lastPlayed: return "Last Played"
+        case .releaseYear: return "Release Year"
+        }
+    }
+
+    private func comparisonLabel(_ comp: SmartPlaylistRule.Comparison) -> String {
+        switch comp {
+        case .equals: return "is"
+        case .notEquals: return "is not"
+        case .contains: return "contains"
+        case .notContains: return "does not contain"
+        case .greaterThan: return "greater than"
+        case .lessThan: return "less than"
+        case .atLeast: return "at least"
+        case .atMost: return "at most"
+        case .isTrue: return "is true"
+        case .isFalse: return "is false"
+        case .withinDays: return "within last (days)"
+        case .olderThanDays: return "older than (days)"
+        }
+    }
+}
+
+struct SmartPlaylistDetailView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+    let smartPlaylist: SmartPlaylist
+    let onEdit: () -> Void
+
+    var body: some View {
+        let songs = library.evaluateSmartPlaylist(smartPlaylist)
+        List {
+            if songs.isEmpty {
+                EmptyState(
+                    systemImage: "wand.and.stars",
+                    title: "No matching songs",
+                    message: "Adjust the smart playlist rules or add more tracks to your library.",
+                    actionTitle: "Edit Rules",
+                    action: onEdit
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                HStack(spacing: AppSpacing.sm) {
+                    Button { player.play(songs) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                        .liquidGlassButton(prominent: true)
+                    Button { player.play(songs.shuffled()) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                        .liquidGlassButton(prominent: false)
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+                ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                    SongRow(song: song) { player.play(songs, from: index) }
+                        .listRowBackground(Color.clear)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(AppTheme.background)
+        .navigationTitle(smartPlaylist.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Edit", action: onEdit)
+            }
+        }
+    }
+}
+
+struct AutomaticCollectionDetailView: View {
+    @EnvironmentObject private var player: Player
+    let collection: AutomaticCollection
+
+    var body: some View {
+        List {
+            VStack(alignment: .leading, spacing: AppSpacing.xs) {
+                Text(collection.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+
+                HStack(spacing: AppSpacing.sm) {
+                    Button { player.play(collection.songs) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                        .liquidGlassButton(prominent: true)
+                    Button { player.play(collection.songs.shuffled()) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                        .liquidGlassButton(prominent: false)
+                }
+                .padding(.top, AppSpacing.xs)
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            ForEach(Array(collection.songs.enumerated()), id: \.element.videoId) { index, song in
+                SongRow(song: song) { player.play(collection.songs, from: index) }
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(AppTheme.background)
+        .navigationTitle(collection.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Bulk Playlist Picker & Backup Document
+
+struct BulkPlaylistPicker: View {
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+    let songs: [Song]
+    let onComplete: () -> Void
+    @State private var showNew = false
+    @State private var newName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button {
+                    showNew = true
+                } label: {
+                    Label("New Playlist", systemImage: "plus")
+                }
+
+                ForEach(library.playlists) { playlist in
+                    Button {
+                        for song in songs {
+                            library.add(song, to: playlist.id)
+                        }
+                        Haptics.notification(.success)
+                        onComplete()
+                        dismiss()
+                    } label: {
+                        HStack(spacing: AppSpacing.sm) {
+                            PlaylistCover(playlist: playlist).frame(width: 44, height: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(playlist.name).foregroundStyle(AppTheme.primaryText)
+                                Text(songCount(playlist.songs.count)).font(.caption).foregroundStyle(AppTheme.subtle)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Add \(songCount(songs.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .alert("New Playlist", isPresented: $showNew) {
+                TextField("Name", text: $newName)
+                Button("Create") {
+                    let id = library.createPlaylist(newName)
+                    for song in songs {
+                        library.add(song, to: id)
+                    }
+                    Haptics.notification(.success)
+                    onComplete()
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct LibraryBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

@@ -2,276 +2,933 @@ import AVKit
 import OpenTuneCore
 import SwiftUI
 
-/** The full player: the cover (or lyrics, or the queue), then the controls. */
+/// Full-screen Now Playing experience with adaptive artwork-derived Liquid Glass,
+/// seamless Cover / Lyrics / Queue switching, full transport & utility controls,
+/// and an advanced QueuePane with manual vs. autoplay separation, undo, and history.
 struct PlayerView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
-    @State private var pane = Pane.cover
-    @State private var scrub: Double?
-    @AppStorage("player.background") private var background = "artwork"
-    @AppStorage("player.lyricsPreview") private var lyricsPreview = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    enum Pane { case cover, lyrics, queue }
+    @AppStorage("player.background") private var background = "artwork"
+    @AppStorage("player.animatedBackground") private var animatedBackground = true
+    @AppStorage("player.lyricsPreview") private var lyricsPreview = true
+
+    @State private var pane: Pane
+    @State private var scrub: Double?
+    @State private var artworkTint: Color?
+    @State private var showingAudioSettings = false
+    @State private var showingTrackInfo = false
+    @State private var animateBackdropPhase = false
+
+    init(initialPane: Pane = .cover) {
+        _pane = State(initialValue: initialPane)
+    }
+
+    enum Pane: String, CaseIterable, Identifiable {
+        case cover = "Cover"
+        case lyrics = "Lyrics"
+        case queue = "Queue"
+
+        var id: String { rawValue }
+
+        var icon: String {
+            switch self {
+            case .cover: return "square.stack"
+            case .lyrics: return "quote.bubble"
+            case .queue: return "list.bullet"
+            }
+        }
+    }
+
+    private var activeTint: Color {
+        AppTheme.adaptiveTint(from: artworkTint)
+    }
 
     var body: some View {
         ZStack {
             backdrop
-            VStack(spacing: 18) {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 38, height: 5).padding(.top, 8)
+
+            VStack(spacing: AppSpacing.md) {
+                headerBar
+
                 Group {
                     switch pane {
-                    case .cover: cover
-                    case .lyrics: LyricsPane()
-                    case .queue: QueuePane()
+                    case .cover:
+                        coverPane
+                    case .lyrics:
+                        LyricsPane()
+                    case .queue:
+                        QueuePane()
                     }
                 }
-                .frame(maxHeight: .infinity)
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+
                 titleRow
+
                 if lyricsPreview && pane == .cover, case let .synced(lines, _)? = player.lyrics {
                     let at = lines.activeIndex(Int64(player.position * 1000))
                     if lines.indices.contains(at) {
-                        Button { pane = .lyrics } label: {
-                            Text(lines[at].text).font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain).accessibilityLabel("Open lyrics: " + lines[at].text)
+                        Button {
+                            Haptics.selection()
+                            pane = .lyrics
+                        } label: {
+                            HStack(spacing: AppSpacing.xs) {
+                                Image(systemName: "quote.bubble.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(activeTint)
+                                Text(lines[at].text)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, AppSpacing.sm)
+                            .padding(.vertical, AppSpacing.xs)
+                            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), tint: activeTint.opacity(0.25), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open lyrics: \(lines[at].text)")
                     }
                 }
+
                 seekBar
                 controls
                 bottomBar
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 12)
-            .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 1), value: pane)
+            .padding(.horizontal, AppSpacing.lg)
+            .padding(.bottom, AppSpacing.sm)
+            .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
         }
         .preferredColorScheme(.dark)
+        .task(id: player.current?.videoId) {
+            await loadArtworkTint(for: player.current)
+        }
+        .sheet(isPresented: $showingAudioSettings) {
+            AudioSettingsSheet()
+        }
+        .sheet(isPresented: $showingTrackInfo) {
+            TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
+            pane = .lyrics
+        }
     }
+
+    // MARK: - Backdrop
 
     private var backdrop: some View {
         ZStack {
             if background == "amoled" {
                 Color.black
             } else {
-                Theme.background
+                AppTheme.background
+
                 if background == "artwork" {
                     Artwork(url: player.current?.thumbnailUrl, size: Art.card, corner: 0)
-                        .scaleEffect(1.6).blur(radius: 70).opacity(0.6)
-                } else {
-                    LinearGradient(colors: [Theme.accent.opacity(0.3), Theme.background], startPoint: .top, endPoint: .bottom)
+                        .scaleEffect(animatedBackground && !reduceMotion && animateBackdropPhase ? 1.75 : 1.55)
+                        .rotationEffect(.degrees(animatedBackground && !reduceMotion && animateBackdropPhase ? 8 : -4))
+                        .blur(radius: 75)
+                        .opacity(0.55)
                 }
-                LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+
+                LinearGradient(
+                    colors: [
+                        activeTint.opacity(background == "gradient" ? 0.42 : 0.24),
+                        Color.black.opacity(0.45),
+                        Color.black.opacity(0.78)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if animatedBackground && !reduceMotion && background != "amoled" {
+                    RadialGradient(
+                        colors: [activeTint.opacity(0.28), .clear],
+                        center: animateBackdropPhase ? .topTrailing : .bottomLeading,
+                        startRadius: 20,
+                        endRadius: 420
+                    )
+                    .blendMode(.plusLighter)
+                }
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: player.current?.videoId)
+        .adaptiveAnimation(.easeInOut(duration: 0.65), value: player.current?.videoId, reduceMotion: reduceMotion)
+        .adaptiveAnimation(.easeInOut(duration: 0.65), value: artworkTint, reduceMotion: reduceMotion)
+        .onAppear {
+            guard animatedBackground, !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
+                animateBackdropPhase = true
+            }
+        }
+        .onChange(of: animatedBackground) { enabled in
+            if enabled && !reduceMotion {
+                withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
+                    animateBackdropPhase = true
+                }
+            } else {
+                animateBackdropPhase = false
+            }
+        }
     }
 
-    private var cover: some View {
+    private func loadArtworkTint(for song: Song?) async {
+        guard let song else {
+            artworkTint = nil
+            return
+        }
+        if let cached = ArtworkColorExtractor.shared.cachedColor(for: song.videoId) {
+            if reduceMotion {
+                artworkTint = cached
+            } else {
+                withAnimation(.easeInOut(duration: 0.6)) { artworkTint = cached }
+            }
+            return
+        }
+        guard let url = song.thumbnailUrl.artworkAt(Art.card),
+              let image = await ArtworkImageCache.shared.image(for: url) else {
+            return
+        }
+        let extracted = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: song.videoId)
+        guard !Task.isCancelled else { return }
+        if reduceMotion {
+            artworkTint = extracted
+        } else {
+            withAnimation(.easeInOut(duration: 0.6)) { artworkTint = extracted }
+        }
+    }
+
+    // MARK: - Header & Pane Switcher
+
+    private var headerBar: some View {
+        VStack(spacing: AppSpacing.sm) {
+            Capsule()
+                .fill(.white.opacity(0.32))
+                .frame(width: 38, height: 5)
+                .padding(.top, AppSpacing.xs)
+                .accessibilityHidden(true)
+
+            HStack(spacing: AppSpacing.xs) {
+                Button {
+                    Haptics.impact(.light)
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 34, height: 34)
+                }
+                .liquidGlass(in: Circle(), interactive: true)
+                .accessibilityLabel("Close player")
+
+                Spacer(minLength: 4)
+
+                LiquidGlassContainer(spacing: 4) {
+                    HStack(spacing: 2) {
+                        ForEach(Pane.allCases) { item in
+                            Button {
+                                Haptics.selection()
+                                pane = item
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: item.icon)
+                                        .font(.caption.weight(.semibold))
+                                    Text(item.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(pane == item ? .black : .white.opacity(0.85))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    pane == item ? AnyShapeStyle(.white) : AnyShapeStyle(.clear),
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(pane == item ? [.isSelected] : [])
+                        }
+                    }
+                    .padding(3)
+                    .liquidGlass(in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    Button {
+                        showingTrackInfo = true
+                    } label: {
+                        Label("Track Info & Quality", systemImage: "waveform.path.ecg")
+                    }
+
+                    Button {
+                        showingAudioSettings = true
+                    } label: {
+                        Label("Equalizer & Audio", systemImage: "slider.horizontal.3")
+                    }
+
+                    if background != "amoled" {
+                        Toggle(isOn: $animatedBackground) {
+                            Label("Animated Backdrop", systemImage: "sparkles")
+                        }
+                    }
+
+                    if let song = player.current,
+                       let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        ShareLink(item: shareURL, subject: Text(song.title), message: Text("\(song.title) — \(song.artist)")) {
+                            Label("Share Track", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 34, height: 34)
+                }
+                .liquidGlass(in: Circle(), interactive: true)
+                .accessibilityLabel("Player options")
+            }
+        }
+    }
+
+    // MARK: - Cover Pane
+
+    private var coverPane: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
-            Artwork(url: player.current?.thumbnailUrl, size: Art.player, corner: 18)
+            Artwork(url: player.current?.thumbnailUrl, size: Art.player, corner: AppRadius.xl)
                 .frame(width: side, height: side)
-                .scaleEffect(player.isPlaying ? 1 : 0.88)
-                .shadow(color: .black.opacity(0.45), radius: 30, y: 16)
-                .animation(.spring(response: 0.5, dampingFraction: 0.7), value: player.isPlaying)
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppRadius.xl, style: .continuous)
+                        .stroke(.white.opacity(0.14), lineWidth: 1)
+                )
+                .scaleEffect(player.isPlaying ? 1.0 : 0.88)
+                .shadow(color: activeTint.opacity(player.isPlaying ? 0.35 : 0.15), radius: 28, y: 14)
+                .shadow(color: .black.opacity(0.5), radius: 24, y: 16)
+                .adaptiveAnimation(.spring(response: 0.5, dampingFraction: 0.72), value: player.isPlaying, reduceMotion: reduceMotion)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onTapGesture(count: 2) { if let s = player.current { library.toggleLike(s) } }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    guard let song = player.current else { return }
+                    Haptics.impact(.medium)
+                    library.toggleLike(song)
+                }
+                .accessibilityLabel(player.current.map { "Album artwork for \($0.title) by \($0.artist)" } ?? "Album artwork")
+                .accessibilityHint("Double tap to like or unlike")
         }
     }
 
-    @ViewBuilder private var titleRow: some View {
+    // MARK: - Title & Metadata Row
+
+    @ViewBuilder
+    private var titleRow: some View {
         if let song = player.current {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(song.title).font(.title2.weight(.bold)).lineLimit(1)
-                    SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .body)
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                HStack(alignment: .center, spacing: AppSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(song.title)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .body)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        Haptics.impact(.light)
+                        library.toggleLike(song)
+                    } label: {
+                        Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
+                            .font(.title2)
+                            .foregroundStyle(library.isLiked(song) ? activeTint : .white.opacity(0.9))
+                            .symbolEffectBounce(library.isLiked(song))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
+
+                    if let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        ShareLink(item: shareURL, subject: Text(song.title), message: Text("\(song.title) — \(song.artist)")) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.title3)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 34, height: 38)
+                        }
+                        .accessibilityLabel("Share \(song.title)")
+                    }
+
+                    SongMenu(song: song)
+                        .font(.title3)
+                        .foregroundStyle(.white.opacity(0.9))
                 }
-                Spacer()
-                Button { library.toggleLike(song) } label: {
-                    Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                        .font(.title2)
-                        .foregroundStyle(library.isLiked(song) ? Theme.accent : .white)
-                        .symbolEffectBounce(library.isLiked(song))
+
+                if let error = player.error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(2)
                 }
-                SongMenu(song: song).font(.title3)
-            }
-            if let error = player.error {
-                Text(error).font(.caption).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).lineLimit(2)
             }
         }
     }
+
+    // MARK: - Seek Bar
 
     private var seekBar: some View {
-        VStack(spacing: 4) {
-            Slider(value: Binding(
-                get: { scrub ?? player.position },
-                set: { scrub = $0 }
-            ), in: 0...max(player.duration, 1)) { editing in
-                if !editing, let s = scrub { player.seek(to: s); scrub = nil }
+        let activePosition = scrub ?? player.position
+        let safeDuration = max(player.duration, 1)
+
+        return VStack(spacing: AppSpacing.xxs) {
+            Slider(
+                value: Binding(
+                    get: { min(max(activePosition, 0), safeDuration) },
+                    set: { newValue in
+                        if scrub == nil { Haptics.selection() }
+                        scrub = newValue
+                    }
+                ),
+                in: 0...safeDuration
+            ) { editing in
+                if !editing, let target = scrub {
+                    Haptics.selection()
+                    player.seek(to: target)
+                    scrub = nil
+                }
             }
-            .tint(.white)
+            .tint(scrub != nil ? activeTint : .white)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(formatTime(activePosition)) of \(formatTime(player.duration))")
+            .accessibilityAdjustableAction { direction in
+                let delta: Double = direction == .increment ? 10 : -10
+                let target = min(max(player.position + delta, 0), safeDuration)
+                player.seek(to: target)
+            }
+
             HStack {
-                Text(formatTime(scrub ?? player.position))
+                Text(formatTime(activePosition))
+                    .foregroundStyle(scrub != nil ? .white : .white.opacity(0.68))
                 Spacer()
-                Text("-" + formatTime(max(0, player.duration - (scrub ?? player.position))))
+                if scrub != nil {
+                    Text("Scrubbing")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(activeTint)
+                    Spacer()
+                }
+                Text("-" + formatTime(max(0, player.duration - activePosition)))
+                    .foregroundStyle(.white.opacity(0.68))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(Theme.subtle)
         }
     }
+
+    // MARK: - Transport Controls
 
     private var controls: some View {
         HStack {
-            Button { player.toggleShuffle() } label: {
-                Image(systemName: "shuffle").foregroundStyle(player.shuffled ? Theme.accent : .white.opacity(0.7))
+            Button {
+                Haptics.selection()
+                player.toggleShuffle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .foregroundStyle(player.shuffled ? activeTint : .white.opacity(0.75))
+                    .frame(width: 44, height: 44)
             }
+            .accessibilityLabel(player.shuffled ? "Shuffle on" : "Shuffle off")
+
             Spacer()
-            Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 30)) }
+
+            Button {
+                Haptics.impact(.light)
+                player.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+            }
+            .accessibilityLabel("Previous track")
+
             Spacer()
-            Button { player.toggle() } label: {
+
+            Button {
+                Haptics.impact(.medium)
+                player.toggle()
+            } label: {
                 ZStack {
-                    Circle().fill(.white).frame(width: 74, height: 74)
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 74, height: 74)
+                        .shadow(color: activeTint.opacity(0.28), radius: 14, y: 4)
                     if player.isBuffering && !player.isPlaying {
-                        ProgressView().tint(.black)
+                        ProgressView()
+                            .tint(.black)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 30, weight: .bold)).foregroundStyle(.black)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(.black)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
             }
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
             Spacer()
-            Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 30)) }
-            Spacer()
-            Button { player.repeatMode = player.repeatMode.next } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                    .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.7) : Theme.accent)
+
+            Button {
+                Haptics.impact(.light)
+                player.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
             }
-            .accessibilityLabel(player.repeatMode == .off ? "Repeat off" : player.repeatMode == .all ? "Repeat all" : "Repeat this song")
+            .accessibilityLabel("Next track")
+
+            Spacer()
+
+            Button {
+                Haptics.selection()
+                player.repeatMode = player.repeatMode.next
+            } label: {
+                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                    .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.75) : activeTint)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(
+                player.repeatMode == .off
+                    ? "Repeat off"
+                    : player.repeatMode == .all ? "Repeat all" : "Repeat this song"
+            )
         }
         .buttonStyle(.plain)
         .font(.title3)
     }
 
+    // MARK: - Bottom Utility Bar
+
     private var bottomBar: some View {
-        HStack {
-            paneButton(.lyrics, "quote.bubble")
-            Spacer()
-            SleepMenu()
-            Spacer()
-            AirPlayButton().frame(width: 30, height: 30)
-            Spacer()
-            SpeedMenu()
-            Spacer()
-            paneButton(.queue, "list.bullet")
+        LiquidGlassContainer(spacing: AppSpacing.xs) {
+            HStack(spacing: AppSpacing.xs) {
+                paneButton(.lyrics, "quote.bubble", label: "Lyrics")
+                Spacer(minLength: 2)
+                SleepMenu(accentTint: activeTint)
+                Spacer(minLength: 2)
+                AirPlayButton(activeTint: UIColor(activeTint))
+                    .frame(width: 36, height: 36)
+                    .accessibilityLabel("AirPlay output")
+                Spacer(minLength: 2)
+                SpeedMenu()
+                Spacer(minLength: 2)
+                Button {
+                    Haptics.impact(.light)
+                    showingAudioSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.title3)
+                        .foregroundStyle(player.isEqualizerActive ? activeTint : .white.opacity(0.85))
+                        .frame(width: 38, height: 34)
+                        .background(
+                            player.isEqualizerActive ? AnyShapeStyle(activeTint.opacity(0.2)) : AnyShapeStyle(.clear),
+                            in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Equalizer and audio settings")
+                Spacer(minLength: 2)
+                paneButton(.queue, "list.bullet", label: "Queue")
+            }
+            .padding(.horizontal, AppSpacing.sm)
+            .padding(.vertical, 6)
+            .liquidGlass(in: Capsule())
         }
-        .padding(.horizontal, 12)
     }
 
-    private func paneButton(_ p: Pane, _ icon: String) -> some View {
-        Button { pane = pane == p ? .cover : p } label: {
+    private func paneButton(_ target: Pane, _ icon: String, label: String) -> some View {
+        Button {
+            Haptics.selection()
+            pane = pane == target ? .cover : target
+        } label: {
             Image(systemName: icon)
                 .font(.title3)
-                .foregroundStyle(pane == p ? .black : .white.opacity(0.8))
-                .frame(width: 40, height: 34)
-                .background(pane == p ? AnyShapeStyle(.white) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(pane == target ? .black : .white.opacity(0.85))
+                .frame(width: 38, height: 34)
+                .background(
+                    pane == target ? AnyShapeStyle(.white) : AnyShapeStyle(.clear),
+                    in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(pane == target ? "Close \(label)" : "Open \(label)")
     }
 }
 
-/** Synced lyrics that follow the song; tap a line to go there. */
-struct LyricsPane: View {
-    @EnvironmentObject private var player: Player
-
-    var body: some View {
-        Group {
-            switch player.lyrics {
-            case let .synced(lines, source)?:
-                let active = lines.activeIndex(Int64(player.position * 1000))
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                                Text(line.text)
-                                    .font(.system(size: 28, weight: .bold))
-                                    .foregroundStyle(.white.opacity(i == active ? 1 : (i < active ? 0.45 : 0.3)))
-                                    .scaleEffect(i == active ? 1 : 0.96, anchor: .leading)
-                                    .blur(radius: i == active ? 0 : (abs(i - active) > 2 ? 1.2 : 0.5))
-                                    .animation(.spring(response: 0.45, dampingFraction: 1), value: active)
-                                    .id(i)
-                                    .onTapGesture { player.seek(to: Double(line.startMs) / 1000) }
-                            }
-                            Text("Lyrics from \(source)").font(.caption).foregroundStyle(Theme.subtle).padding(.top, 20)
-                        }
-                        .padding(.vertical, 120)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onChange(of: active) { i in
-                        withAnimation(.spring(response: 0.6, dampingFraction: 1)) { proxy.scrollTo(max(i, 0), anchor: .center) }
-                    }
-                    .onAppear { proxy.scrollTo(max(active, 0), anchor: .center) }
-                }
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12), .init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            case let .plain(text, source)?:
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("These lyrics aren't synced to the music.").font(.caption).foregroundStyle(Theme.subtle)
-                        Text(text).font(.title3.weight(.semibold)).lineSpacing(8)
-                        Text("Lyrics from \(source)").font(.caption).foregroundStyle(Theme.subtle)
-                    }
-                    .padding(.vertical, 20)
-                }
-            case nil:
-                if player.lyricsLoading {
-                    ProgressView()
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "quote.bubble").font(.largeTitle).foregroundStyle(Theme.subtle)
-                        Text("No lyrics for this one").foregroundStyle(Theme.subtle)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
+// MARK: - Advanced Queue Pane
 
 struct QueuePane: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+
+    @State private var showingHistory = false
+    @State private var showingSavePlaylist = false
+    @State private var playlistName = ""
+
+    private var indexedUpNext: [(offset: Int, song: Song)] {
+        player.upNext.enumerated().map { (offset: $0.offset, song: $0.element) }
+    }
+
+    private var manuallyQueued: [(offset: Int, song: Song)] {
+        indexedUpNext.filter { player.isManuallyQueued($0.song) }
+    }
+
+    private var autoplayUpcoming: [(offset: Int, song: Song)] {
+        indexedUpNext.filter { !player.isManuallyQueued($0.song) }
+    }
 
     var body: some View {
-        List {
-            if let now = player.current {
-                Section("Now playing") {
-                    SongRow(song: now) {}.listRowBackground(Color.clear)
+        VStack(spacing: AppSpacing.xs) {
+            queueToolbar
+
+            List {
+                if let now = player.current {
+                    Section {
+                        SongRow(song: now) {}
+                            .listRowBackground(Color.white.opacity(0.06))
+                    } header: {
+                        Text("Now Playing")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+
+                if !manuallyQueued.isEmpty {
+                    Section {
+                        ForEach(manuallyQueued, id: \.song.videoId) { item in
+                            SongRow(song: item.song) {
+                                player.jump(to: player.index + 1 + item.offset)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                        .onDelete { localOffsets in
+                            let mapped = IndexSet(localOffsets.map { manuallyQueued[$0].offset })
+                            Haptics.impact(.light)
+                            player.remove(at: mapped)
+                        }
+                        .onMove { localSource, localDestination in
+                            move(within: manuallyQueued, from: localSource, to: localDestination)
+                        }
+                    } header: {
+                        HStack {
+                            Label("Manually Queued", systemImage: "text.insert")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                            Spacer()
+                            Text("\(manuallyQueued.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                }
+
+                Section {
+                    if autoplayUpcoming.isEmpty && manuallyQueued.isEmpty {
+                        Text("Queue is empty")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(autoplayUpcoming, id: \.song.videoId) { item in
+                            SongRow(song: item.song) {
+                                player.jump(to: player.index + 1 + item.offset)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                        .onDelete { localOffsets in
+                            let mapped = IndexSet(localOffsets.map { autoplayUpcoming[$0].offset })
+                            Haptics.impact(.light)
+                            player.remove(at: mapped)
+                        }
+                        .onMove { localSource, localDestination in
+                            move(within: autoplayUpcoming, from: localSource, to: localDestination)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text(manuallyQueued.isEmpty ? "Up Next" : "Up Next / Autoplay")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Spacer()
+                        Toggle("Autoplay", isOn: Binding(get: { player.autoplay }, set: { player.autoplay = $0 }))
+                            .labelsHidden()
+                            .tint(AppTheme.accent)
+                        Text("Autoplay")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
                 }
             }
-            Section {
-                ForEach(Array(player.upNext.enumerated()), id: \.element.videoId) { offset, song in
-                    SongRow(song: song) { player.jump(to: player.index + 1 + offset) }.listRowBackground(Color.clear)
-                }
-                .onDelete { player.remove(at: $0) }
-                .onMove { player.move(from: $0, to: $1) }
-            } header: {
-                HStack {
-                    Text("Up next")
-                    Spacer()
-                    Toggle("Autoplay", isOn: Binding(get: { player.autoplay }, set: { player.autoplay = $0 }))
-                        .labelsHidden().tint(Theme.accent)
-                    Text("Autoplay").font(.caption)
-                }
-            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.editMode, .constant(.active))
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.editMode, .constant(.active))
+        .sheet(isPresented: $showingHistory) {
+            QueueHistorySheet()
+        }
+        .alert("Save Queue as Playlist", isPresented: $showingSavePlaylist) {
+            TextField("Playlist name", text: $playlistName)
+            Button("Save") {
+                saveQueueAsPlaylist()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves the current song and all upcoming tracks to a new playlist.")
+        }
+    }
+
+    private var queueToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: AppSpacing.xs) {
+                if player.canUndoQueue {
+                    Button {
+                        Haptics.impact(.light)
+                        player.undoQueueChange()
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                    }
+                    .liquidGlass(in: Capsule(), tint: AppTheme.accent.opacity(0.3), interactive: true)
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    Haptics.selection()
+                    showingHistory = true
+                } label: {
+                    Label("History", systemImage: "clock.arrow.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                }
+                .liquidGlass(in: Capsule(), interactive: true)
+                .buttonStyle(.plain)
+
+                if player.current != nil || !player.upNext.isEmpty {
+                    Button {
+                        playlistName = player.current.map { "\($0.title) Mix" } ?? "Saved Queue"
+                        showingSavePlaylist = true
+                    } label: {
+                        Label("Save Playlist", systemImage: "text.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                    }
+                    .liquidGlass(in: Capsule(), interactive: true)
+                    .buttonStyle(.plain)
+                }
+
+                if !player.upNext.isEmpty {
+                    Button(role: .destructive) {
+                        Haptics.impact(.medium)
+                        player.clearUpcoming()
+                    } label: {
+                        Label("Clear", systemImage: "trash")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red.opacity(0.95))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                    }
+                    .liquidGlass(in: Capsule(), interactive: true)
+                    .buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func move(within section: [(offset: Int, song: Song)], from localSource: IndexSet, to localDestination: Int) {
+        let mappedSource = IndexSet(localSource.map { section[$0].offset })
+        let mappedDestination: Int
+        if localDestination >= section.count {
+            mappedDestination = (section.last?.offset ?? 0) + 1
+        } else {
+            mappedDestination = section[localDestination].offset
+        }
+        Haptics.selection()
+        player.move(from: mappedSource, to: mappedDestination)
+    }
+
+    private func saveQueueAsPlaylist() {
+        let trimmed = playlistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Saved Queue" : trimmed
+        var tracks: [Song] = []
+        if let current = player.current { tracks.append(current) }
+        tracks.append(contentsOf: player.upNext)
+        guard let first = tracks.first else { return }
+        let id = library.createPlaylist(name, with: first)
+        for song in tracks.dropFirst() {
+            library.add(song, to: id)
+        }
+        Haptics.notification(.success)
     }
 }
 
-/** Speed, and whether a faster song keeps its key. */
+// MARK: - Queue History Sheet
+
+private struct QueueHistorySheet: View {
+    @EnvironmentObject private var player: Player
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if player.queueHistory.isEmpty {
+                    VStack(spacing: AppSpacing.sm) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.largeTitle)
+                            .foregroundStyle(AppTheme.subtle)
+                        Text("No queue history yet")
+                            .font(.headline)
+                        Text("Tracks you play during this session will appear here.")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.subtle)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                } else {
+                    List {
+                        ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, song in
+                            SongRow(song: song) {
+                                player.play([song])
+                                dismiss()
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("Queue History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Track Info & Audio Quality Diagnostics Sheet
+
+private struct TrackDiagnosticsSheet: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    let song: Song?
+    let artworkTint: Color
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let song {
+                    Section("Track") {
+                        LabeledContent("Title", value: song.title)
+                        LabeledContent("Artist", value: song.artist)
+                        if let album = song.albumName, !album.isEmpty {
+                            LabeledContent("Album", value: album)
+                        }
+                        LabeledContent("Source", value: library.isDownloaded(song) ? "Offline Download" : "YouTube Music Stream")
+                        LabeledContent("Video ID", value: song.videoId)
+                    }
+                }
+
+                Section("Audio Pipeline Diagnostics") {
+                    let info = DiagnosticsInspector.read(
+                        from: player.diagnostics,
+                        isEqualizerActive: player.isEqualizerActive,
+                        crossfadeDuration: player.crossfadeDuration
+                    )
+                    LabeledContent("Codec", value: info.codec)
+                    LabeledContent("Bitrate", value: info.bitrate)
+                    LabeledContent("Output Route", value: info.outputRoute)
+                    LabeledContent("Equalizer Active", value: info.eqActive ? "Active (AVAudioEngine)" : "Bypassed")
+                    LabeledContent("Crossfade", value: info.crossfadeActive ? String(format: "Active (%.1fs)", player.crossfadeDuration) : "Off")
+                    LabeledContent("Loudness Normalization", value: player.loudnessNormalization ? "On" : "Off")
+                    LabeledContent("Mono Audio", value: player.monoAudio ? "On" : "Off")
+                }
+            }
+            .navigationTitle("Track & Audio Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .tint(artworkTint)
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Diagnostics Reflection Helper
+
+enum DiagnosticsInspector {
+    struct Snapshot {
+        var codec: String = "AAC / Opus"
+        var bitrate: String = "Adaptive"
+        var outputRoute: String = "System Output"
+        var eqActive: Bool = false
+        var crossfadeActive: Bool = false
+    }
+
+    static func read(from diagnostics: Any, isEqualizerActive: Bool, crossfadeDuration: Double) -> Snapshot {
+        var result = Snapshot()
+        result.eqActive = isEqualizerActive
+        result.crossfadeActive = crossfadeDuration > 0
+
+        let mirror = Mirror(reflecting: diagnostics)
+        for child in mirror.children {
+            guard let label = child.label?.lowercased() else { continue }
+            let unwrapped = unwrap(child.value)
+
+            if label.contains("codec"), let str = unwrapped as? String, !str.isEmpty {
+                result.codec = str
+            } else if label.contains("bitrate") {
+                if let kbps = unwrapped as? Int, kbps > 0 {
+                    result.bitrate = kbps > 1000 ? "\(kbps / 1000) kbps" : "\(kbps) kbps"
+                } else if let str = unwrapped as? String, !str.isEmpty {
+                    result.bitrate = str
+                }
+            } else if label.contains("route"), let str = unwrapped as? String, !str.isEmpty {
+                result.outputRoute = str
+            } else if label.contains("eq") || label.contains("equalizer"), let flag = unwrapped as? Bool {
+                result.eqActive = flag
+            } else if label.contains("crossfade"), let flag = unwrapped as? Bool {
+                result.crossfadeActive = flag
+            }
+        }
+        return result
+    }
+
+    private static func unwrap(_ value: Any) -> Any? {
+        let m = Mirror(reflecting: value)
+        if m.displayStyle != .optional { return value }
+        return m.children.first?.value
+    }
+}
+
+// MARK: - Speed & Sleep Menus & AirPlay
+
+/// Playback speed and pitch preservation menu.
 struct SpeedMenu: View {
     @EnvironmentObject private var player: Player
     static let speeds: [Float] = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2]
@@ -279,18 +936,23 @@ struct SpeedMenu: View {
     var body: some View {
         Menu {
             Picker("Speed", selection: Binding(get: { player.speed }, set: { player.speed = $0 })) {
-                ForEach(Self.speeds, id: \.self) { v in Text(Self.label(v)).tag(v) }
+                ForEach(Self.speeds, id: \.self) { v in
+                    Text(Self.label(v)).tag(v)
+                }
             }
             Toggle("Keep the pitch", isOn: Binding(get: { player.keepPitch }, set: { player.keepPitch = $0 }))
         } label: {
             Text(Self.label(player.speed))
                 .font(.subheadline.weight(.bold).monospacedDigit())
-                .foregroundStyle(player.speed == 1 ? .white.opacity(0.8) : .black)
-                .frame(minWidth: 40, minHeight: 34)
-                .padding(.horizontal, 2)
-                .background(player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(.white), in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(player.speed == 1 ? .white.opacity(0.85) : .black)
+                .frame(minWidth: 38, minHeight: 34)
+                .padding(.horizontal, 4)
+                .background(
+                    player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(.white),
+                    in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                )
         }
-        .accessibilityLabel("Playback speed " + Self.label(player.speed))
+        .accessibilityLabel("Playback speed \(Self.label(player.speed))")
     }
 
     static func label(_ v: Float) -> String {
@@ -299,18 +961,29 @@ struct SpeedMenu: View {
     }
 }
 
-/** Stops the music after a while, or at the end of the song. */
+/// Stops playback after a selected duration or at the end of the current song.
 struct SleepMenu: View {
     @EnvironmentObject private var player: Player
+    var accentTint: Color = AppTheme.accent
 
     var body: some View {
         Menu {
-            ForEach([5, 15, 30, 45, 60, 90], id: \.self) { m in
-                Button("\(m) minutes") { player.sleep(inMinutes: m) }
+            ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                Button("\(minutes) minutes") {
+                    Haptics.selection()
+                    player.sleep(inMinutes: minutes)
+                }
             }
-            Button("End of this song") { player.sleepAtEndOfSong() }
+            Button("End of Song") {
+                Haptics.selection()
+                player.sleepAtEndOfSong()
+            }
             if player.sleepAt != nil || player.sleepAtSongEnd {
-                Button("Turn off", role: .destructive) { player.sleep(inMinutes: nil) }
+                Divider()
+                Button("Turn Off", role: .destructive) {
+                    Haptics.selection()
+                    player.sleep(inMinutes: nil)
+                }
             }
         } label: {
             let on = player.sleepAt != nil || player.sleepAtSongEnd
@@ -324,35 +997,46 @@ struct SleepMenu: View {
                 }
             }
             .font(.title3)
-            .foregroundStyle(on ? Theme.accent : .white.opacity(0.8))
-            .frame(minWidth: 40, minHeight: 34)
+            .foregroundStyle(on ? accentTint : .white.opacity(0.85))
+            .frame(minWidth: 38, minHeight: 34)
         }
         .accessibilityLabel(player.sleepAt != nil || player.sleepAtSongEnd ? "Sleep timer on" : "Sleep timer")
     }
 }
 
-/** The system's AirPlay picker, for speakers and TVs. */
+/// System AirPlay route picker wrapped for SwiftUI.
 struct AirPlayButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerViewWrapper { AVRoutePickerViewWrapper() }
-    func updateUIView(_ uiView: AVRoutePickerViewWrapper, context: Context) {}
+    var activeTint: UIColor = UIColor(red: 1, green: 0.353, blue: 0.396, alpha: 1)
+
+    func makeUIView(context: Context) -> AVRoutePickerViewWrapper {
+        let view = AVRoutePickerViewWrapper()
+        view.setActiveTint(activeTint)
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerViewWrapper, context: Context) {
+        uiView.setActiveTint(activeTint)
+    }
 }
 
 final class AVRoutePickerViewWrapper: UIView {
     private let picker = AVRoutePickerView()
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         picker.tintColor = .white
-        picker.activeTintColor = UIColor(red: 1, green: 0.353, blue: 0.396, alpha: 1)
         picker.prioritizesVideoDevices = false
         addSubview(picker)
     }
-    required init?(coder: NSCoder) { fatalError() }
-    override func layoutSubviews() { super.layoutSubviews(); picker.frame = bounds }
-}
 
-private extension View {
-    /** A bounce on iOS 17's symbol effects; nothing before. */
-    @ViewBuilder func symbolEffectBounce(_ value: Bool) -> some View {
-        if #available(iOS 17.0, *) { self.symbolEffect(.bounce, value: value) } else { self }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setActiveTint(_ color: UIColor) {
+        picker.activeTintColor = color
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        picker.frame = bounds
     }
 }

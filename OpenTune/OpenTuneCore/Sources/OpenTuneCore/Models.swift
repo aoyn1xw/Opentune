@@ -1,6 +1,6 @@
 import Foundation
 
-/** A playable YouTube Music track. */
+/** A playable YouTube Music or local imported track. */
 public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var videoId: String
     public var title: String
@@ -14,12 +14,20 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var isVideo: Bool
     /** YouTube Music's "E" mark; nil where the source doesn't say. */
     public var isExplicit: Bool?
+    /** Local file name for user-imported audio tracks. */
+    public var localFileName: String?
+    /** Optional genre metadata (for local tracks or enriched catalogue items). */
+    public var genre: String?
+    /** Optional release year metadata. */
+    public var releaseYear: Int?
 
     public var id: String { videoId }
+    public var isLocalTrack: Bool { localFileName != nil }
 
     public init(
         videoId: String, title: String, artist: String, thumbnailUrl: String? = nil, durationText: String? = nil,
-        artistId: String? = nil, albumId: String? = nil, albumName: String? = nil, isVideo: Bool = false, isExplicit: Bool? = nil
+        artistId: String? = nil, albumId: String? = nil, albumName: String? = nil, isVideo: Bool = false, isExplicit: Bool? = nil,
+        localFileName: String? = nil, genre: String? = nil, releaseYear: Int? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -31,6 +39,9 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
         self.albumName = albumName
         self.isVideo = isVideo
         self.isExplicit = isExplicit
+        self.localFileName = localFileName
+        self.genre = genre
+        self.releaseYear = releaseYear
     }
 
     /** "3:20" as milliseconds, or 0. */
@@ -40,6 +51,8 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
         return parts.reduce(0) { $0 * 60 + $1 } * 1000
     }
 }
+
+public typealias ImportedTrack = Song
 
 public enum BrowseType: String, Codable, Sendable {
     case album, artist, playlist, other

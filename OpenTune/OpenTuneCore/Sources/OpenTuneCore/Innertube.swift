@@ -24,6 +24,11 @@ public actor Innertube {
         var androidSdkVersion: Int?
 
         /** iPhone YouTube: answered without a login, a token or a signature, and it serves AAC. */
+        static let iosLegacy = PlayerClient(
+            name: "IOS", version: "20.10.4", id: "5",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            osName: "iPhone", osVersion: "18.3.2.22D82", deviceMake: "Apple", deviceModel: "iPhone16,2"
+        )
         static let ios = PlayerClient(
             name: "IOS", version: "21.26.4", id: "5",
             userAgent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
@@ -39,6 +44,11 @@ public actor Innertube {
             name: "ANDROID_VR", version: "1.65.10", id: "28",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName: "Android", osVersion: "12L", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32
+        )
+        static let android = PlayerClient(
+            name: "ANDROID", version: "20.10.38", id: "3",
+            userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            osName: "Android", osVersion: "14", androidSdkVersion: 34
         )
     }
 
@@ -127,7 +137,7 @@ public actor Innertube {
      */
     public func stream(_ videoId: String) async throws -> Stream {
         var lastError: Error = Failure.noStream
-        for client in [PlayerClient.ios, .iosRecent, .androidVR] {
+        for client in [PlayerClient.iosLegacy, .ios, .androidVR, .android] {
             do {
                 let response = try await postPlayer(videoId, client)
                 let status = response.o("playabilityStatus").s("status")
