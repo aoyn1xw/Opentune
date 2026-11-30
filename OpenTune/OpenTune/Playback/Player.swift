@@ -2,8 +2,32 @@ import AVFoundation
 import Combine
 import MediaPlayer
 import OpenTuneCore
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+/**
+ * The playhead and track length, split from `Player` so the four-times-a-second
+ * position updates only invalidate views that actually draw progress.
+ */
+@MainActor
+final class PlaybackProgress: ObservableObject {
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+
+    var fraction: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(position / duration, 0), 1)
+    }
+}
+
+/** Re-renders only its content when playback progress changes. */
+struct ProgressReader<Content: View>: View {
+    @EnvironmentObject private var progress: PlaybackProgress
+    @ViewBuilder let content: (PlaybackProgress) -> Content
+
+    var body: some View { content(progress) }
+}
 
 /** What happens at the end of the queue, or of the song. */
 enum RepeatMode: String {
@@ -357,8 +381,15 @@ final class Player: ObservableObject {
     @Published private(set) var index: Int = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
-    @Published private(set) var position: Double = 0
-    @Published private(set) var duration: Double = 0
+    /** Playhead, mirrored into `progress`; not published so ticks don't redraw every observer of the player. */
+    private(set) var position: Double = 0 {
+        didSet { if progress.position != position { progress.position = position } }
+    }
+    @Published private(set) var duration: Double = 0 {
+        didSet { if progress.duration != duration { progress.duration = duration } }
+    }
+    /** High-frequency playback progress, observed only by views that draw the playhead. */
+    let progress = PlaybackProgress()
     @Published private(set) var error: String?
     @Published private(set) var lyrics: Lyrics?
     @Published private(set) var lyricsLoading = false

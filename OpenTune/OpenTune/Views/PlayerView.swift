@@ -69,7 +69,8 @@ struct PlayerView: View {
                 titleRow
 
                 if lyricsPreview && pane == .cover, case let .synced(lines, _)? = player.lyrics {
-                    let at = lines.activeIndex(Int64(player.position * 1000))
+                    ProgressReader { progress in
+                    let at = lines.activeIndex(Int64(progress.position * 1000))
                     if lines.indices.contains(at) {
                         Button {
                             Haptics.selection()
@@ -91,6 +92,7 @@ struct PlayerView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Open lyrics: \(lines[at].text)")
+                    }
                     }
                 }
 
@@ -380,8 +382,14 @@ struct PlayerView: View {
     // MARK: - Seek Bar
 
     private var seekBar: some View {
-        let activePosition = scrub ?? player.position
-        let safeDuration = max(player.duration, 1)
+        ProgressReader { progress in
+            seekBar(position: progress.position, duration: progress.duration)
+        }
+    }
+
+    private func seekBar(position: Double, duration: Double) -> some View {
+        let activePosition = scrub ?? position
+        let safeDuration = max(duration, 1)
 
         return VStack(spacing: AppSpacing.xxs) {
             Slider(
@@ -402,10 +410,10 @@ struct PlayerView: View {
             }
             .tint(scrub != nil ? activeTint : .white)
             .accessibilityLabel("Playback position")
-            .accessibilityValue("\(formatTime(activePosition)) of \(formatTime(player.duration))")
+            .accessibilityValue("\(formatTime(activePosition)) of \(formatTime(duration))")
             .accessibilityAdjustableAction { direction in
                 let delta: Double = direction == .increment ? 10 : -10
-                let target = min(max(player.position + delta, 0), safeDuration)
+                let target = min(max(position + delta, 0), safeDuration)
                 player.seek(to: target)
             }
 
@@ -419,7 +427,7 @@ struct PlayerView: View {
                         .foregroundStyle(activeTint)
                     Spacer()
                 }
-                Text("-" + formatTime(max(0, player.duration - activePosition)))
+                Text("-" + formatTime(max(0, duration - activePosition)))
                     .foregroundStyle(.white.opacity(0.68))
             }
             .font(.caption.monospacedDigit())

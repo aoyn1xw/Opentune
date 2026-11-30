@@ -179,11 +179,6 @@ struct MiniPlayer: View {
 
     @State private var artworkTint: Color?
 
-    private var progress: Double {
-        guard player.duration > 0 else { return 0 }
-        return min(max(player.position / player.duration, 0), 1)
-    }
-
     var body: some View {
         if let song = player.current {
             content(for: song)
@@ -217,10 +212,12 @@ struct MiniPlayer: View {
                     ZStack {
                         Circle()
                             .stroke(AppTheme.separator, lineWidth: 2.5)
-                        Circle()
-                            .trim(from: 0, to: progress)
-                            .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
+                        ProgressReader { progress in
+                            Circle()
+                                .trim(from: 0, to: progress.fraction)
+                                .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
                         if player.isBuffering && !player.isPlaying {
                             ProgressView()
                                 .scaleEffect(0.7)
@@ -252,10 +249,12 @@ struct MiniPlayer: View {
         .frame(height: inNativeAccessory ? 52 : 60)
         .overlay(alignment: .bottom) {
             if !inNativeAccessory {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(AppTheme.adaptiveTint(from: artworkTint).opacity(0.85))
-                        .frame(width: proxy.size.width * progress, height: 2)
+                ProgressReader { progress in
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(AppTheme.adaptiveTint(from: artworkTint).opacity(0.85))
+                            .frame(width: proxy.size.width * progress.fraction, height: 2)
+                    }
                 }
                 .frame(height: 2)
                 .padding(.horizontal, AppSpacing.md)

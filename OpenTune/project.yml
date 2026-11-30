@@ -11,9 +11,12 @@ packages:
     path: OpenTuneCore
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_EMIT_LOC_STRINGS: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     DEVELOPMENT_TEAM: ""
 targets:
   OpenTune:
@@ -23,14 +26,20 @@ targets:
       - path: OpenTune
         excludes:
           - Info.plist
+          - OpenTune.entitlements
+      - path: Shared
     dependencies:
       - package: OpenTuneCore
       - target: OpenTuneWidgets
+    entitlements:
+      path: OpenTune/OpenTune.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.opentune.ios
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios
         PRODUCT_NAME: OpenTune
-        INFOPLIST_FILE: OpenTune/OpenTune/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -46,9 +55,18 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
-        UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        NSUserActivityTypes:
+          - com.opentune.ios.playing
+        UISupportsDocumentBrowser: false
+        LSSupportsOpeningDocumentsInPlace: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
   OpenTuneWidgets:
     type: app-extension
     platform: iOS
@@ -56,13 +74,19 @@ targets:
       - path: OpenTuneWidgets
         excludes:
           - Info.plist
+          - OpenTuneWidgets.entitlements
+      - path: Shared
     dependencies:
       - package: OpenTuneCore
+    entitlements:
+      path: OpenTuneWidgets/OpenTuneWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.opentune.ios
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios.widgets
         PRODUCT_NAME: OpenTuneWidgets
-        INFOPLIST_FILE: OpenTune/OpenTuneWidgets/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: NO
@@ -71,7 +95,7 @@ targets:
     info:
       path: OpenTuneWidgets/Info.plist
       properties:
-        CFBundleDisplayName: OpenTuneWidgets
+        CFBundleDisplayName: OpenTune Widgets
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
@@ -88,7 +112,19 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios.tests
         PRODUCT_NAME: OpenTuneTests
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/OpenTune.app/OpenTune
+        GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+schemes:
+  OpenTune:
+    build:
+      targets:
+        OpenTune: all
+        OpenTuneTests: [test]
+    test:
+      targets:
+        - OpenTuneTests

@@ -44,6 +44,7 @@ enum LyricsFontSize: String, CaseIterable, Identifiable, Sendable {
 /// per-track sync offset adjustment, and custom `.lrc` import.
 struct LyricsPane: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var progress: PlaybackProgress
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("lyrics.fontSize") private var fontSizeRaw: String = LyricsFontSize.medium.rawValue
@@ -342,7 +343,7 @@ struct LyricsPane: View {
     }
 
     private func syncedLyricsView(lines: [LyricLine], source: String) -> some View {
-        let positionMs = Int64(player.position * 1000)
+        let positionMs = Int64(progress.position * 1000)
         let active = lines.activeIndex(positionMs)
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchingIndices: Set<Int> = {

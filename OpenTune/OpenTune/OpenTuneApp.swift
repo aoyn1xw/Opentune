@@ -27,7 +27,7 @@ struct OpenTuneApp: App {
                 .modifier(AppReadability())
                 .environmentObject(library)
                 .environmentObject(player)
-                .preferredColorScheme(.dark)
+                .environmentObject(player.progress)
                 .tint(Theme.accent)
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     SpotlightIndexer.shared.handleUserActivity(activity, player: player, library: library)
