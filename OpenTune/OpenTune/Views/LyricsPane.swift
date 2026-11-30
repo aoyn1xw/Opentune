@@ -60,6 +60,7 @@ struct LyricsPane: View {
     @State private var showReportDialog = false
     @State private var showReportConfirmation = false
     @State private var reportMessage = ""
+    @State private var showSingSheet = false
 
     // Translation, owned by LyricsTranslationManager (OpenTuneCore): on-device
     // Apple Translation with a persistent cache in Application Support. This
@@ -210,6 +211,11 @@ struct LyricsPane: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if showSingRow {
+                singRow
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+
             lyricsContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -282,6 +288,9 @@ struct LyricsPane: View {
         }
         .sheet(isPresented: $showVersionPicker) {
             versionPicker
+        }
+        .sheet(isPresented: $showSingSheet) {
+            SingView()
         }
     }
 
@@ -401,6 +410,14 @@ struct LyricsPane: View {
                 Divider()
 
                 Button {
+                    showSingSheet = true
+                } label: {
+                    Label("Sing — Separate Vocals", systemImage: "music.mic")
+                }
+
+                Divider()
+
+                Button {
                     showReportDialog = true
                 } label: {
                     Label("Report a Problem", systemImage: "exclamationmark.bubble")
@@ -417,6 +434,44 @@ struct LyricsPane: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
+    }
+
+    // MARK: - Sing
+
+    /**
+     * True when the Sing row belongs in the pane: stems active, a
+     * separation running or failed, stems ready but bypassed, or this song
+     * can be separated. A stream-only song shows nothing here — the Sing
+     * screen (from the ellipsis menu) explains why it is ineligible,
+     * instead of a permanent banner on every streamed song.
+     */
+    private var showSingRow: Bool {
+        switch player.singState {
+        case .notSeparated:
+            return player.singEligibility == .eligible
+        default:
+            return true
+        }
+    }
+
+    /** The vocal-level control plus a button to the full Sing screen. */
+    private var singRow: some View {
+        HStack(spacing: AppSpacing.sm) {
+            SingVocalLevelControl(onOpenSingSettings: { showSingSheet = true })
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                showSingSheet = true
+            } label: {
+                Image(systemName: "music.mic")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .frame(width: 34, height: 34)
+            }
+            .liquidGlass(in: Circle(), interactive: true)
+            .accessibilityLabel("Sing settings")
+        }
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.bottom, AppSpacing.xs)
     }
 
     // MARK: - Search Bar

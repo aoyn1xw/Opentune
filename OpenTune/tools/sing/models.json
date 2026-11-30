@@ -1,0 +1,96 @@
+{
+    "models": [
+        {
+            "attribution": "SCNet by Tong et al. (ICASSP 2024) \u2014 starrytong/SCNet, MIT. Pretrained weights redistributed under MIT with the author's written confirmation (issue #35).",
+            "conversionStatus": "Core ML artifact not built yet \u2014 run tools/sing/convert-scnet-to-coreml.py on a Mac, host the .mlpackage, then record its files and SHA-256 here and in SingModelCatalog.swift.",
+            "coremlArtifact": null,
+            "displayName": "SCNet",
+            "fftSize": 4096,
+            "framesPerSegment": 476,
+            "hopSize": 1024,
+            "id": "scnet",
+            "inputFeatureName": null,
+            "license": "MIT",
+            "onnxSource": {
+                "relativePath": "scnet.int8.onnx",
+                "sha256": "98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845",
+                "sizeBytes": 12900277,
+                "url": "https://huggingface.co/audiojs/scnet/resolve/main/scnet.int8.onnx"
+            },
+            "outputFeatureName": null,
+            "outputKind": "allStems",
+            "sampleRate": 44100,
+            "segmentSamples": 485100,
+            "sourceURL": "https://huggingface.co/audiojs/scnet",
+            "vocalsStemIndex": 0
+        },
+        {
+            "attribution": "UVR MDX-Net Voc FT, from Ultimate Vocal Remover \u2014 MIT, with credit to UVR and its developers.",
+            "conversionStatus": null,
+            "coremlArtifact": {
+                "files": [
+                    {
+                        "relativePath": "UVR-MDX-NET-Voc_FT.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+                        "sha256": "bdd6a5c0b2d3d9eae431f82a58e194c43f08cc3f9da664fdb4daa9d7c4b9bc43",
+                        "sizeBytes": 115669,
+                        "url": "https://huggingface.co/gyoom/UVR-MDX-CoreML/resolve/main/UVR-MDX-NET-Voc_FT.mlpackage/Data/com.apple.CoreML/model.mlmodel"
+                    },
+                    {
+                        "relativePath": "UVR-MDX-NET-Voc_FT.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+                        "sha256": "ee8aeba2251618d8248bfc3bbad49bb5d3b3ee0b6caa47182e08f2e5e3131c22",
+                        "sizeBytes": 33377792,
+                        "url": "https://huggingface.co/gyoom/UVR-MDX-CoreML/resolve/main/UVR-MDX-NET-Voc_FT.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+                    },
+                    {
+                        "relativePath": "UVR-MDX-NET-Voc_FT.mlpackage/Manifest.json",
+                        "sha256": null,
+                        "sizeBytes": 617,
+                        "url": "https://huggingface.co/gyoom/UVR-MDX-CoreML/resolve/main/UVR-MDX-NET-Voc_FT.mlpackage/Manifest.json",
+                        "verifyBySizeOnly": true
+                    }
+                ],
+                "packageName": "UVR-MDX-NET-Voc_FT.mlpackage"
+            },
+            "displayName": "UVR MDX-Net (Voc FT)",
+            "fftSize": 6144,
+            "framesPerSegment": 256,
+            "hopSize": 1024,
+            "id": "uvr-mdx-voc-ft",
+            "inputFeatureName": null,
+            "license": "MIT + credit",
+            "onnxSource": null,
+            "outputFeatureName": null,
+            "outputKind": "vocalsOnly",
+            "sampleRate": 44100,
+            "segmentSamples": 262144,
+            "sourceURL": "https://huggingface.co/gyoom/UVR-MDX-CoreML",
+            "vocalsStemIndex": 0
+        },
+        {
+            "attribution": "Open-Unmix UMX-HQ \u2014 MIT (Zenodo 3370489).",
+            "conversionStatus": "No published SHA-256 for vocals.onnx and no verified Core ML input contract \u2014 do not download until both are recorded. UMX-L weights are CC BY-NC-SA 4.0 and must never be substituted here.",
+            "coremlArtifact": null,
+            "displayName": "Open-Unmix UMX-HQ",
+            "fftSize": 4096,
+            "framesPerSegment": 256,
+            "hopSize": 1024,
+            "id": "umxhq",
+            "inputFeatureName": null,
+            "license": "MIT",
+            "onnxSource": {
+                "relativePath": "vocals.onnx",
+                "sha256": null,
+                "sizeBytes": null,
+                "url": "https://huggingface.co/edgetools/umx-hq/resolve/main/vocals.onnx"
+            },
+            "outputFeatureName": null,
+            "outputKind": "vocalsOnly",
+            "sampleRate": 44100,
+            "segmentSamples": 262144,
+            "sourceURL": "https://huggingface.co/edgetools/umx-hq",
+            "vocalsStemIndex": 0
+        }
+    ],
+    "note": "The machine-readable Sing model manifest. This mirrors SingModelCatalog.swift \u2014 the two must agree. A model is downloadable only when every file carries a sha256 (or is a small package-metadata file verified by size). The app never downloads a model without a recorded hash.",
+    "version": 1
+}

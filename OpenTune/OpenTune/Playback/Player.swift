@@ -114,6 +114,27 @@ final class AudioEnginePlayer {
     private let eq = AVAudioUnitEQ(numberOfBands: 10)
     private let monoMixer = AVAudioMixerNode()
 
+    // MARK: - OpenTune Sing (stem mixing)
+    //
+    // When separated stems exist for the file playing now, two extra player
+    // nodes feed a dedicated mixer into the same timePitch/EQ chain, so the
+    // vocals level can move live without restarting playback. The stem
+    // nodes replace `playerNode` as the timing source; everything
+    // downstream (EQ, balance, mono, rate) is unchanged. Gapless queueing
+    // does not combine with stems in v1 (`queueNext` refuses while stems
+    // are active and the next track loads normally).
+
+    private let vocalsNode = AVAudioPlayerNode()
+    private let instrumentalNode = AVAudioPlayerNode()
+    private let singMixer = AVAudioMixerNode()
+    /** Separated stems for the file playing now, when Sing is active. */
+    private var singStems: (vocals: AVAudioFile, instrumental: AVAudioFile)?
+    /** Vocal level 0...1 (0 = instrumental only, 1 = full mix). */
+    private var vocalLevel: Float = 1
+    private var singStemsActive: Bool { singStems != nil }
+    /** The node whose render time is the playhead. */
+    private var timingNode: AVAudioPlayerNode { singStemsActive ? vocalsNode : playerNode }
+
     private var audioFile: AVAudioFile?
     /** Frame in `audioFile` where the node's current schedule started. */
     private var seekFrameOffset: AVAudioFramePosition = 0
@@ -173,6 +194,9 @@ final class AudioEnginePlayer {
         engine.attach(timePitch)
         engine.attach(eq)
         engine.attach(monoMixer)
+        engine.attach(vocalsNode)
+        engine.attach(instrumentalNode)
+        engine.attach(singMixer)
 
         for i in 0..<Self.frequencies.count {
             let band = eq.bands[i]
@@ -224,10 +248,12 @@ final class AudioEnginePlayer {
      * Opens [url] and schedules it to start the moment the current file ends.
      * Only when its processing format matches the current file's (the graph is
      * connected for that format); returns false otherwise, and the caller loads
-     * it normally when the current file ends.
+     * it normally when the current file ends. Also false while Sing stems are
+     * active — gapless hand-over and stem mixing do not combine in v1.
      */
     @discardableResult
     func queueNext(url: URL) -> Bool {
+        guard singStems == nil else { return false }
         guard let current = audioFile else { return false }
         if queuedURL == url { return true }
         cancelQueued()
@@ -253,12 +279,12 @@ final class AudioEnginePlayer {
         let frame = currentFrame(of: file)
         let wasPlaying = isPlaying
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         seekFrameOffset = frame
         schedule(fromFrame: frame)
         if wasPlaying {
             if !engine.isRunning { try? engine.start() }
-            playerNode.play()
+            playPlaybackNodes()
         }
     }
 
@@ -274,7 +300,7 @@ final class AudioEnginePlayer {
                 return
             }
         }
-        playerNode.play()
+        playPlaybackNodes()
         isPlaying = engine.isRunning
         if isPlaying {
             startTimer()
@@ -314,7 +340,7 @@ final class AudioEnginePlayer {
                 self.onBeforeEngineStart?()
                 do {
                     try self.engine.start()
-                    self.playerNode.play()
+                    self.playPlaybackNodes()
                     self.isPlaying = self.engine.isRunning
                     if self.isPlaying {
                         self.startTimer()
@@ -350,7 +376,7 @@ final class AudioEnginePlayer {
         }
         let resumeFrame = currentFrame(of: file)
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         engine.reset()
         connectGraph(format: file.processingFormat)
         applyAllParameters()
@@ -360,7 +386,7 @@ final class AudioEnginePlayer {
             wantsToPlay = true
             onBeforeEngineStart?()
             if startEngineWithRetry() {
-                playerNode.play()
+                playPlaybackNodes()
                 isPlaying = engine.isRunning
                 if isPlaying { startTimer() } else { stopTimer() }
             } else {
@@ -383,7 +409,7 @@ final class AudioEnginePlayer {
         }
         let resumeFrame = currentFrame(of: file)
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         connectGraph(format: file.processingFormat)
         applyAllParameters()
         seekFrameOffset = resumeFrame
@@ -392,7 +418,7 @@ final class AudioEnginePlayer {
             wantsToPlay = true
             onBeforeEngineStart?()
             if startEngineWithRetry() {
-                playerNode.play()
+                playPlaybackNodes()
                 isPlaying = engine.isRunning
                 if !isPlaying { stopTimer() }
             } else {
@@ -416,7 +442,7 @@ final class AudioEnginePlayer {
             seekFrameOffset = currentFrame(of: file)
         }
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         isPlaying = false
         stopTimer()
         if audioFile != nil {
@@ -429,13 +455,14 @@ final class AudioEnginePlayer {
         engineRestartTask?.cancel()
         engineRestartTask = nil
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         isPlaying = false
         stopTimer()
         audioFile = nil
         currentURL = nil
         pending = nil
         queuedURL = nil
+        singStems = nil
         seekFrameOffset = 0
         nodeSampleBase = 0
         duration = 0
@@ -454,13 +481,13 @@ final class AudioEnginePlayer {
         let wasPlaying = isPlaying
 
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         seekFrameOffset = targetFrame
         schedule(fromFrame: targetFrame)
 
         if wasPlaying {
             if !engine.isRunning { try? engine.start() }
-            playerNode.play()
+            playPlaybackNodes()
         }
     }
 
@@ -485,6 +512,103 @@ final class AudioEnginePlayer {
     func setStereoBalance(_ balance: Float) {
         self.balance = max(-1, min(1, balance))
         playerNode.pan = self.balance
+        vocalsNode.pan = self.balance
+        instrumentalNode.pan = self.balance
+    }
+
+    // MARK: - OpenTune Sing (stem mixing)
+
+    /** Plays whichever source nodes are active: the two stem nodes, or the plain player node. */
+    private func playPlaybackNodes() {
+        if singStemsActive {
+            vocalsNode.play()
+            instrumentalNode.play()
+        } else {
+            playerNode.play()
+        }
+    }
+
+    /** Stops whichever source nodes are active. */
+    private func stopPlaybackNodes() {
+        playerNode.stop()
+        vocalsNode.stop()
+        instrumentalNode.stop()
+    }
+
+    /**
+     * Live vocal level 0...1 (0 = instrumental only, 1 = full mix).
+     * Applies immediately when stems are active; otherwise it is stored
+     * and applied by `activateSingStems`.
+     */
+    func setVocalLevel(_ level: Float) {
+        vocalLevel = max(0, min(1, level))
+        vocalsNode.volume = vocalLevel
+    }
+
+    /**
+     * Switches playback to separated stems for the file playing now, at the
+     * current frame. The stems must match the base file (same sample rate
+     * and channel count, length within half a second) — a mismatched pair
+     * is refused and the original file keeps playing. Returns false when
+     * the stems could not be used.
+     */
+    func activateSingStems(vocalsURL: URL, instrumentalURL: URL) -> Bool {
+        guard let file = audioFile else { return false }
+        guard let vocals = try? AVAudioFile(forReading: vocalsURL),
+              let instrumental = try? AVAudioFile(forReading: instrumentalURL),
+              vocals.processingFormat.sampleRate == file.processingFormat.sampleRate,
+              vocals.processingFormat.channelCount == file.processingFormat.channelCount,
+              instrumental.processingFormat.sampleRate == file.processingFormat.sampleRate,
+              instrumental.processingFormat.channelCount == file.processingFormat.channelCount else {
+            return false
+        }
+        let tolerance = AVAudioFramePosition(file.processingFormat.sampleRate / 2)
+        guard abs(vocals.length - file.length) <= tolerance,
+              abs(instrumental.length - file.length) <= tolerance else {
+            return false
+        }
+        reconcileBoundary()
+        let frame = currentFrame(of: file)
+        let wasPlaying = isPlaying
+        generation &+= 1
+        stopPlaybackNodes()
+        singStems = (vocals, instrumental)
+        vocalsNode.volume = vocalLevel
+        instrumentalNode.volume = 1
+        connectGraph(format: file.processingFormat)
+        applyAllParameters()
+        seekFrameOffset = frame
+        schedule(fromFrame: frame)
+        if wasPlaying {
+            if !engine.isRunning { try? engine.start() }
+            playPlaybackNodes()
+        }
+        return true
+    }
+
+    /**
+     * Returns to the original file at the current frame. A no-op when
+     * stems are not active.
+     */
+    func deactivateSingStems() {
+        guard singStems != nil, let file = audioFile else {
+            singStems = nil
+            return
+        }
+        reconcileBoundary()
+        let frame = currentFrame(of: file)
+        let wasPlaying = isPlaying
+        generation &+= 1
+        stopPlaybackNodes()
+        singStems = nil
+        connectGraph(format: file.processingFormat)
+        applyAllParameters()
+        seekFrameOffset = frame
+        schedule(fromFrame: frame)
+        if wasPlaying {
+            if !engine.isRunning { try? engine.start() }
+            playPlaybackNodes()
+        }
     }
 
     func setMonoAudio(_ mono: Bool) {
@@ -496,7 +620,7 @@ final class AudioEnginePlayer {
         let resumeFrame = currentFrame(of: file)
         let wasPlaying = isPlaying
         generation &+= 1
-        playerNode.stop()
+        stopPlaybackNodes()
         connectGraph(format: file.processingFormat)
         applyAllParameters()
 
@@ -505,7 +629,7 @@ final class AudioEnginePlayer {
 
         if wasPlaying {
             if !engine.isRunning { try? engine.start() }
-            playerNode.play()
+            playPlaybackNodes()
         }
     }
 
@@ -523,12 +647,28 @@ final class AudioEnginePlayer {
     }
 
     private func connectGraph(format: AVAudioFormat) {
+        // The whole chain follows the active source's format: the stem
+        // files' format while Sing is active, the base file's otherwise.
+        // (Same sample rate by construction — stems are 44.1 kHz — but the
+        // sample format may differ, e.g. 16-bit WAV stems vs a float base.)
+        let format = singStems?.vocals.processingFormat ?? format
         engine.disconnectNodeInput(timePitch)
         engine.disconnectNodeInput(eq)
         engine.disconnectNodeInput(monoMixer)
         engine.disconnectNodeInput(engine.mainMixerNode)
+        engine.disconnectNodeInput(singMixer)
+        engine.disconnectNodeOutput(playerNode)
+        engine.disconnectNodeOutput(vocalsNode)
+        engine.disconnectNodeOutput(instrumentalNode)
+        engine.disconnectNodeOutput(singMixer)
 
-        engine.connect(playerNode, to: timePitch, format: format)
+        if singStemsActive {
+            engine.connect(vocalsNode, to: singMixer, format: format)
+            engine.connect(instrumentalNode, to: singMixer, format: format)
+            engine.connect(singMixer, to: timePitch, format: format)
+        } else {
+            engine.connect(playerNode, to: timePitch, format: format)
+        }
         engine.connect(timePitch, to: eq, format: format)
 
         let mixerInputFormat: AVAudioFormat
@@ -551,8 +691,8 @@ final class AudioEnginePlayer {
     /** Frame within [file] the node is playing now, counting from the file's start. */
     private func currentFrame(of file: AVAudioFile) -> AVAudioFramePosition {
         guard isPlaying,
-              let nodeTime = playerNode.lastRenderTime,
-              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else {
+              let nodeTime = timingNode.lastRenderTime,
+              let playerTime = timingNode.playerTime(forNodeTime: nodeTime) else {
             return min(file.length, max(0, seekFrameOffset))
         }
         return min(file.length, max(0, seekFrameOffset + playerTime.sampleTime - nodeSampleBase))
@@ -601,6 +741,38 @@ final class AudioEnginePlayer {
         let remaining = file.length - startFrame
         guard remaining > 0 else { return }
         let gen = generation
+        if let stems = singStems {
+            // Stem mode: both stems play the same frames as the base file;
+            // the vocals node's completion is the segment's completion.
+            // Each stem is capped at its own length (stems are validated
+            // to within half a second of the base file, not exact).
+            let vocalsRemaining = min(remaining, stems.vocals.length - startFrame)
+            let instrumentalRemaining = min(remaining, stems.instrumental.length - startFrame)
+            if vocalsRemaining > 0 {
+                vocalsNode.scheduleSegment(
+                    stems.vocals,
+                    startingFrame: startFrame,
+                    frameCount: AVAudioFrameCount(vocalsRemaining),
+                    at: nil,
+                    completionCallbackType: .dataPlayedBack
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.handleSegmentCompleted(gen: gen, segment: segment)
+                    }
+                }
+            }
+            if instrumentalRemaining > 0 {
+                instrumentalNode.scheduleSegment(
+                    stems.instrumental,
+                    startingFrame: startFrame,
+                    frameCount: AVAudioFrameCount(instrumentalRemaining),
+                    at: nil,
+                    completionCallbackType: .dataPlayedBack,
+                    completionHandler: nil
+                )
+            }
+            return
+        }
         playerNode.scheduleSegment(
             file,
             startingFrame: startFrame,
@@ -620,8 +792,8 @@ final class AudioEnginePlayer {
      */
     private func reconcileBoundary() {
         guard let file = audioFile, let pending, isPlaying,
-              let nodeTime = playerNode.lastRenderTime,
-              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
+              let nodeTime = timingNode.lastRenderTime,
+              let playerTime = timingNode.playerTime(forNodeTime: nodeTime) else { return }
         let consumed = seekFrameOffset + playerTime.sampleTime - nodeSampleBase
         guard consumed >= file.length else { return }
         advanceToPending(pending, fileEndNodeSample: nodeSampleBase + (file.length - seekFrameOffset))
@@ -659,7 +831,7 @@ final class AudioEnginePlayer {
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
-                if !self.engine.isRunning || !self.playerNode.isPlaying {
+                if !self.engine.isRunning || !self.timingNode.isPlaying {
                     self.onBeforeEngineStart?()
                     if !self.engine.isRunning {
                         guard self.startEngineWithRetry() else {
@@ -670,7 +842,7 @@ final class AudioEnginePlayer {
                         }
                     }
                     if self.engine.isRunning {
-                        self.playerNode.play()
+                        self.playPlaybackNodes()
                     } else {
                         self.isPlaying = false
                         self.stopTimer()
@@ -805,6 +977,106 @@ final class Player: ObservableObject {
             if normalized != sleepFadeSeconds { sleepFadeSeconds = normalized; return }
             UserDefaults.standard.set(sleepFadeSeconds, forKey: "player.sleepFadeSeconds")
         }
+    }
+
+    // MARK: - OpenTune Sing
+
+    /** Why Sing can or cannot separate the current song. Source eligibility only — model readiness is `singState`. */
+    var singEligibility: SingEligibility {
+        guard let song = current else { return .noSong }
+        guard let offline = library.offline(song.videoId) else { return .streamOnly }
+        return FileManager.default.fileExists(atPath: offline.url.path) ? .eligible : .localFileUnavailable
+    }
+
+    /** Starts separation for the current song (downloaded songs only). A previous separation is cancelled. */
+    func separateVocalsForCurrentSong() {
+        guard let song = current else { return }
+        guard singEligibility == .eligible, let offline = library.offline(song.videoId) else {
+            singState = .failed(.noLocalFile)
+            return
+        }
+        singTask?.cancel()
+        singState = .separating(progress: 0)
+        let videoId = song.videoId
+        let box = WeakPlayerBox(self)
+        singTask = Task { [weak self] in
+            guard let self else { return }
+            guard let model = SingModelManager.shared.preferredReadyModel() else {
+                self.singState = .failed(.modelNotReady)
+                return
+            }
+            // @Sendable progress: the engine runs detached, off the main
+            // actor, so the closure hops back via a weak handle instead of
+            // capturing this @MainActor Player.
+            let progress: @Sendable (Double) -> Void = { p in
+                Task { @MainActor in box.player?.reportSingProgress(p, for: videoId) }
+            }
+            do {
+                let stems = try await VocalSeparationEngine.shared.separate(
+                    sourceURL: offline.url, videoId: videoId, model: model, progress: progress
+                )
+                guard !Task.isCancelled, self.current?.videoId == videoId else { return }
+                self.activateSingStems(stems, for: song)
+            } catch is CancellationError {
+                self.singState = .notSeparated
+            } catch let error as SingError {
+                self.singState = .failed(error)
+            } catch {
+                self.singState = .failed(.downloadFailed(error.localizedDescription))
+            }
+        }
+    }
+
+    /** Activates validated cached stems for the current song, when they exist. Used by the lyrics-pane control ("Use Separated Vocals"). */
+    func activateSingStemsForCurrentSong() {
+        guard let song = current, let offline = library.offline(song.videoId) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            guard let stems = await SingStemCache.shared.stems(for: song.videoId, sourceURL: offline.url) else {
+                self.singState = .failed(.staleStems)
+                return
+            }
+            guard self.current?.videoId == song.videoId else { return }
+            self.activateSingStems(stems, for: song)
+        }
+    }
+
+    /** Switches the engine to [stems] for [song], when this song is still current and playing through the engine. */
+    private func activateSingStems(_ stems: SingSeparatedStems, for song: Song) {
+        guard isUsingAudioEngine, !singBypassed, current?.videoId == song.videoId else { return }
+        if audioEnginePlayer.activateSingStems(vocalsURL: stems.vocalsURL, instrumentalURL: stems.instrumentalURL) {
+            singStemsActive = true
+            singState = .ready
+        } else {
+            singState = .failed(.undecodableFile("The separated stems could not be loaded."))
+        }
+    }
+
+    /** Activates validated cached stems for [song] after an offline load, at the current position. A miss is silent. */
+    private func activateCachedSingStems(for song: Song) async {
+        guard isUsingAudioEngine, !singBypassed, current?.videoId == song.videoId,
+              let offline = library.offline(song.videoId),
+              let stems = await SingStemCache.shared.stems(for: song.videoId, sourceURL: offline.url),
+              current?.videoId == song.videoId else { return }
+        activateSingStems(stems, for: song)
+    }
+
+    /** Live vocal level 0...1; persists. */
+    func setSingVocalLevel(_ level: Double) {
+        singVocalLevel = level
+    }
+
+    /** Plays the original mix for this track. Resets on the next track load. */
+    func disableSingForCurrentSong() {
+        singBypassed = true
+        singStemsActive = false
+        audioEnginePlayer.deactivateSingStems()
+    }
+
+    /** Progress from the engine (called on the main actor). Ignored for a song that is no longer current. */
+    private func reportSingProgress(_ progress: Double, for videoId: String) {
+        guard current?.videoId == videoId else { return }
+        singState = .separating(progress: progress)
     }
 
     // MARK: Equalizer & Audio Preferences
@@ -945,6 +1217,27 @@ final class Player: ObservableObject {
     /** In-memory mirror of the persisted playback-diagnostics log, for the Diagnostics destination. */
     @Published private(set) var playbackDiagnosticsEvents: [PlaybackDiagnosticsEvent] = []
 
+    // MARK: - OpenTune Sing (state)
+
+    /** Persisted vocal level 0...1 (0 = instrumental only, 1 = full mix). */
+    @Published var singVocalLevel: Double = Player.savedSingVocalLevel {
+        didSet {
+            singVocalLevel = max(0, min(1, singVocalLevel))
+            UserDefaults.standard.set(singVocalLevel, forKey: "sing.vocalLevel")
+            audioEnginePlayer.setVocalLevel(Float(singVocalLevel))
+        }
+    }
+    @Published private(set) var singState: SingSeparationState = .notSeparated
+    @Published private(set) var singStemsActive = false
+    /** Sing is bypassed for this track (user chose the original mix). Resets on every track load. */
+    private var singBypassed = false
+    private var singTask: Task<Void, Never>?
+
+    private static var savedSingVocalLevel: Double {
+        guard let value = UserDefaults.standard.object(forKey: "sing.vocalLevel") as? NSNumber else { return 1 }
+        return max(0, min(1, value.doubleValue))
+    }
+
     // Crossfade state
     private var crossfadePlayer: AVPlayer?
     private var crossfadeResourceLoader: StreamResourceLoader?
@@ -1054,6 +1347,7 @@ final class Player: ObservableObject {
     private func configureAudioEngine() {
         audioEnginePlayer.updateEQ(enabled: eqEnabled, preampDb: eqPreampDb, bands: eqBands)
         audioEnginePlayer.setStereoBalance(stereoBalance)
+        audioEnginePlayer.setVocalLevel(Float(singVocalLevel))
         audioEnginePlayer.setMonoAudio(monoAudio)
         audioEnginePlayer.setRate(speed, keepPitch: keepPitch)
         audioEnginePlayer.onTimeUpdate = { [weak self] seconds in
@@ -1401,6 +1695,13 @@ final class Player: ObservableObject {
         currentReplayGain = nil
         gaplessEntryId = nil
         gaplessRejectedEntryId = nil
+        // Sing: a new track starts with no stems active; a cached pair
+        // activates asynchronously from the offline branch below.
+        singTask?.cancel()
+        singTask = nil
+        singBypassed = false
+        singStemsActive = false
+        singState = .notSeparated
         error = nil
         countedPlay = false
         position = max(0, initialPosition ?? 0)
@@ -1445,6 +1746,8 @@ final class Player: ObservableObject {
                 )
                 recordPlaybackEvent(.trackLoaded, song: song, message: "Local track loaded", detail: offline.url.lastPathComponent)
                 updateNowPlaying()
+                // Sing: cached stems for this song activate at the current position.
+                Task { [weak self] in await self?.activateCachedSingStems(for: song) }
                 return
             } catch {
                 // Fall back to AVPlayer for local files AVAudioFile cannot decode directly.
@@ -2770,4 +3073,15 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
         throw lastError ?? URLError(.unknown)
     }
+}
+
+/**
+ * Sendable weak handle so the Sing engine (which runs detached, off the
+ * main actor) can report progress back to the @MainActor `Player`: the
+ * progress closure cannot capture the Player itself, so it captures this
+ * box and hops back with `Task { @MainActor in ... }`.
+ */
+private final class WeakPlayerBox: @unchecked Sendable {
+    weak var player: Player?
+    init(_ player: Player) { self.player = player }
 }
