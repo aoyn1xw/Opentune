@@ -44,20 +44,21 @@ struct OSQueueRowView: View {
                 Spacer(minLength: OSMetrics.spacingS)
                 OSStatusBadge(state: item.state)
             }
-            // Only the header is one VoiceOver element: the expanded error area below
-            // (including its Retry button) stays separate so it remains reachable.
+            // Only the header is one VoiceOver element: the expanded details below
+            // (including its Retry button) stay separate so they remain reachable.
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint(item.state == .error ? "Double tap for error details" : "")
-            .accessibilityAddTraits(item.state == .error ? .isButton : [])
-            if isExpanded, item.state == .error {
-                expandedError
+            .accessibilityHint(expansionHint)
+            .accessibilityAddTraits(isExpandable ? .isButton : [])
+            if isExpanded, isExpandable {
+                expandedDetails
+                    .padding(.leading, 26 + OSMetrics.spacingM + OSMetrics.rowArtwork + OSMetrics.spacingM)
             }
         }
         .padding(.vertical, OSMetrics.spacingS)
         .contentShape(Rectangle())
         .onTapGesture {
-            guard item.state == .error else { return }
+            guard isExpandable else { return }
             isExpanded.toggle()
         }
     }
@@ -84,12 +85,70 @@ struct OSQueueRowView: View {
         }
     }
 
+    /** The evidence for the match that was accepted, found by the committed destination track. */
+    private var acceptedEvidence: OpenShareVerificationEvidence? {
+        guard item.state == .done, let destinationID = item.destinationTrack?.id else { return nil }
+        return item.candidates.first { $0.track.id == destinationID }?.evidence
+    }
+
+    /** A row expands when there is verification detail to show: an error, or a Done row with a classification or evidence. */
+    private var isExpandable: Bool {
+        switch item.state {
+        case .error: return true
+        case .done: return acceptedEvidence != nil || item.classification != nil
+        case .queued, .inProgress: return false
+        }
+    }
+
+    private var expansionHint: String {
+        switch item.state {
+        case .error: return "Double tap for error details"
+        case .done where isExpandable: return "Double tap for match details"
+        default: return ""
+        }
+    }
+
+    @ViewBuilder
+    private var expandedDetails: some View {
+        switch item.state {
+        case .done:
+            expandedDone
+        case .error:
+            expandedError
+        case .queued, .inProgress:
+            EmptyView()
+        }
+    }
+
+    /** The accepted match's classification and per-signal evidence. The accepted candidate rides in `candidates` (it is the best one), so its evidence is found by the committed destination track. */
+    private var expandedDone: some View {
+        VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
+            if let classification = item.classification {
+                Label(classification.shortLabel, systemImage: classification.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(classification.color)
+            }
+            if let evidence = acceptedEvidence {
+                OSVerificationEvidenceView(evidence: evidence)
+            }
+        }
+    }
+
     private var expandedError: some View {
         VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
+            if item.classification == .rejected {
+                Label("Rejected — the closest matches failed verification", systemImage: OpenShareMatchClassification.rejected.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OSColor.error)
+                    .accessibilityLabel("Rejected. The closest matches failed verification.")
+            }
             if !item.candidates.isEmpty {
                 Text("\(item.candidates.count) possible \(item.candidates.count == 1 ? "match" : "matches") can be reviewed when the transfer finishes.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                ForEach(item.candidates) { candidate in
+                    OSCandidateEvidenceDisclosure(candidate: candidate)
+                }
             }
             if let onRetry, item.failure?.isRetryable == true {
                 Button(action: onRetry) {
@@ -99,13 +158,14 @@ struct OSQueueRowView: View {
                 .controlSize(.small)
             }
         }
-        .padding(.leading, 26 + OSMetrics.spacingM + OSMetrics.rowArtwork + OSMetrics.spacingM)
     }
 
     private var accessibilityLabel: String {
         var parts = ["Song \(item.position + 1)", item.track.title]
         if !subtitle.isEmpty { parts.append(subtitle) }
         parts.append(item.state.label)
+        if item.state == .done, let classification = item.classification { parts.append(classification.shortLabel) }
+        if item.classification == .rejected { parts.append("Rejected") }
         if let detail { parts.append(detail) }
         return parts.joined(separator: ", ")
     }

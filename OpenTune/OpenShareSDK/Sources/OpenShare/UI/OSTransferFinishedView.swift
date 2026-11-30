@@ -22,6 +22,8 @@ struct OSTransferFinishedView: View {
     @State private var showsExporter = false
     @State private var exportError: String?
     @State private var showsAllTransferred = false
+    /** Failed tracks whose verification details are expanded. */
+    @State private var expandedFailedIDs: Set<String> = []
 
     /** Rows shown before "Show All" on long playlists. */
     private static let collapsedTransferredCount = 25
@@ -278,6 +280,8 @@ struct OSTransferFinishedView: View {
     private func failedRow(_ failed: OpenShareFailedTrack) -> some View {
         let isBusy = coordinator.busyItemIDs.contains(failed.id)
         let canReview = coordinator.configuration.capabilities.contains(.manualReview) && !failed.candidates.isEmpty
+        let isExpanded = expandedFailedIDs.contains(failed.id)
+        let isExpandable = Self.isRejected(failed) || failed.candidates.contains { $0.evidence != nil }
         return VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             HStack(alignment: .top, spacing: OSMetrics.spacingM) {
                 Image(systemName: OpenShareTrackTransferState.error.symbolName)
@@ -306,12 +310,31 @@ struct OSTransferFinishedView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
+                if isExpandable {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .osAnimation(value: isExpanded)
+                        .accessibilityHidden(true)
+                }
                 if isBusy {
                     ProgressView().controlSize(.small).accessibilityLabel("Updating")
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(failedAccessibilityLabel(failed))
+            .accessibilityHint(isExpandable ? "Double tap for verification details" : "")
+            .accessibilityAddTraits(isExpandable ? .isButton : [])
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard isExpandable else { return }
+                if isExpanded { expandedFailedIDs.remove(failed.id) } else { expandedFailedIDs.insert(failed.id) }
+            }
+
+            if isExpanded {
+                expandedFailedDetails(failed)
+            }
 
             if !isBusy, canReview || failed.failure.isRetryable {
                 HStack(spacing: OSMetrics.spacingS) {
@@ -340,11 +363,37 @@ struct OSTransferFinishedView: View {
         .padding(.vertical, OSMetrics.spacingM)
     }
 
+    /**
+     * The result doesn't carry a classification for failed tracks, so a rejected track is
+     * recognised by the engine's failure message for `.rejected`. Carrying the classification
+     * on `OpenShareFailedTrack` would remove this matching.
+     */
+    private static let rejectedFailureMessage = "The closest matches failed verification."
+    private static func isRejected(_ failed: OpenShareFailedTrack) -> Bool {
+        failed.failure.reason == .ambiguousMatch && failed.failure.message == rejectedFailureMessage
+    }
+
+    /** The per-candidate verification evidence behind each failed track, plus its Rejected badge when it was rejected. */
+    private func expandedFailedDetails(_ failed: OpenShareFailedTrack) -> some View {
+        VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
+            if Self.isRejected(failed) {
+                Label("Rejected — the closest matches failed verification", systemImage: OpenShareMatchClassification.rejected.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OSColor.error)
+                    .accessibilityLabel("Rejected. The closest matches failed verification.")
+            }
+            ForEach(failed.candidates) { candidate in
+                OSCandidateEvidenceDisclosure(candidate: candidate)
+            }
+        }
+    }
+
     private func failedAccessibilityLabel(_ failed: OpenShareFailedTrack) -> String {
         var parts = ["Error", failed.source.title]
         if !failed.source.artistText.isEmpty { parts.append(failed.source.artistText) }
         if let album = failed.source.album?.title, !album.isEmpty { parts.append(album) }
         parts.append(failed.failure.message)
+        if Self.isRejected(failed) { parts.append("Rejected") }
         return parts.joined(separator: ", ")
     }
 
@@ -391,6 +440,11 @@ struct OSTransferFinishedView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if let classification = transferred.classification {
+                    Label(classification.shortLabel, systemImage: classification.symbolName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(classification.color)
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: OpenShareTrackTransferState.done.symbolName)
@@ -407,6 +461,7 @@ struct OSTransferFinishedView: View {
     private func transferredAccessibilityLabel(_ transferred: OpenShareTransferredTrack) -> String {
         var parts = ["Done", transferred.source.title]
         if !transferred.source.artistText.isEmpty { parts.append(transferred.source.artistText) }
+        if let classification = transferred.classification { parts.append(classification.shortLabel) }
         if Self.differs(transferred) {
             parts.append("Added as: \(transferred.destination.title)\(transferred.destination.artistText.isEmpty ? "" : " – \(transferred.destination.artistText)")")
         }
@@ -467,30 +522,38 @@ struct OSMatchReviewSheet: View {
                 }
                 Section {
                     ForEach(failed.candidates) { candidate in
-                        Button {
-                            onChoose(candidate.track)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: OSMetrics.spacingM) {
-                                OSArtworkView(url: candidate.track.artworkURL, size: OSMetrics.rowArtwork)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(candidate.track.title).font(.body).foregroundStyle(.primary)
-                                    Text(Self.subtitle(candidate.track)).font(.caption).foregroundStyle(.secondary)
-                                    if !candidate.reasons.isEmpty {
-                                        Text(candidate.reasons.joined(separator: " · "))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
+                            Button {
+                                onChoose(candidate.track)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: OSMetrics.spacingM) {
+                                    OSArtworkView(url: candidate.track.artworkURL, size: OSMetrics.rowArtwork)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(candidate.track.title).font(.body).foregroundStyle(.primary)
+                                        Text(Self.subtitle(candidate.track)).font(.caption).foregroundStyle(.secondary)
+                                        if !candidate.reasons.isEmpty {
+                                            Text(candidate.reasons.joined(separator: " · "))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "plus.circle")
+                                        .foregroundStyle(OSColor.brand)
+                                        .accessibilityHidden(true)
                                 }
-                                Spacer(minLength: 0)
-                                Image(systemName: "plus.circle")
-                                    .foregroundStyle(OSColor.brand)
-                                    .accessibilityHidden(true)
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Adds this version to the playlist at the original position")
+                            if let evidence = candidate.evidence {
+                                DisclosureGroup("Verification details") {
+                                    OSVerificationEvidenceView(evidence: evidence)
+                                }
+                                .font(.caption)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Adds this version to the playlist at the original position")
                     }
                 } header: {
                     Text("Possible Matches in \(destinationName)")

@@ -61,6 +61,8 @@ struct OSArtworkView: View {
     var symbol = "music.note"
 
     @State private var decoded: Image?
+    /** Scales the placeholder symbol with Dynamic Type, so it grows with the user's text size. */
+    @ScaledMetric(relativeTo: .body) private var symbolScale: CGFloat = 1
 
     private var cornerRadius: CGFloat { max(6, size * 0.16) }
 
@@ -102,7 +104,7 @@ struct OSArtworkView: View {
                 colors: [OSColor.brand.opacity(0.55), OSColor.brand.opacity(0.25)], startPoint: .topLeading, endPoint: .bottomTrailing
             )
             Image(systemName: symbol)
-                .font(.system(size: size * 0.38, weight: .semibold))
+                .font(.system(size: size * 0.38 * symbolScale, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
         }
     }
