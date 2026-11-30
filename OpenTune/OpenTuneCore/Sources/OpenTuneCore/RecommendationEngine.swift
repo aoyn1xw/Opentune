@@ -40,6 +40,10 @@ public enum IntelligentMixType: String, Codable, CaseIterable, Sendable {
     case focusMix
     case workoutMix
     case relaxationMix
+    case recommendedForYou
+    case activityMix
+    case artistRadioMix
+    case genreExplorerMix
 }
 
 public struct IntelligentMix: Identifiable, Hashable, Sendable {
@@ -64,6 +68,85 @@ public struct IntelligentMix: Identifiable, Hashable, Sendable {
         self.subtitle = subtitle
         self.songs = songs
         self.seedArtists = seedArtists
+    }
+}
+
+public protocol RecommendationCatalogSource: Sendable {
+    func radio(after song: Song) async throws -> [Song]
+    func searchSongs(_ query: String) async throws -> [Song]
+}
+
+public struct InnertubeRecommendationSource: RecommendationCatalogSource {
+    public init() {}
+
+    public func radio(after song: Song) async throws -> [Song] {
+        try await MusicRepository.radio(after: song)
+    }
+
+    public func searchSongs(_ query: String) async throws -> [Song] {
+        try await MusicCatalogSearch.shared.songs(query)
+    }
+}
+
+public struct ListeningTasteProfile: Sendable {
+    public enum TimeWindow: String, Sendable {
+        case morning
+        case afternoon
+        case evening
+        case lateNight
+
+        public var playlistTitle: String {
+            switch self {
+            case .morning: return "Morning Commute"
+            case .afternoon: return "Afternoon Flow"
+            case .evening: return "Evening Unwind"
+            case .lateNight: return "Late Night Discovery"
+            }
+        }
+
+        public var searchMood: String {
+            switch self {
+            case .morning: return "upbeat morning indie pop"
+            case .afternoon: return "focus groove instrumental"
+            case .evening: return "chill evening soul"
+            case .lateNight: return "late night ambient lo-fi"
+            }
+        }
+    }
+
+    public var topArtists: [(artist: String, score: Int)]
+    public var topGenres: [(genre: String, count: Int)]
+    public var seedSongs: [Song]
+    public var lateNightSeedSongs: [Song]
+    public var workoutSeedSongs: [Song]
+    public var focusSeedSongs: [Song]
+    public var dominantTimeWindow: TimeWindow
+    public var ownedVideoIds: Set<String>
+    public var ownedDuplicateKeys: Set<String>
+    public var skippedVideoIds: Set<String>
+
+    public init(
+        topArtists: [(artist: String, score: Int)],
+        topGenres: [(genre: String, count: Int)],
+        seedSongs: [Song],
+        lateNightSeedSongs: [Song],
+        workoutSeedSongs: [Song],
+        focusSeedSongs: [Song],
+        dominantTimeWindow: TimeWindow,
+        ownedVideoIds: Set<String>,
+        ownedDuplicateKeys: Set<String>,
+        skippedVideoIds: Set<String>
+    ) {
+        self.topArtists = topArtists
+        self.topGenres = topGenres
+        self.seedSongs = seedSongs
+        self.lateNightSeedSongs = lateNightSeedSongs
+        self.workoutSeedSongs = workoutSeedSongs
+        self.focusSeedSongs = focusSeedSongs
+        self.dominantTimeWindow = dominantTimeWindow
+        self.ownedVideoIds = ownedVideoIds
+        self.ownedDuplicateKeys = ownedDuplicateKeys
+        self.skippedVideoIds = skippedVideoIds
     }
 }
 
@@ -221,15 +304,20 @@ public enum RecommendationEngine {
             seedArtists: Array(topArtists.prefix(3).map(\.artist))
         )
 
-        // 2. Discovery Mix: unplayed library + candidate tracks not yet in history
+        // 2. Discovery Mix: strictly unowned fresh tracks when available; unplayed library fallback offline
         let playedIds = Set(signals.values.filter { $0.playCount > 0 }.map(\.song.videoId))
+        let ownedKeys = Set(signals.values.map { LibraryDuplicates.key(for: $0.song) })
         let unplayedLibrary = signals.values.filter { $0.playCount == 0 }.map(\.song)
-        let freshCandidates = candidateTracks.filter { !playedIds.contains($0.videoId) }
+        let freshCandidates = candidateTracks.filter { song in
+            guard !libraryIds.contains(song.videoId), !playedIds.contains(song.videoId) else { return false }
+            let key = LibraryDuplicates.key(for: song)
+            return key.hasSuffix("\u{1F}") || !ownedKeys.contains(key)
+        }
         addMix(
             type: .discoveryMix,
             title: "Discovery Mix",
-            subtitle: "Fresh tracks and unplayed gems",
-            songs: freshCandidates + unplayedLibrary
+            subtitle: freshCandidates.isEmpty ? "Unplayed gems in your library" : "Fresh tracks you haven't heard yet",
+            songs: freshCandidates.isEmpty ? unplayedLibrary : freshCandidates
         )
 
         // 3. Favorites Mix: liked songs + top played
@@ -398,5 +486,320 @@ public enum RecommendationEngine {
             scores[artist, default: 0] += sig.playCount * 2 + (sig.isLiked ? 3 : 0)
         }
         return scores.map { ($0.key, $0.value) }.sorted { $0.score > $1.score }
+    }
+
+    // MARK: - Taste Profile & Fresh Catalog Recommendations
+
+    public static func buildTasteProfile(from store: LibraryStore, now: Date = Date()) -> ListeningTasteProfile {
+        let signals = buildSignals(from: store, now: now)
+        let topArtists = rankedArtists(from: signals.values)
+
+        var genreCounts: [String: Int] = [:]
+        for sig in signals.values {
+            guard let genre = sig.song.genre?.trimmingCharacters(in: .whitespacesAndNewlines), !genre.isEmpty else { continue }
+            genreCounts[genre, default: 0] += max(1, sig.playCount + (sig.isLiked ? 2 : 0))
+        }
+        let topGenres = genreCounts.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
+
+        let ownedSongs = store.allLibrarySongs()
+        let ownedVideoIds = Set(ownedSongs.map(\.videoId))
+        let ownedDuplicateKeys = Set(ownedSongs.map { LibraryDuplicates.key(for: $0) }.filter { !$0.hasSuffix("\u{1F}") })
+        let skippedVideoIds = Set(store.skips.map(\.videoId))
+
+        // Pick diverse seed songs (at most 1 per artist first, then fill)
+        let rankedSignals = signals.values
+            .filter { !$0.song.isLocalTrack && !$0.song.videoId.isEmpty && !skippedVideoIds.contains($0.song.videoId) }
+            .sorted {
+                let s1 = $0.playCount * 2 + $0.recentPlayCount * 2 + ($0.isLiked ? 4 : 0) - $0.skipCount * 2
+                let s2 = $1.playCount * 2 + $1.recentPlayCount * 2 + ($1.isLiked ? 4 : 0) - $1.skipCount * 2
+                return s1 > s2
+            }
+
+        var seedSongs: [Song] = []
+        var seenSeedArtists = Set<String>()
+        for sig in rankedSignals {
+            let artistKey = sig.song.artist.lowercased()
+            if seenSeedArtists.insert(artistKey).inserted {
+                seedSongs.append(sig.song)
+                if seedSongs.count >= 5 { break }
+            }
+        }
+        if seedSongs.count < 5 {
+            for sig in rankedSignals where !seedSongs.contains(where: { $0.videoId == sig.song.videoId }) {
+                seedSongs.append(sig.song)
+                if seedSongs.count >= 5 { break }
+            }
+        }
+
+        let calendar = Calendar.current
+        var windowCounts: [ListeningTasteProfile.TimeWindow: Int] = [:]
+        var lateNightIds = Set<String>()
+        for record in store.history {
+            let hour = calendar.component(.hour, from: record.playedAt)
+            let window = timeWindow(forHour: hour)
+            windowCounts[window, default: 0] += 1
+            if window == .lateNight {
+                lateNightIds.insert(record.song.videoId)
+            }
+        }
+
+        let currentHour = calendar.component(.hour, from: now)
+        let dominantTimeWindow = windowCounts.max(by: { $0.value < $1.value })?.key ?? timeWindow(forHour: currentHour)
+
+        let lateNightSeeds = rankedSignals.filter { lateNightIds.contains($0.song.videoId) }.map(\.song)
+        let workoutSeeds = rankedSignals
+            .filter { $0.playCount >= 1 && ($0.song.durationMs == 0 || $0.song.durationMs <= 270_000) }
+            .map(\.song)
+        let focusSeeds = rankedSignals
+            .filter { $0.skipCount == 0 && ($0.song.durationMs == 0 || $0.song.durationMs >= 210_000) }
+            .map(\.song)
+
+        return ListeningTasteProfile(
+            topArtists: topArtists,
+            topGenres: topGenres,
+            seedSongs: seedSongs,
+            lateNightSeedSongs: Array(lateNightSeeds.prefix(3)),
+            workoutSeedSongs: Array(workoutSeeds.prefix(3)),
+            focusSeedSongs: Array(focusSeeds.prefix(3)),
+            dominantTimeWindow: dominantTimeWindow,
+            ownedVideoIds: ownedVideoIds,
+            ownedDuplicateKeys: ownedDuplicateKeys,
+            skippedVideoIds: skippedVideoIds
+        )
+    }
+
+    private static func timeWindow(forHour hour: Int) -> ListeningTasteProfile.TimeWindow {
+        switch hour {
+        case 5..<12: return .morning
+        case 12..<17: return .afternoon
+        case 17..<21: return .evening
+        default: return .lateNight
+        }
+    }
+
+    /**
+     * Filters candidate songs to strictly exclude tracks already in the user's library
+     * (by videoId and normalized artist+title duplicate key) or previously skipped.
+     */
+    public static func filterNewRecommendations(
+        _ candidates: [Song],
+        excluding store: LibraryStore,
+        now: Date = Date(),
+        limit: Int? = nil
+    ) -> [Song] {
+        let profile = buildTasteProfile(from: store, now: now)
+        return filterNewRecommendations(candidates, excluding: profile, limit: limit)
+    }
+
+    public static func filterNewRecommendations(
+        _ candidates: [Song],
+        excluding profile: ListeningTasteProfile,
+        limit: Int? = nil
+    ) -> [Song] {
+        var seenIds = Set<String>()
+        var seenKeys = Set<String>()
+        var result: [Song] = []
+
+        for song in candidates {
+            guard !song.videoId.isEmpty, !song.isLocalTrack else { continue }
+            guard !profile.ownedVideoIds.contains(song.videoId),
+                  !profile.skippedVideoIds.contains(song.videoId) else { continue }
+            guard seenIds.insert(song.videoId).inserted else { continue }
+
+            let dupKey = LibraryDuplicates.key(for: song)
+            if !dupKey.hasSuffix("\u{1F}") {
+                guard !profile.ownedDuplicateKeys.contains(dupKey),
+                      seenKeys.insert(dupKey).inserted else { continue }
+            }
+
+            result.append(song)
+            if let limit, result.count >= limit { break }
+        }
+        return result
+    }
+
+    public struct FreshCandidatePool: Sendable {
+        public var bySeedVideoId: [String: [Song]]
+        public var byQuery: [String: [Song]]
+        public var rankedAll: [Song]
+    }
+
+    public static func fetchFreshCandidates(
+        for profile: ListeningTasteProfile,
+        source: RecommendationCatalogSource = InnertubeRecommendationSource(),
+        maxSeeds: Int = 3,
+        maxQueries: Int = 3
+    ) async -> FreshCandidatePool {
+        let seeds = Array(profile.seedSongs.prefix(maxSeeds))
+        var queries: [String] = []
+        if let topArtist = profile.topArtists.first?.artist {
+            queries.append("\(topArtist) similar artists")
+        }
+        if let topGenre = profile.topGenres.first?.genre {
+            queries.append("\(topGenre) essentials")
+        } else if profile.topArtists.count >= 2 {
+            queries.append("\(profile.topArtists[1].artist) radio")
+        }
+        if let topArtist = profile.topArtists.first?.artist {
+            queries.append("\(topArtist) \(profile.dominantTimeWindow.searchMood)")
+        } else if queries.isEmpty {
+            queries.append(profile.dominantTimeWindow.searchMood)
+        }
+        let uniqueQueries = Array(NSOrderedSet(array: queries).array.compactMap { $0 as? String }.prefix(maxQueries))
+
+        enum FetchResult: Sendable {
+            case seed(String, [Song])
+            case query(String, [Song])
+        }
+
+        var bySeed: [String: [Song]] = [:]
+        var byQuery: [String: [Song]] = [:]
+
+        await withTaskGroup(of: FetchResult?.self) { group in
+            for seed in seeds {
+                group.addTask {
+                    guard let tracks = try? await source.radio(after: seed) else { return nil }
+                    return .seed(seed.videoId, tracks)
+                }
+            }
+            for query in uniqueQueries {
+                group.addTask {
+                    guard let tracks = try? await source.searchSongs(query) else { return nil }
+                    return .query(query, tracks)
+                }
+            }
+            for await item in group {
+                switch item {
+                case let .seed(vid, tracks):
+                    bySeed[vid] = filterNewRecommendations(tracks, excluding: profile)
+                case let .query(q, tracks):
+                    byQuery[q] = filterNewRecommendations(tracks, excluding: profile)
+                case .none:
+                    break
+                }
+            }
+        }
+
+        // Interleave results across seeds & queries so recommendations stay diverse
+        var interleaved: [Song] = []
+        let buckets = seeds.compactMap { bySeed[$0.videoId] } + uniqueQueries.compactMap { byQuery[$0] }
+        let maxCount = buckets.map(\.count).max() ?? 0
+        for idx in 0..<maxCount {
+            for bucket in buckets where idx < bucket.count {
+                interleaved.append(bucket[idx])
+            }
+        }
+
+        let rankedAll = filterNewRecommendations(interleaved, excluding: profile)
+        return FreshCandidatePool(bySeedVideoId: bySeed, byQuery: byQuery, rankedAll: rankedAll)
+    }
+
+    /**
+     * Generates ready-made "Made For You" playlists and fresh, unowned song recommendations
+     * grounded in the user's real listening history and fetched from the catalog source.
+     */
+    public static func generatePersonalizedMixes(
+        from store: LibraryStore,
+        source: RecommendationCatalogSource = InnertubeRecommendationSource(),
+        now: Date = Date(),
+        limitPerMix: Int = 25
+    ) async -> (mixes: [IntelligentMix], freshRecommendations: [Song]) {
+        let profile = buildTasteProfile(from: store, now: now)
+        let pool = await fetchFreshCandidates(for: profile, source: source)
+        let freshAll = pool.rankedAll
+
+        var personalized: [IntelligentMix] = []
+        var usedTypes = Set<IntelligentMixType>()
+
+        func appendMix(
+            id: String? = nil,
+            type: IntelligentMixType,
+            title: String,
+            subtitle: String,
+            songs: [Song],
+            seedArtists: [String] = []
+        ) {
+            let trimmed = Array(filterNewRecommendations(songs, excluding: profile, limit: limitPerMix))
+            guard !trimmed.isEmpty else { return }
+            usedTypes.insert(type)
+            personalized.append(
+                IntelligentMix(id: id, type: type, title: title, subtitle: subtitle, songs: trimmed, seedArtists: seedArtists)
+            )
+        }
+
+        // 1. Recommended For You (100% fresh unowned tracks)
+        if !freshAll.isEmpty {
+            let topArtistNames = profile.topArtists.prefix(3).map(\.artist)
+            let subtitle = topArtistNames.isEmpty
+                ? "New tracks picked for your taste"
+                : "New tracks inspired by \(topArtistNames.joined(separator: ", "))"
+            appendMix(
+                type: .recommendedForYou,
+                title: "Recommended For You",
+                subtitle: subtitle,
+                songs: freshAll,
+                seedArtists: topArtistNames
+            )
+        }
+
+        // 2. Activity-based playlist driven by real listening time-of-day patterns
+        let activitySeeds = profile.dominantTimeWindow == .lateNight && !profile.lateNightSeedSongs.isEmpty
+            ? profile.lateNightSeedSongs
+            : profile.seedSongs
+        let activityRadioSongs = activitySeeds.flatMap { pool.bySeedVideoId[$0.videoId] ?? [] }
+        let activityQuerySongs = pool.byQuery.values.flatMap { $0 }
+        let activitySongs = activityRadioSongs.isEmpty ? activityQuerySongs : activityRadioSongs
+        if !activitySongs.isEmpty {
+            appendMix(
+                id: "activityMix-\(profile.dominantTimeWindow.rawValue)",
+                type: .activityMix,
+                title: profile.dominantTimeWindow.playlistTitle,
+                subtitle: "Fresh picks tailored to your \(profile.dominantTimeWindow.rawValue == "lateNight" ? "late-night" : profile.dominantTimeWindow.rawValue) listening",
+                songs: activitySongs,
+                seedArtists: Array(profile.topArtists.prefix(2).map(\.artist))
+            )
+        }
+
+        // 3. Top Artist Radio ("Because You Listen to <Artist>")
+        if let topArtist = profile.topArtists.first?.artist {
+            let matchingSeeds = profile.seedSongs.filter { $0.artist.caseInsensitiveCompare(topArtist) == .orderedSame }
+            let seedTracks = matchingSeeds.flatMap { pool.bySeedVideoId[$0.videoId] ?? [] }
+            let queryTracks = pool.byQuery.filter { $0.key.localizedCaseInsensitiveContains(topArtist) }.values.flatMap { $0 }
+            let combined = seedTracks + queryTracks
+            if !combined.isEmpty {
+                appendMix(
+                    id: "artistRadioMix-\(topArtist.lowercased())",
+                    type: .artistRadioMix,
+                    title: "More Like \(topArtist)",
+                    subtitle: "New tracks related to \(topArtist)",
+                    songs: combined,
+                    seedArtists: [topArtist]
+                )
+            }
+        }
+
+        // 4. Genre Explorer
+        if let topGenre = profile.topGenres.first?.genre {
+            let genreTracks = pool.byQuery.filter { $0.key.localizedCaseInsensitiveContains(topGenre) }.values.flatMap { $0 }
+            if !genreTracks.isEmpty {
+                appendMix(
+                    id: "genreExplorerMix-\(topGenre.lowercased())",
+                    type: .genreExplorerMix,
+                    title: "\(topGenre) Explorer",
+                    subtitle: "Fresh \(topGenre) tracks not yet in your library",
+                    songs: genreTracks
+                )
+            }
+        }
+
+        // 5. Merge with standard mixes (excluding duplicates of types we already produced, except artist/genre)
+        let standardMixes = generateMixes(from: store, candidateTracks: freshAll, now: now, limitPerMix: limitPerMix)
+        for mix in standardMixes {
+            if !personalized.contains(where: { $0.id == mix.id }) {
+                personalized.append(mix)
+            }
+        }
+
+        return (personalized, Array(freshAll.prefix(limitPerMix)))
     }
 }

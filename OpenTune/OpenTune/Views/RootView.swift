@@ -64,6 +64,7 @@ struct RootView: View {
     @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
     @State private var showTransferOnboarding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("general.restoreSession") private var restoreSession = true
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "dark"
     @State private var selectedTab: AppTab
@@ -80,7 +81,6 @@ struct RootView: View {
 
     var body: some View {
         rootTabView
-            .adaptiveAnimation(.spring(response: 0.35, dampingFraction: 0.85), value: player.current?.videoId, reduceMotion: reduceMotion)
             .sheet(isPresented: $showPlayer, onDismiss: {
                 openPlayerToLyrics = false
             }) {
@@ -190,18 +190,19 @@ struct RootView: View {
                 Tab(AppTab.library.title, systemImage: AppTab.library.systemImage, value: .library) {
                     RoutedStack { LibraryView() }
                 }
-                TabSection("Your Music") {
-                    ForEach(AppTab.secondary) { tab in
-                        Tab(tab.title, systemImage: tab.systemImage, value: tab) {
-                            secondaryDestination(tab)
+                if horizontalSizeClass == .regular {
+                    TabSection("Your Music") {
+                        ForEach(AppTab.secondary) { tab in
+                            Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                                secondaryDestination(tab)
+                            }
+                            .defaultVisibility(.hidden, for: .tabBar)
                         }
-                        .defaultVisibility(.hidden, for: .tabBar)
                     }
+                    .defaultVisibility(.hidden, for: .tabBar)
                 }
-                .defaultVisibility(.hidden, for: .tabBar)
             }
             .tabViewStyle(.sidebarAdaptable)
-            .tabBarMinimizeBehavior(.onScrollDown)
             .tabViewBottomAccessory {
                 if player.current != nil {
                     MiniPlayer(inNativeAccessory: true) { showPlayer = true }
@@ -210,32 +211,24 @@ struct RootView: View {
         } else {
             TabView(selection: $selectedTab) {
                 RoutedStack { HomeView() }
-                    .safeAreaInset(edge: .bottom) { miniSpace }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
                     .tabItem { Label(AppTab.home.title, systemImage: AppTab.home.systemImage) }
                     .tag(AppTab.home)
 
                 RoutedStack { DiscoverView() }
-                    .safeAreaInset(edge: .bottom) { miniSpace }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
                     .tabItem { Label(AppTab.discover.title, systemImage: AppTab.discover.systemImage) }
                     .tag(AppTab.discover)
 
                 RoutedStack { SearchView() }
-                    .safeAreaInset(edge: .bottom) { miniSpace }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
                     .tabItem { Label(AppTab.search.title, systemImage: AppTab.search.systemImage) }
                     .tag(AppTab.search)
 
                 RoutedStack { LibraryView() }
-                    .safeAreaInset(edge: .bottom) { miniSpace }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
                     .tabItem { Label(AppTab.library.title, systemImage: AppTab.library.systemImage) }
                     .tag(AppTab.library)
-            }
-            .overlay(alignment: .bottom) {
-                if player.current != nil {
-                    MiniPlayer(inNativeAccessory: false) { showPlayer = true }
-                        .padding(.horizontal, AppSpacing.xs)
-                        .padding(.bottom, 54)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
             }
         }
     }
@@ -265,10 +258,15 @@ struct RootView: View {
         }
     }
 
-    /** Room under each page for the mini player when one shows. */
-    @ViewBuilder private var miniSpace: some View {
+    /** Floating mini player inset cleanly above the tab bar on iOS 16–25. */
+    @ViewBuilder private var fallbackMiniPlayer: some View {
         if player.current != nil {
-            Color.clear.frame(height: 68)
+            MiniPlayer(inNativeAccessory: false) { showPlayer = true }
+                .padding(.horizontal, AppSpacing.xs)
+                .padding(.top, AppSpacing.xxs)
+                .padding(.bottom, AppSpacing.xs)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .adaptiveAnimation(.spring(response: 0.35, dampingFraction: 0.85), value: player.current?.videoId, reduceMotion: reduceMotion)
         }
     }
 }
@@ -298,9 +296,11 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     private func content(for song: Song) -> some View {
+        let artSize: CGFloat = inNativeAccessory ? 36 : 42
+        let controlSize: CGFloat = inNativeAccessory ? 34 : 38
         let base = HStack(spacing: AppSpacing.sm) {
             Artwork(url: song.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
-                .frame(width: 42, height: 42)
+                .frame(width: artSize, height: artSize)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.title)
@@ -331,11 +331,11 @@ struct MiniPlayer: View {
                                 .scaleEffect(0.7)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: inNativeAccessory ? 13 : 15, weight: .bold))
                                 .foregroundStyle(AppTheme.primaryText)
                         }
                     }
-                    .frame(width: 38, height: 38)
+                    .frame(width: controlSize, height: controlSize)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
@@ -345,16 +345,17 @@ struct MiniPlayer: View {
                     player.next()
                 } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: inNativeAccessory ? 13 : 15, weight: .semibold))
                         .foregroundStyle(AppTheme.primaryText)
-                        .frame(width: 34, height: 38)
+                        .frame(width: 32, height: controlSize)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Next track")
             }
         }
         .padding(.horizontal, AppSpacing.sm)
-        .frame(height: inNativeAccessory ? 52 : 60)
+        .padding(.vertical, inNativeAccessory ? 6 : 0)
+        .frame(minHeight: inNativeAccessory ? 44 : 60)
         .overlay(alignment: .bottom) {
             if !inNativeAccessory {
                 ProgressReader { progress in

@@ -19,6 +19,8 @@ final class Library: ObservableObject {
     @Published private(set) var allLibrarySongs: [Song] = []
     @Published private(set) var automaticCollections: [AutomaticCollection] = []
     @Published private(set) var intelligentMixes: [IntelligentMix] = []
+    @Published private(set) var recommendedSongs: [Song] = []
+    @Published private(set) var loadingRecommendations = false
     @Published private(set) var listeningStats: ListeningStats
 
     /** Songs being saved now, with how far along each is, 0 to 1. */
@@ -32,6 +34,9 @@ final class Library: ObservableObject {
     private let playlistArtworkDirectory: URL
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var waiting: [Song] = []
+    private var cachedFreshCandidates: [Song] = []
+    private var cachedPersonalizedMixes: [IntelligentMix] = []
+    private var lastPersonalizedRefresh: Date?
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -300,7 +305,7 @@ final class Library: ObservableObject {
                     }
 
                     let stream = try await Innertube.shared.stream(id)
-                    let ext = (stream.mimeType ?? "").contains("mp4") ? "m4a" : "audio"
+                    let ext = Self.audioFileExtension(for: stream.mimeType)
                     let name = id + "." + ext
                     let bytes = try await SongDownloader.fetch(stream, to: self.store.downloadsFolder.appendingPathComponent(name)) { fraction in
                         Task { @MainActor [weak self] in
@@ -556,6 +561,53 @@ final class Library: ObservableObject {
 
     // MARK: - Helpers
 
+    func refreshPersonalizedDiscovery(force: Bool = false) async {
+        let enabled = UserDefaults.standard.object(forKey: "discovery.personalizationEnabled") as? Bool ?? true
+        guard enabled else {
+            cachedFreshCandidates = []
+            cachedPersonalizedMixes = []
+            recommendedSongs = []
+            intelligentMixes = RecommendationEngine.generateMixes(from: store)
+            return
+        }
+        guard await NetworkMonitor.shared.isOnline else { return }
+        if !force, let last = lastPersonalizedRefresh, Date().timeIntervalSince(last) < 600, !recommendedSongs.isEmpty {
+            return
+        }
+        guard !loadingRecommendations else { return }
+        loadingRecommendations = true
+        defer { loadingRecommendations = false }
+
+        let result = await RecommendationEngine.generatePersonalizedMixes(from: store)
+        cachedPersonalizedMixes = result.mixes
+        cachedFreshCandidates = result.freshRecommendations
+        recommendedSongs = RecommendationEngine.filterNewRecommendations(result.freshRecommendations, excluding: store)
+        intelligentMixes = mergePersonalizedMixes()
+        lastPersonalizedRefresh = Date()
+        AppPlaybackBridge.shared.syncWidgetSnapshot()
+    }
+
+    private func mergePersonalizedMixes() -> [IntelligentMix] {
+        let standard = RecommendationEngine.generateMixes(from: store, candidateTracks: cachedFreshCandidates)
+        guard !cachedPersonalizedMixes.isEmpty else { return standard }
+        let unownedOnlyTypes: Set<IntelligentMixType> = [
+            .recommendedForYou, .discoveryMix, .activityMix, .artistRadioMix, .genreExplorerMix
+        ]
+        var merged: [IntelligentMix] = []
+        for var mix in cachedPersonalizedMixes {
+            if unownedOnlyTypes.contains(mix.type) {
+                mix.songs = RecommendationEngine.filterNewRecommendations(mix.songs, excluding: store)
+            }
+            if !mix.songs.isEmpty {
+                merged.append(mix)
+            }
+        }
+        for mix in standard where !merged.contains(where: { $0.id == mix.id }) {
+            merged.append(mix)
+        }
+        return merged
+    }
+
     private func refresh() {
         liked = store.liked
         recent = store.recentSongs(limit: 20)
@@ -570,7 +622,9 @@ final class Library: ObservableObject {
         importedTracks = store.importedTracks
         allLibrarySongs = store.allLibrarySongs()
         automaticCollections = RecommendationEngine.generateCollections(from: store)
-        intelligentMixes = RecommendationEngine.generateMixes(from: store)
+        cachedFreshCandidates = RecommendationEngine.filterNewRecommendations(cachedFreshCandidates, excluding: store)
+        recommendedSongs = RecommendationEngine.filterNewRecommendations(recommendedSongs, excluding: store)
+        intelligentMixes = mergePersonalizedMixes()
         listeningStats = AnalyticsEngine.computeStats(from: store)
         AppPlaybackBridge.shared.syncWidgetSnapshot()
         SpotlightIndexer.shared.indexLibrary(self)
@@ -589,6 +643,17 @@ final class Library: ObservableObject {
             }
         }
         return total
+    }
+
+    private static func audioFileExtension(for mimeType: String?) -> String {
+        let mime = (mimeType ?? "").lowercased()
+        if mime.contains("mp4") || mime.contains("m4a") { return "m4a" }
+        if mime.contains("aac") { return "aac" }
+        if mime.contains("mpeg") || mime.contains("mp3") { return "mp3" }
+        if mime.contains("flac") { return "flac" }
+        if mime.contains("wav") { return "wav" }
+        if mime.contains("opus") || mime.contains("webm") { return "opus" }
+        return "m4a"
     }
 
     private static func formatDuration(_ seconds: Double) -> String {

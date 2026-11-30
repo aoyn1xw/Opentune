@@ -14,12 +14,15 @@ public enum SongDownloader {
         case notAFile
         case badResponse(Int)
         case empty
+        case incomplete(written: Int64, expected: Int64)
 
         public var description: String {
             switch self {
             case .notAFile: return "This song can't be saved on this phone."
             case let .badResponse(code): return "The download stopped (HTTP \(code))."
             case .empty: return "The download came back empty."
+            case let .incomplete(written, expected):
+                return "The download stopped early (\(written) of \(expected) bytes)."
             }
         }
     }
@@ -60,21 +63,52 @@ public enum SongDownloader {
             let handle = try FileHandle(forWritingTo: partial)
             defer { try? handle.close() }
             var written: Int64 = 0
-            if let total = stream.contentLength, total > 0 {
-                for range in ranges(total: total) {
+            if let total = resolvedContentLength(for: stream) {
+                while written < total {
                     try Task.checkCancellation()
-                    let data = try await get(url(stream.url, range: range), stream.headers, session)
+                    let end = min(written + pieceSize, total) - 1
+                    let range = written...end
+                    let (data, _) = try await get(url(stream.url, range: range), stream.headers, session)
+                    if data.isEmpty { break }
                     try handle.write(contentsOf: data)
                     written += Int64(data.count)
                     progress(min(1, Double(written) / Double(total)))
-                    // A short piece is the end, whatever the size said.
-                    if Int64(data.count) < Int64(range.count) { break }
+                }
+                if written > 0, written < total {
+                    throw Failure.incomplete(written: written, expected: total)
                 }
             } else {
-                let data = try await get(stream.url, stream.headers, session)
-                try handle.write(contentsOf: data)
-                written = Int64(data.count)
-                progress(1)
+                // googlevideo.com rejects un-ranged GETs with 403; probe with a Range header
+                // so 206 responses reveal the total length while 200 responses still work.
+                var total: Int64?
+                repeat {
+                    try Task.checkCancellation()
+                    let end = written + pieceSize - 1
+                    let (data, response) = try await get(
+                        stream.url,
+                        stream.headers,
+                        session,
+                        byteRange: written...end
+                    )
+                    if let http = response as? HTTPURLResponse,
+                       http.statusCode == 206,
+                       let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+                       let parsedTotal = parseContentRangeTotal(contentRange) {
+                        total = parsedTotal
+                    }
+                    if data.isEmpty { break }
+                    try handle.write(contentsOf: data)
+                    written += Int64(data.count)
+                    if let total, total > 0 {
+                        progress(min(1, Double(written) / Double(total)))
+                    } else {
+                        progress(1)
+                        break
+                    }
+                } while total.map { written < $0 } ?? false
+                if let total, written > 0, written < total {
+                    throw Failure.incomplete(written: written, expected: total)
+                }
             }
             guard written > 0 else { throw Failure.empty }
             try? handle.close()
@@ -87,11 +121,43 @@ public enum SongDownloader {
         }
     }
 
-    private static func get(_ url: URL, _ headers: [String: String], _ session: URLSession) async throws -> Data {
+    private static func resolvedContentLength(for stream: Innertube.Stream) -> Int64? {
+        if let length = stream.contentLength, length > 0 { return length }
+        if let items = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)?.queryItems,
+           let clen = items.first(where: { $0.name == "clen" })?.value,
+           let length = Int64(clen), length > 0 {
+            return length
+        }
+        return nil
+    }
+
+    private static func parseContentRangeTotal(_ header: String) -> Int64? {
+        guard let slash = header.lastIndex(of: "/") else { return nil }
+        let suffix = header[header.index(after: slash)...].trimmingCharacters(in: .whitespaces)
+        guard let total = Int64(suffix), total > 0 else { return nil }
+        return total
+    }
+
+    private static func get(
+        _ url: URL,
+        _ headers: [String: String],
+        _ session: URLSession,
+        byteRange: ClosedRange<Int64>? = nil
+    ) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: url, timeoutInterval: 30)
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        if let byteRange {
+            request.setValue("bytes=\(byteRange.lowerBound)-\(byteRange.upperBound)", forHTTPHeaderField: "Range")
+        }
         let (data, response) = try await session.data(for: request)
-        if let code = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(code) { throw Failure.badResponse(code) }
-        return data
+        if let http = response as? HTTPURLResponse {
+            if !(200..<300).contains(http.statusCode) {
+                throw Failure.badResponse(http.statusCode)
+            }
+            if let mime = http.mimeType?.lowercased(), mime.hasPrefix("text/html") {
+                throw Failure.badResponse(http.statusCode)
+            }
+        }
+        return (data, response)
     }
 }

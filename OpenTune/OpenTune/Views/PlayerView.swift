@@ -23,6 +23,7 @@ struct PlayerView: View {
     @State private var showingTrackInfo = false
     @State private var animateBackdropPhase = false
     @State private var presentedRoute: PresentedRoute?
+    @Namespace private var paneNamespace
 
     /** An album or artist page opened from the player, shown in its own navigation sheet. */
     struct PresentedRoute: Identifiable {
@@ -55,29 +56,26 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            backdrop
+        VStack(spacing: AppSpacing.md) {
+            headerBar
 
-            VStack(spacing: AppSpacing.md) {
-                headerBar
-
-                Group {
-                    switch pane {
-                    case .cover:
-                        coverPane
-                    case .lyrics:
-                        LyricsPane()
-                    case .queue:
-                        QueuePane()
-                    }
+            Group {
+                switch pane {
+                case .cover:
+                    coverPane
+                case .lyrics:
+                    LyricsPane()
+                case .queue:
+                    QueuePane()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
 
-                titleRow
+            titleRow
 
-                if lyricsPreview && pane == .cover, case let .synced(lines, _)? = player.lyrics {
-                    ProgressReader { progress in
+            if lyricsPreview && pane == .cover, case let .synced(lines, _)? = player.lyrics {
+                ProgressReader { progress in
                     let at = lines.activeIndex(Int64(progress.position * 1000))
                     if lines.indices.contains(at) {
                         Button {
@@ -92,27 +90,31 @@ struct PlayerView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.92))
                                     .lineLimit(1)
-                                Spacer(minLength: 0)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.45))
                             }
                             .padding(.horizontal, AppSpacing.sm)
                             .padding(.vertical, AppSpacing.xs)
-                            .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), tint: activeTint.opacity(0.25), interactive: true)
+                            .liquidGlass(in: Capsule(), tint: activeTint.opacity(0.22), interactive: true)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text("Open lyrics: \(lines[at].text)"))
                     }
-                    }
                 }
-
-                seekBar
-                controls
-                VolumeBar(tint: activeTint)
-                bottomBar
             }
-            .padding(.horizontal, AppSpacing.lg)
-            .padding(.bottom, AppSpacing.sm)
-            .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
+
+            seekBar
+            controls
+            VolumeBar(tint: activeTint)
+            bottomBar
         }
+        .padding(.horizontal, 20)
+        .padding(.bottom, AppSpacing.sm)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { backdrop }
+        .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
         .preferredColorScheme(.dark)
         .task(id: player.current?.videoId) {
             await loadArtworkTint(for: player.current)
@@ -145,11 +147,15 @@ struct PlayerView: View {
                 AppTheme.background
 
                 if background == "artwork" {
-                    Artwork(url: player.current?.thumbnailUrl, size: Art.card, corner: 0)
-                        .scaleEffect(animatedBackground && !reduceMotion && animateBackdropPhase ? 1.75 : 1.55)
-                        .rotationEffect(.degrees(animatedBackground && !reduceMotion && animateBackdropPhase ? 8 : -4))
-                        .blur(radius: 75)
-                        .opacity(0.55)
+                    GeometryReader { geo in
+                        Artwork(url: player.current?.thumbnailUrl, size: Art.card, corner: 0)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .scaleEffect(animatedBackground && !reduceMotion && animateBackdropPhase ? 1.75 : 1.55)
+                            .rotationEffect(.degrees(animatedBackground && !reduceMotion && animateBackdropPhase ? 8 : -4))
+                            .blur(radius: 75)
+                            .opacity(0.55)
+                    }
+                    .clipped()
                 }
 
                 LinearGradient(
@@ -173,6 +179,8 @@ struct PlayerView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .ignoresSafeArea()
         .adaptiveAnimation(.easeInOut(duration: 0.65), value: player.current?.videoId, reduceMotion: reduceMotion)
         .adaptiveAnimation(.easeInOut(duration: 0.65), value: artworkTint, reduceMotion: reduceMotion)
@@ -233,8 +241,8 @@ struct PlayerView: View {
     private var headerBar: some View {
         VStack(spacing: AppSpacing.sm) {
             Capsule()
-                .fill(.white.opacity(0.32))
-                .frame(width: 38, height: 5)
+                .fill(.white.opacity(0.28))
+                .frame(width: 36, height: 5)
                 .padding(.top, AppSpacing.xs)
                 .accessibilityHidden(true)
 
@@ -245,8 +253,8 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 34, height: 34)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 36, height: 36)
                 }
                 .liquidGlass(in: Circle(), interactive: true)
                 .accessibilityLabel("Close player")
@@ -256,6 +264,7 @@ struct PlayerView: View {
                 LiquidGlassContainer(spacing: 4) {
                     HStack(spacing: 2) {
                         ForEach(Pane.allCases) { item in
+                            let isSelected = pane == item
                             Button {
                                 Haptics.selection()
                                 pane = item
@@ -265,23 +274,28 @@ struct PlayerView: View {
                                         .font(.caption.weight(.semibold))
                                     Text(LocalizedStringKey(item.rawValue))
                                         .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
                                 }
-                                .foregroundStyle(pane == item ? .black : .white.opacity(0.85))
+                                .foregroundStyle(isSelected ? .black : .white.opacity(0.85))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(
-                                    pane == item ? AnyShapeStyle(.white) : AnyShapeStyle(.clear),
-                                    in: Capsule()
-                                )
+                                .background {
+                                    if isSelected {
+                                        Capsule()
+                                            .fill(.white)
+                                            .matchedGeometryEffect(id: "activePane", in: paneNamespace)
+                                    }
+                                }
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(LocalizedStringKey(item.rawValue)))
-                            .accessibilityAddTraits(pane == item ? [.isSelected] : [])
+                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                         }
                     }
                     .padding(3)
                     .liquidGlass(in: Capsule())
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer(minLength: 4)
 
@@ -329,8 +343,8 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 34, height: 34)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 36, height: 36)
                 }
                 .liquidGlass(in: Circle(), interactive: true)
                 .accessibilityLabel("Player options")
@@ -342,16 +356,16 @@ struct PlayerView: View {
 
     private var coverPane: some View {
         GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height)
+            let side = max(0, min(geo.size.width, geo.size.height))
             Artwork(url: player.current?.thumbnailUrl, size: Art.player, corner: AppRadius.xl)
                 .frame(width: side, height: side)
                 .overlay(
                     RoundedRectangle(cornerRadius: AppRadius.xl, style: .continuous)
-                        .stroke(.white.opacity(0.14), lineWidth: 1)
+                        .stroke(.white.opacity(0.16), lineWidth: 1)
                 )
                 .scaleEffect(player.isPlaying ? 1.0 : 0.88)
-                .shadow(color: activeTint.opacity(player.isPlaying ? 0.35 : 0.15), radius: 28, y: 14)
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 16)
+                .shadow(color: activeTint.opacity(player.isPlaying ? 0.38 : 0.14), radius: 28, y: 14)
+                .shadow(color: .black.opacity(0.55), radius: 24, y: 16)
                 .adaptiveAnimation(.spring(response: 0.5, dampingFraction: 0.72), value: player.isPlaying, reduceMotion: reduceMotion)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -371,7 +385,7 @@ struct PlayerView: View {
     private var titleRow: some View {
         if let song = player.current {
             VStack(alignment: .leading, spacing: AppSpacing.xxs) {
-                HStack(alignment: .center, spacing: AppSpacing.sm) {
+                HStack(alignment: .center, spacing: AppSpacing.xs) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(song.title)
                             .font(.title2.weight(.bold))
@@ -379,35 +393,41 @@ struct PlayerView: View {
                             .lineLimit(1)
                         SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .body)
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                    Spacer(minLength: 4)
-
-                    Button {
-                        Haptics.impact(.light)
-                        library.toggleLike(song)
-                    } label: {
-                        Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                            .font(.title2)
-                            .foregroundStyle(library.isLiked(song) ? activeTint : .white.opacity(0.9))
-                            .symbolEffectBounce(library.isLiked(song))
-                            .frame(width: 38, height: 38)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
-
-                    if !song.isLocalTrack, let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
-                        ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.title3)
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 34, height: 38)
+                    HStack(spacing: 2) {
+                        Button {
+                            Haptics.impact(.light)
+                            library.toggleLike(song)
+                        } label: {
+                            Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(library.isLiked(song) ? activeTint : .white.opacity(0.88))
+                                .symbolEffectBounce(library.isLiked(song))
+                                .frame(width: 36, height: 36)
+                                .background(
+                                    library.isLiked(song) ? AnyShapeStyle(activeTint.opacity(0.16)) : AnyShapeStyle(.clear),
+                                    in: Circle()
+                                )
                         }
-                        .accessibilityLabel(Text("Share \(song.title)"))
-                    }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
 
-                    SongMenu(song: song)
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.9))
+                        if !song.isLocalTrack, let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                            ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.title3.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 36, height: 36)
+                            }
+                            .accessibilityLabel(Text("Share \(song.title)"))
+                        }
+
+                        SongMenu(song: song)
+                            .font(.title3)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 36, height: 36)
+                    }
                 }
 
                 if let error = player.error {
@@ -479,32 +499,37 @@ struct PlayerView: View {
     // MARK: - Transport Controls
 
     private var controls: some View {
-        HStack {
+        HStack(spacing: 0) {
             Button {
                 Haptics.selection()
                 player.toggleShuffle()
             } label: {
-                Image(systemName: "shuffle")
-                    .foregroundStyle(player.shuffled ? activeTint : .white.opacity(0.75))
-                    .frame(width: 44, height: 44)
+                VStack(spacing: 3) {
+                    Image(systemName: "shuffle")
+                        .foregroundStyle(player.shuffled ? activeTint : .white.opacity(0.72))
+                    Circle()
+                        .fill(player.shuffled ? activeTint : .clear)
+                        .frame(width: 4, height: 4)
+                }
+                .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Shuffle")
             .accessibilityValue(player.shuffled ? Text("On") : Text("Off"))
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 Haptics.impact(.light)
                 player.previous()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: 27, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
+                    .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Previous track")
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 Haptics.impact(.medium)
@@ -513,14 +538,15 @@ struct PlayerView: View {
                 ZStack {
                     Circle()
                         .fill(.white)
-                        .frame(width: 74, height: 74)
-                        .shadow(color: activeTint.opacity(0.28), radius: 14, y: 4)
+                        .frame(width: 72, height: 72)
+                        .shadow(color: activeTint.opacity(0.32), radius: 16, y: 4)
+                        .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
                     if player.isBuffering && !player.isPlaying {
                         ProgressView()
                             .tint(.black)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 30, weight: .bold))
+                            .font(.system(size: 29, weight: .bold))
                             .foregroundStyle(.black)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
@@ -529,28 +555,33 @@ struct PlayerView: View {
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             .accessibilityValue(player.isBuffering && !player.isPlaying ? Text("Loading") : Text(""))
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 Haptics.impact(.light)
                 player.next()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: 27, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
+                    .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Next track")
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 Haptics.selection()
                 player.repeatMode = player.repeatMode.next
             } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                    .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.75) : activeTint)
-                    .frame(width: 44, height: 44)
+                VStack(spacing: 3) {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.72) : activeTint)
+                    Circle()
+                        .fill(player.repeatMode == .off ? .clear : activeTint)
+                        .frame(width: 4, height: 4)
+                }
+                .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Repeat")
             .accessibilityValue(
@@ -566,19 +597,19 @@ struct PlayerView: View {
     // MARK: - Bottom Utility Bar
 
     private var bottomBar: some View {
-        LiquidGlassContainer(spacing: AppSpacing.xs) {
-            HStack(spacing: AppSpacing.xs) {
+        LiquidGlassContainer(spacing: 0) {
+            HStack(spacing: 0) {
                 paneButton(.lyrics, "quote.bubble", label: "Lyrics")
-                Spacer(minLength: 2)
+                    .frame(maxWidth: .infinity)
                 SleepMenu(accentTint: activeTint)
-                Spacer(minLength: 2)
+                    .frame(maxWidth: .infinity)
                 AirPlayButton(activeTint: UIColor(activeTint))
                     .frame(width: 36, height: 36)
+                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Audio output")
                     .accessibilityHint("Choose speakers, headphones, or AirPlay devices")
-                Spacer(minLength: 2)
                 SpeedMenu()
-                Spacer(minLength: 2)
+                    .frame(maxWidth: .infinity)
                 Button {
                     Haptics.impact(.light)
                     showingAudioSettings = true
@@ -589,15 +620,16 @@ struct PlayerView: View {
                         .frame(width: 38, height: 34)
                         .background(
                             player.isEqualizerActive ? AnyShapeStyle(activeTint.opacity(0.2)) : AnyShapeStyle(.clear),
-                            in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                            in: Capsule()
                         )
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
                 .accessibilityLabel("Equalizer and audio settings")
-                Spacer(minLength: 2)
                 paneButton(.queue, "list.bullet", label: "Queue")
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, AppSpacing.sm)
+            .padding(.horizontal, AppSpacing.xs)
             .padding(.vertical, 6)
             .liquidGlass(in: Capsule())
         }
@@ -614,7 +646,7 @@ struct PlayerView: View {
                 .frame(width: 38, height: 34)
                 .background(
                     pane == target ? AnyShapeStyle(.white) : AnyShapeStyle(.clear),
-                    in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                    in: Capsule()
                 )
         }
         .buttonStyle(.plain)
@@ -1010,10 +1042,10 @@ struct SpeedMenu: View {
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(player.speed == 1 ? .white.opacity(0.85) : .black)
                 .frame(minWidth: 38, minHeight: 34)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 6)
                 .background(
                     player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(.white),
-                    in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                    in: Capsule()
                 )
         }
         .accessibilityLabel("Playback speed")
@@ -1058,6 +1090,7 @@ struct SleepMenu: View {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(formatTime(max(0, at.timeIntervalSince(context.date))))
                             .font(.caption.weight(.semibold).monospacedDigit())
+                            .lineLimit(1)
                     }
                 }
             }

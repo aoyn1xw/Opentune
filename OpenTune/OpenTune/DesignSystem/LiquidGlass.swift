@@ -285,6 +285,20 @@ extension View {
             }
         }
     }
+
+    /// Adds clean bottom breathing room for scrollable `Form`/`List` content above floating chrome.
+    @ViewBuilder
+    func bottomScrollClearance(_ amount: CGFloat = AppSpacing.lg) -> some View {
+        if #available(iOS 17.0, *) {
+            self.contentMargins(.bottom, amount, for: .scrollContent)
+        } else {
+            self.safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear
+                    .frame(height: amount)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
 }
 
 // MARK: - Artwork Color Extractor

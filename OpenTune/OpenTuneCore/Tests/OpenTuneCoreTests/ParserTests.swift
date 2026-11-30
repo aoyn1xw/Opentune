@@ -275,4 +275,160 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Song(videoId: "a", title: "t", artist: "a", durationText: "3:20").durationMs, 200_000)
         XCTAssertEqual(Song(videoId: "a", title: "t", artist: "a", durationText: "1:02:03").durationMs, 3_723_000)
     }
+
+    func testDownloadContinuesWhenServerCapsChunkSize() async throws {
+        let total = 2_500_000
+        let payload = Data((0..<total).map { UInt8($0 & 0xFF) })
+        let serverCap = 1_000_000 // Smaller than SongDownloader.pieceSize (2 MiB)
+
+        MockDownloadURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let rangeParam = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "range" })?.value
+            let bounds = (rangeParam ?? "").split(separator: "-").compactMap { Int($0) }
+            XCTAssertEqual(bounds.count, 2)
+            let start = bounds[0]
+            let end = min(bounds[1], start + serverCap - 1, total - 1)
+            let chunk = payload[start...end]
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "audio/mp4"])!
+            return (response, Data(chunk))
+        }
+        defer { MockDownloadURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockDownloadURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("song.m4a")
+        let stream = Innertube.Stream(
+            url: URL(string: "https://example.invalid/videoplayback?id=1")!,
+            headers: ["User-Agent": "Test"],
+            isHLS: false,
+            mimeType: "audio/mp4",
+            bitrate: 128_000,
+            loudnessDb: -3.0,
+            durationMs: 180_000,
+            contentLength: Int64(total)
+        )
+
+        let bytes = try await SongDownloader.fetch(stream, to: dest, session: session)
+        XCTAssertEqual(bytes, Int64(total))
+        XCTAssertEqual(try Data(contentsOf: dest), payload)
+    }
+
+    func testDownloadWithoutContentLengthUsesRangeAndContentRange() async throws {
+        let total = 2_400_000
+        let payload = Data((0..<total).map { UInt8(($0 * 3) & 0xFF) })
+        let serverCap = 1_000_000
+
+        MockDownloadURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let rangeHeader = request.value(forHTTPHeaderField: "Range") ?? ""
+            XCTAssertTrue(rangeHeader.hasPrefix("bytes="), "Expected Range header, got: \(rangeHeader)")
+            let bounds = rangeHeader.replacingOccurrences(of: "bytes=", with: "").split(separator: "-").compactMap { Int($0) }
+            let start = bounds[0]
+            let end = min(bounds[1], start + serverCap - 1, total - 1)
+            let chunk = payload[start...end]
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 206,
+                httpVersion: nil,
+                headerFields: [
+                    "Content-Type": "audio/mp4",
+                    "Content-Range": "bytes \(start)-\(end)/\(total)",
+                ]
+            )!
+            return (response, Data(chunk))
+        }
+        defer { MockDownloadURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockDownloadURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("song.m4a")
+        let stream = Innertube.Stream(
+            url: URL(string: "https://example.invalid/videoplayback?id=2")!,
+            headers: [:],
+            isHLS: false,
+            mimeType: "audio/mp4",
+            bitrate: 128_000,
+            loudnessDb: nil,
+            durationMs: 180_000,
+            contentLength: nil
+        )
+
+        let bytes = try await SongDownloader.fetch(stream, to: dest, session: session)
+        XCTAssertEqual(bytes, Int64(total))
+        XCTAssertEqual(try Data(contentsOf: dest), payload)
+    }
+
+    func testDownloadRejectsHTMLResponse() async throws {
+        MockDownloadURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html; charset=utf-8"])!
+            return (response, Data("<html>error</html>".utf8))
+        }
+        defer { MockDownloadURLProtocol.handler = nil }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockDownloadURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("song.m4a")
+        let stream = Innertube.Stream(
+            url: URL(string: "https://example.invalid/videoplayback?id=3")!,
+            headers: [:],
+            isHLS: false,
+            mimeType: "audio/mp4",
+            bitrate: 128_000,
+            loudnessDb: nil,
+            durationMs: 180_000,
+            contentLength: 100
+        )
+
+        do {
+            _ = try await SongDownloader.fetch(stream, to: dest, session: session)
+            XCTFail("Expected HTML response to fail")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dest.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dest.appendingPathExtension("part").path))
+        }
+    }
+}
+
+private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

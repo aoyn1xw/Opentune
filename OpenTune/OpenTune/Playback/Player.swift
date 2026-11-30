@@ -150,6 +150,10 @@ final class AudioEnginePlayer {
     var onTimeUpdate: ((Double) -> Void)?
     /** The queued file has taken over from the one that just finished. */
     var onGaplessAdvance: (() -> Void)?
+    /** Invoked right before starting `engine` so the owner can ensure `AVAudioSession` is active. */
+    var onBeforeEngineStart: (() -> Void)?
+    /** Invoked when `isPlaying` changes asynchronously (e.g. configuration change or engine stop). */
+    var onPlaybackStateChanged: ((Bool) -> Void)?
 
     var currentTime: Double {
         guard let file = audioFile else { return 0 }
@@ -179,8 +183,7 @@ final class AudioEnginePlayer {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isPlaying else { return }
-                try? self.engine.start()
+                self?.handleConfigurationChange()
             }
         }
     }
@@ -255,12 +258,86 @@ final class AudioEnginePlayer {
 
     func play() {
         guard audioFile != nil else { return }
+        onBeforeEngineStart?()
         if !engine.isRunning {
-            try? engine.start()
+            do {
+                try engine.start()
+            } catch {
+                isPlaying = false
+                stopTimer()
+                onPlaybackStateChanged?(false)
+                return
+            }
         }
         playerNode.play()
-        isPlaying = true
-        startTimer()
+        isPlaying = engine.isRunning
+        if isPlaying {
+            startTimer()
+        } else {
+            stopTimer()
+        }
+        onPlaybackStateChanged?(isPlaying)
+    }
+
+    func handleMediaServicesReset() {
+        let shouldResume = isPlaying
+        guard let file = audioFile else {
+            stop()
+            return
+        }
+        let resumeFrame = currentFrame(of: file)
+        generation &+= 1
+        playerNode.stop()
+        engine.reset()
+        connectGraph(format: file.processingFormat)
+        applyAllParameters()
+        seekFrameOffset = resumeFrame
+        schedule(fromFrame: resumeFrame)
+        if shouldResume {
+            onBeforeEngineStart?()
+            do {
+                try engine.start()
+                playerNode.play()
+                isPlaying = engine.isRunning
+                if isPlaying { startTimer() } else { stopTimer() }
+            } catch {
+                isPlaying = false
+                stopTimer()
+            }
+            onPlaybackStateChanged?(isPlaying)
+        }
+    }
+
+    private func handleConfigurationChange() {
+        let shouldResume = isPlaying
+        guard let file = audioFile else {
+            if shouldResume {
+                isPlaying = false
+                stopTimer()
+                onPlaybackStateChanged?(false)
+            }
+            return
+        }
+        let resumeFrame = currentFrame(of: file)
+        generation &+= 1
+        playerNode.stop()
+        connectGraph(format: file.processingFormat)
+        applyAllParameters()
+        seekFrameOffset = resumeFrame
+        schedule(fromFrame: resumeFrame)
+        if shouldResume {
+            onBeforeEngineStart?()
+            do {
+                if !engine.isRunning { try engine.start() }
+                playerNode.play()
+                isPlaying = engine.isRunning
+                if !isPlaying { stopTimer() }
+            } catch {
+                isPlaying = false
+                stopTimer()
+            }
+            onPlaybackStateChanged?(isPlaying)
+        }
     }
 
     func pause() {
@@ -511,6 +588,20 @@ final class AudioEnginePlayer {
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
+                if !self.engine.isRunning || !self.playerNode.isPlaying {
+                    self.onBeforeEngineStart?()
+                    if !self.engine.isRunning {
+                        try? self.engine.start()
+                    }
+                    if self.engine.isRunning {
+                        self.playerNode.play()
+                    } else {
+                        self.isPlaying = false
+                        self.stopTimer()
+                        self.onPlaybackStateChanged?(false)
+                        return
+                    }
+                }
                 self.reconcileBoundary()
                 self.onTimeUpdate?(self.currentTime)
             }
@@ -702,12 +793,20 @@ final class Player: ObservableObject {
     private var timeControlCancellable: AnyCancellable?
     private var itemObservers: [NSKeyValueObservation] = []
     private var endObserver: NSObjectProtocol?
+    private var failedObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
     private var radioTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var resourceLoader: StreamResourceLoader?
     private var countedPlay = false
     private var artworkFor: String?
+
+    // Background / interruption / recovery state
+    private var wasInterruptedWhilePlaying = false
+    private var streamRecoveryAttempts = 0
+    private var stallRecoveryTask: Task<Void, Never>?
+    private var loadBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     // Crossfade state
     private var crossfadePlayer: AVPlayer?
@@ -799,6 +898,8 @@ final class Player: ObservableObject {
         timeControlCancellable?.cancel()
 
         target.automaticallyWaitsToMinimizeStalling = true
+        target.allowsExternalPlayback = false
+        target.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         target.defaultRate = speed
         player = target
 
@@ -826,6 +927,16 @@ final class Player: ObservableObject {
         }
         audioEnginePlayer.onGaplessAdvance = { [weak self] in
             self?.handleGaplessAdvance()
+        }
+        audioEnginePlayer.onBeforeEngineStart = { [weak self] in
+            self?.ensureAudioSessionActive()
+        }
+        audioEnginePlayer.onPlaybackStateChanged = { [weak self] playing in
+            guard let self, self.isUsingAudioEngine else { return }
+            if self.isPlaying != playing {
+                self.isPlaying = playing
+                self.updateNowPlaying()
+            }
         }
     }
 
@@ -1019,6 +1130,7 @@ final class Player: ObservableObject {
         } else {
             // A timer that ran out while paused doesn't stop the music the moment it starts again.
             if let sleepAt, sleepAt.timeIntervalSinceNow <= 0 { sleep(inMinutes: nil) }
+            ensureAudioSessionActive()
             if isUsingAudioEngine {
                 audioEnginePlayer.play()
                 isPlaying = audioEnginePlayer.isPlaying
@@ -1084,10 +1196,30 @@ final class Player: ObservableObject {
 
     // MARK: Loading
 
-    private func load(autoplay play: Bool = true, seekTo initialPosition: Double? = nil) {
+    private func beginLoadBackgroundTask() {
+        endLoadBackgroundTask()
+        loadBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "OpenTuneTrackTransition") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endLoadBackgroundTask()
+            }
+        }
+    }
+
+    private func endLoadBackgroundTask() {
+        if loadBackgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(loadBackgroundTaskID)
+            loadBackgroundTaskID = .invalid
+        }
+    }
+
+    private func load(autoplay play: Bool = true, seekTo initialPosition: Double? = nil, resetRecovery: Bool = true) {
         guard let song = current else { return }
         cancelCrossfade()
         loadTask?.cancel()
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = nil
+        endLoadBackgroundTask()
+        if resetRecovery { streamRecoveryAttempts = 0 }
         replayGainTask?.cancel()
         currentReplayGain = nil
         gaplessEntryId = nil
@@ -1097,6 +1229,7 @@ final class Player: ObservableObject {
         position = max(0, initialPosition ?? 0)
         duration = Double(song.durationMs) / 1000
         isBuffering = true
+        if play { ensureAudioSessionActive() }
 
         audioEnginePlayer.stop()
         isUsingAudioEngine = false
@@ -1153,7 +1286,9 @@ final class Player: ObservableObject {
 
         updateDiagnostics(codec: nil, bitrateKbps: nil, isHLS: false, isOffline: false, loudnessDb: nil)
 
+        beginLoadBackgroundTask()
         loadTask = Task { [weak self] in
+            defer { Task { @MainActor [weak self] in self?.endLoadBackgroundTask() } }
             do {
                 let stream = try await Innertube.shared.stream(song.videoId)
                 guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
@@ -1206,7 +1341,12 @@ final class Player: ObservableObject {
             let t = CMTime(seconds: initialPosition, preferredTimescale: 600)
             player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
         }
-        if playing { player.play() } else { isBuffering = false }
+        if playing {
+            ensureAudioSessionActive()
+            player.play()
+        } else {
+            isBuffering = false
+        }
     }
 
     /** YouTube's loudness measure: loud masters come down when normalization is enabled. */
@@ -1352,12 +1492,15 @@ final class Player: ObservableObject {
 
                 let incomingPlayer = AVPlayer(playerItem: prepared.item)
                 incomingPlayer.automaticallyWaitsToMinimizeStalling = true
+                incomingPlayer.allowsExternalPlayback = false
+                incomingPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
                 incomingPlayer.defaultRate = self.speed
                 incomingPlayer.volume = 0
                 prepared.item.audioTimePitchAlgorithm = self.pitchAlgorithm
 
                 self.crossfadePlayer = incomingPlayer
                 self.crossfadeResourceLoader = prepared.loader
+                self.ensureAudioSessionActive()
                 incomingPlayer.play()
 
                 let incomingBaseVolume = self.volumeFactor(loudnessDb: prepared.loudnessDb, replayGain: prepared.replayGain)
@@ -1368,13 +1511,22 @@ final class Player: ObservableObject {
 
                 for step in 1...steps {
                     try await Task.sleep(nanoseconds: stepNs)
-                    guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else { return }
+                    guard !Task.isCancelled else { return }
+                    guard self.current?.videoId == outgoingSong.videoId else {
+                        self.cancelCrossfade()
+                        return
+                    }
                     let progress = Double(step) / Double(steps)
                     self.player.volume = self.baseVolume * self.fade * Float(curve.fadeOut(progress))
                     incomingPlayer.volume = incomingBaseVolume * self.fade * Float(curve.fadeIn(progress))
                 }
 
-                guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else { return }
+                guard !Task.isCancelled else { return }
+                guard self.current?.videoId == outgoingSong.videoId,
+                      prepared.item.status != .failed else {
+                    self.cancelCrossfade()
+                    return
+                }
                 // The incoming song may have been removed from the queue during the fade.
                 guard let targetIndex = self.queueState.entries.firstIndex(where: { $0.id == incomingEntryId }) else {
                     self.cancelCrossfade()
@@ -1383,6 +1535,9 @@ final class Player: ObservableObject {
 
                 // Hand over cleanly to incomingPlayer as the primary player.
                 let oldPlayer = self.player
+                self.streamRecoveryAttempts = 0
+                self.stallRecoveryTask?.cancel()
+                self.stallRecoveryTask = nil
                 self.recordQueueHistory(outgoingSong)
                 self.queueState.jump(to: targetIndex)
                 self.countedPlay = false
@@ -1627,8 +1782,12 @@ final class Player: ObservableObject {
             item.observe(\.status) { [weak self] item, _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    if item.status == .failed { self.error = Self.describe(item.error) }
-                    if item.status == .readyToPlay, item.duration.isNumeric { self.duration = item.duration.seconds }
+                    if item.status == .failed {
+                        self.handleAVPlayerFailure(item.error)
+                    }
+                    if item.status == .readyToPlay, item.duration.isNumeric {
+                        self.duration = item.duration.seconds
+                    }
                 }
             },
         ]
@@ -1636,6 +1795,64 @@ final class Player: ObservableObject {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleCurrentTrackEnded()
+            }
+        }
+        if let failedObserver { NotificationCenter.default.removeObserver(failedObserver) }
+        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            MainActor.assumeIsolated {
+                self?.handleAVPlayerFailure(err)
+            }
+        }
+        if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }
+        stalledObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleAVPlayerStall()
+            }
+        }
+    }
+
+    private func handleAVPlayerFailure(_ err: Error?) {
+        guard !isUsingAudioEngine, let song = current else { return }
+        if library.offline(song.videoId) == nil, streamRecoveryAttempts < 2 {
+            streamRecoveryAttempts += 1
+            let resumeAt = position
+            let shouldPlay = isPlaying || player.rate > 0
+            load(autoplay: shouldPlay, seekTo: resumeAt, resetRecovery: false)
+            return
+        }
+        isBuffering = false
+        isPlaying = false
+        error = Self.describe(err)
+        updateNowPlaying()
+    }
+
+    private func handleAVPlayerStall() {
+        guard !isUsingAudioEngine, isPlaying, let song = current else { return }
+        stallRecoveryTask?.cancel()
+        let stalledPosition = position
+        let videoId = song.videoId
+        stallRecoveryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self,
+                  !self.isUsingAudioEngine,
+                  self.current?.videoId == videoId,
+                  self.isPlaying else { return }
+            if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+               abs(self.position - stalledPosition) < 0.5 {
+                self.ensureAudioSessionActive()
+                self.player.play()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled,
+                      !self.isUsingAudioEngine,
+                      self.current?.videoId == videoId,
+                      self.isPlaying,
+                      self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                      abs(self.position - stalledPosition) < 0.5 else { return }
+                if self.library.offline(videoId) == nil, self.streamRecoveryAttempts < 2 {
+                    self.streamRecoveryAttempts += 1
+                    self.load(autoplay: true, seekTo: self.position, resetRecovery: false)
+                }
             }
         }
     }
@@ -1652,6 +1869,7 @@ final class Player: ObservableObject {
                 seek(to: 0)
             }
         } else if repeatMode == .one {
+            ensureAudioSessionActive()
             seek(to: 0)
             if isUsingAudioEngine {
                 audioEnginePlayer.play()
@@ -1839,10 +2057,16 @@ final class Player: ObservableObject {
 
     // MARK: System
 
-    private func configureSession() {
+    private func ensureAudioSessionActive() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+        if session.category != .playback || session.mode != .default || session.routeSharingPolicy != .longFormAudio {
+            try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+        }
         try? session.setActive(true)
+    }
+
+    private func configureSession() {
+        ensureAudioSessionActive()
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
@@ -1852,10 +2076,14 @@ final class Player: ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
+                    self.wasInterruptedWhilePlaying = self.isPlaying
                     if self.isPlaying { self.pause() }
                 case .ended:
-                    if let opts,
-                       AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
+                    let shouldResume = self.wasInterruptedWhilePlaying
+                        && (opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false)
+                    self.wasInterruptedWhilePlaying = false
+                    if shouldResume {
+                        self.ensureAudioSessionActive()
                         if self.isUsingAudioEngine {
                             self.audioEnginePlayer.play()
                             self.isPlaying = self.audioEnginePlayer.isPlaying
@@ -1878,6 +2106,22 @@ final class Player: ObservableObject {
                     self.pause()
                 }
                 self.updateDiagnostics()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.ensureAudioSessionActive()
+                if self.isUsingAudioEngine {
+                    self.audioEnginePlayer.handleMediaServicesReset()
+                    self.isPlaying = self.audioEnginePlayer.isPlaying
+                    self.updateNowPlaying()
+                } else if self.current != nil {
+                    let shouldPlay = self.isPlaying
+                    let resumeAt = self.position
+                    self.configureAVPlayer(AVPlayer())
+                    self.load(autoplay: shouldPlay, seekTo: resumeAt)
+                }
             }
         }
     }
@@ -1991,7 +2235,7 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     var req = URLRequest(url: originalURL, timeoutInterval: 30)
                     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
                     req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-                    let (data, response) = try await URLSession.shared.data(for: req)
+                    let (data, response) = try await fetchWithTransientRetry(req)
                     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                         throw NSError(
@@ -2031,5 +2275,30 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     ) {
         let key = ObjectIdentifier(loadingRequest)
         lock.withLock { tasks.removeValue(forKey: key) }?.cancel()
+    }
+
+    /** Retries transient network drops/timeouts and 5xx responses; fails fast on 403/404 or cancellation. */
+    private func fetchWithTransientRetry(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        var lastError: Error?
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, (500..<600).contains(http.statusCode), attempt < 2 {
+                    try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 500_000_000)
+                    continue
+                }
+                return (data, response)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                if attempt < 2 {
+                    try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 500_000_000)
+                    continue
+                }
+            }
+        }
+        throw lastError ?? URLError(.unknown)
     }
 }

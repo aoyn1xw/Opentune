@@ -190,4 +190,75 @@ final class ModernizationTests: XCTestCase {
         let forgottenResult = LibraryIntelligence.search("forgotten favorites", in: store, now: now)
         XCTAssertEqual(forgottenResult.matchedSongs.map(\.videoId), ["s2"])
     }
+
+    func testPersonalizedRecommendationsExcludeLibraryAndGeneratePlaylists() async {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ot-rec-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LibraryStore(directory: dir)
+        let now = Date()
+
+        let owned1 = Song(videoId: "owned1", title: "Midnight Drive", artist: "Synthwave", durationText: "4:00", genre: "Electronic")
+        let owned2 = Song(videoId: "owned2", title: "Neon Pulse", artist: "Kavinsky", durationText: "3:40", genre: "Electronic")
+        let skipped = Song(videoId: "skip1", title: "Bad Track", artist: "Other", durationText: "3:00")
+
+        store.toggleLike(owned1)
+        let plId = store.createPlaylist("Favorites")
+        _ = store.addToPlaylist(plId, owned2)
+        store.recordPlay(owned1, at: now.addingTimeInterval(-3_600), durationListenedMs: 240_000, completed: true)
+        store.recordPlay(owned1, at: now.addingTimeInterval(-1_800), durationListenedMs: 240_000, completed: true)
+        store.recordSkip(skipped, at: 15_000)
+
+        let fresh1 = Song(videoId: "fresh1", title: "Solaris", artist: "Timecop1983", durationText: "4:15", genre: "Electronic")
+        let fresh2 = Song(videoId: "fresh2", title: "Nightcall", artist: "Kavinsky", durationText: "4:18", genre: "Electronic")
+        let dupOfOwned1 = Song(videoId: "owned1-alt", title: "Midnight Drive (Official Audio)", artist: "Synthwave - Topic", durationText: "4:00")
+
+        struct MockCatalogSource: RecommendationCatalogSource {
+            let radioSongs: [Song]
+            let searchSongsResult: [Song]
+
+            func radio(after song: Song) async throws -> [Song] { radioSongs }
+            func searchSongs(_ query: String) async throws -> [Song] { searchSongsResult }
+        }
+
+        let source = MockCatalogSource(
+            radioSongs: [owned1, dupOfOwned1, skipped, fresh1],
+            searchSongsResult: [owned2, fresh2, fresh1]
+        )
+
+        let (mixes, freshRecommendations) = await RecommendationEngine.generatePersonalizedMixes(
+            from: store,
+            source: source,
+            now: now
+        )
+
+        // Strictly unowned tracks only
+        let recIds = Set(freshRecommendations.map(\.videoId))
+        XCTAssertEqual(recIds, Set(["fresh1", "fresh2"]))
+        XCTAssertFalse(recIds.contains("owned1"))
+        XCTAssertFalse(recIds.contains("owned2"))
+        XCTAssertFalse(recIds.contains("owned1-alt"))
+        XCTAssertFalse(recIds.contains("skip1"))
+
+        // Ready-made playlists generated
+        XCTAssertTrue(mixes.contains { $0.type == .recommendedForYou })
+        XCTAssertTrue(mixes.contains { $0.type == .discoveryMix })
+        XCTAssertTrue(mixes.contains { $0.type == .activityMix })
+        XCTAssertTrue(mixes.contains { $0.type == .artistRadioMix })
+
+        // LibraryIntelligence generic discovery prompt returns unowned songs + playlists
+        let genericResult = await LibraryIntelligence.searchWithIntelligence("new for me", in: store, source: source, now: now)
+        XCTAssertTrue(genericResult.matchedSongs.isEmpty)
+        XCTAssertEqual(Set(genericResult.recommendedSongs.map(\.videoId)), Set(["fresh1", "fresh2"]))
+        XCTAssertFalse(genericResult.generatedPlaylists.isEmpty)
+
+        // LibraryIntelligence mood prompt returns unowned songs + ready-made playlist
+        let moodResult = await LibraryIntelligence.searchWithIntelligence("late night chill", in: store, source: source, now: now)
+        XCTAssertEqual(Set(moodResult.recommendedSongs.map(\.videoId)), Set(["fresh1", "fresh2"]))
+        XCTAssertFalse(moodResult.generatedPlaylists.isEmpty)
+
+        // LibraryIntelligence explicit library filter still returns library matches
+        let libraryResult = await LibraryIntelligence.searchWithIntelligence("most played", in: store, source: source, now: now)
+        XCTAssertEqual(libraryResult.matchedSongs.map(\.videoId), ["owned1"])
+    }
 }

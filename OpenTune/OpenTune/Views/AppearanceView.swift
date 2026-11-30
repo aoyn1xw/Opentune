@@ -3,6 +3,13 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
+private enum SettingsDestination: Hashable {
+    case openShareHistory
+    case licenses
+    case providerPrivacy
+    case diagnostics
+}
+
 /** Complete Settings screen for OpenTune (keeps `AppearanceView` symbol for existing navigation links). */
 struct AppearanceView: View {
     @EnvironmentObject private var player: Player
@@ -73,6 +80,7 @@ struct AppearanceView: View {
         Form {
             generalSection
             appearanceSection
+            playerDisplaySection
             playbackSection
             audioSection
             downloadsSection
@@ -81,8 +89,21 @@ struct AppearanceView: View {
             privacySection
             aboutSection
         }
+        .bottomScrollClearance()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: SettingsDestination.self) { destination in
+            switch destination {
+            case .openShareHistory:
+                OpenShareHistoryView(configuration: openShare.configuration)
+            case .licenses:
+                OpenSourceLicensesView()
+            case .providerPrivacy:
+                ProviderPrivacyView()
+            case .diagnostics:
+                DiagnosticsView(storageBytes: storageBytes)
+            }
+        }
         .sheet(isPresented: $showAudioSettings) {
             AudioSettingsSheet()
         }
@@ -191,6 +212,23 @@ struct AppearanceView: View {
                 Text("Grid").tag(true)
             }
 
+            Picker("Font", selection: $font) {
+                Text("System sans").tag("system")
+                Text("Rounded").tag("rounded")
+                Text("Serif").tag("serif")
+                Text("Monospace").tag("monospaced")
+            }
+
+            Picker("Text weight", selection: $weight) {
+                Text("Regular").tag("regular")
+                Text("Medium").tag("medium")
+                Text("Bold").tag("bold")
+            }
+        }
+    }
+
+    private var playerDisplaySection: some View {
+        Section("Player & Lyrics") {
             Picker("Player background", selection: $playerBackground) {
                 Text("Artwork blur").tag("artwork")
                 Text("Gradient").tag("gradient")
@@ -204,19 +242,6 @@ struct AppearanceView: View {
             }
 
             Toggle("Lyrics preview", isOn: $lyricsPreview)
-
-            Picker("Font", selection: $font) {
-                Text("System sans").tag("system")
-                Text("Rounded").tag("rounded")
-                Text("Serif").tag("serif")
-                Text("Monospace").tag("monospaced")
-            }
-
-            Picker("Text weight", selection: $weight) {
-                Text("Regular").tag("regular")
-                Text("Medium").tag("medium")
-                Text("Bold").tag("bold")
-            }
         }
     }
 
@@ -286,6 +311,7 @@ struct AppearanceView: View {
             } label: {
                 HStack {
                     Label("Equalizer & Audio Effects", systemImage: "slider.vertical.3")
+                        .foregroundStyle(AppTheme.primaryText)
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -326,17 +352,13 @@ struct AppearanceView: View {
         Section("Downloads & Storage") {
             Toggle("Download over Wi-Fi only", isOn: $wifiOnlyDownloads)
 
-            HStack {
-                Text("Storage used")
-                Spacer()
+            LabeledContent("Storage used") {
                 Text(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
                     .foregroundStyle(AppTheme.subtle)
                     .monospacedDigit()
             }
 
-            HStack {
-                Text("Downloaded songs")
-                Spacer()
+            LabeledContent("Downloaded songs") {
                 Text("\(library.downloads.count)")
                     .foregroundStyle(AppTheme.subtle)
                     .monospacedDigit()
@@ -377,9 +399,7 @@ struct AppearanceView: View {
             } label: {
                 Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
             }
-            NavigationLink {
-                OpenShareHistoryView(configuration: openShare.configuration)
-            } label: {
+            NavigationLink(value: SettingsDestination.openShareHistory) {
                 Label("OpenShare History", systemImage: "clock.arrow.circlepath")
                     .badge(openShare.interruptedCount)
             }
@@ -442,29 +462,16 @@ struct AppearanceView: View {
     }
 
     private var aboutSection: some View {
-        Section("About") {
-            HStack {
-                Text("Version")
-                Spacer()
+        Section {
+            LabeledContent("Version") {
                 Text(appVersionString)
                     .foregroundStyle(AppTheme.subtle)
+                    .monospacedDigit()
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Attribution")
-                    .font(.subheadline.weight(.medium))
-                Text("Powered by YouTube Music InnerTube & LRCLIB synced lyrics.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.subtle)
-            }
+            NavigationLink("Open-source licenses & acknowledgments", value: SettingsDestination.licenses)
 
-            NavigationLink("Open-source licenses & acknowledgments") {
-                OpenSourceLicensesView()
-            }
-
-            NavigationLink("Provider privacy") {
-                ProviderPrivacyView()
-            }
+            NavigationLink("Provider privacy", value: SettingsDestination.providerPrivacy)
 
             if let feedback = URL(string: "https://github.com/dylans2010/Opentune/issues") {
                 Link(destination: feedback) {
@@ -478,9 +485,11 @@ struct AppearanceView: View {
                 }
             }
 
-            NavigationLink("Diagnostics") {
-                DiagnosticsView(storageBytes: storageBytes)
-            }
+            NavigationLink("Diagnostics", value: SettingsDestination.diagnostics)
+        } header: {
+            Text("About")
+        } footer: {
+            Text("Powered by YouTube Music InnerTube & LRCLIB synced lyrics.")
         }
     }
 
@@ -547,6 +556,7 @@ private struct OpenSourceLicensesView: View {
                     .foregroundStyle(AppTheme.subtle)
             }
         }
+        .bottomScrollClearance()
         .navigationTitle("Licenses")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -567,6 +577,7 @@ private struct ProviderPrivacyView: View {
         }
         .font(.footnote)
         .foregroundStyle(AppTheme.subtle)
+        .bottomScrollClearance()
         .navigationTitle("Provider privacy")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -615,11 +626,16 @@ private struct DiagnosticsView: View {
             }
 
             Section("System") {
-                LabeledContent("iOS", value: ProcessInfo.processInfo.operatingSystemVersionString)
-                LabeledContent("Build", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+                LabeledContent("OS", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+                LabeledContent("Build") {
+                    Text("\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+                        .monospacedDigit()
+                }
                 LabeledContent("Device", value: UIDevice.current.model)
             }
         }
+        .monospacedDigit()
+        .bottomScrollClearance()
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .task {

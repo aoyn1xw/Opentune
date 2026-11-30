@@ -39,6 +39,7 @@ struct LibraryView: View {
     @State private var renamingFolder: PlaylistFolder?
     @State private var folderName = ""
     @State private var exportingPlaylist: ExportingPlaylist?
+    @State private var selectedRecentCollection: RecentAlbumCollection?
 
     private struct ExportingPlaylist: Identifiable {
         let id: String
@@ -423,11 +424,15 @@ struct LibraryView: View {
                 emptyMessage: "Songs you add or download will appear here."
             )
         case .recentlyPlayed:
-            songSectionView(
-                songs: filteredSongs(library.recent),
-                emptyTitle: "Nothing played recently",
-                emptyMessage: "Your recent listening activity appears here."
-            )
+            if isSelecting {
+                songSectionView(
+                    songs: filteredSongs(library.recent),
+                    emptyTitle: "Nothing played recently",
+                    emptyMessage: "Your recent listening activity appears here."
+                )
+            } else {
+                recentlyPlayedView
+            }
         case .mostPlayed:
             let mostPlayed = library.allLibrarySongs
                 .filter { library.playCount(for: $0.videoId) > 0 }
@@ -644,6 +649,177 @@ struct LibraryView: View {
     }
 
     // MARK: - Songs / Grid & List
+
+    @ViewBuilder
+    private var recentlyPlayedView: some View {
+        let songs = filteredSongs(library.recent)
+        let entries = RecentlyPlayedEntry.group(songs)
+
+        Group {
+            if entries.isEmpty {
+                ScrollView {
+                    EmptyState(
+                        systemImage: "music.note",
+                        title: "Nothing played recently",
+                        message: "Your recent listening activity appears here."
+                    )
+                    .padding(.top, AppSpacing.xl)
+                }
+            } else if isGrid {
+                ScrollView {
+                    VStack(spacing: AppSpacing.md) {
+                        playShuffleHeader(songs)
+                            .padding(.horizontal, AppSpacing.md)
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 150), spacing: AppSpacing.md)],
+                            spacing: AppSpacing.md
+                        ) {
+                            ForEach(entries) { entry in
+                                switch entry {
+                                case .song(let song):
+                                    Button {
+                                        Haptics.selection()
+                                        if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
+                                            player.play(songs, from: index)
+                                        } else {
+                                            player.play([song])
+                                        }
+                                    } label: {
+                                        MediaCard(
+                                            title: song.title,
+                                            subtitle: song.artist,
+                                            thumbnailUrl: song.thumbnailUrl,
+                                            explicit: song.isExplicit == true,
+                                            width: nil
+                                        )
+                                        .padding(.top, 6)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                case .album(let collection):
+                                    Button {
+                                        Haptics.selection()
+                                        if let albumId = collection.albumId {
+                                            openRoute?(.collection(browseId: albumId, title: collection.title))
+                                        } else {
+                                            selectedRecentCollection = collection
+                                        }
+                                    } label: {
+                                        RecentCollectionCard(collection: collection, width: nil)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        if let albumId = collection.albumId {
+                                            Button {
+                                                openRoute?(.collection(browseId: albumId, title: collection.title))
+                                            } label: {
+                                                Label("Open Album", systemImage: "rectangle.stack")
+                                            }
+                                        }
+                                        Button {
+                                            selectedRecentCollection = collection
+                                        } label: {
+                                            Label("View Played Tracks", systemImage: "list.bullet")
+                                        }
+                                        Button {
+                                            player.play(collection.songs, from: 0)
+                                        } label: {
+                                            Label("Play Recent Tracks", systemImage: "play.fill")
+                                        }
+                                        Button {
+                                            player.play(collection.songs.shuffled(), from: 0)
+                                        } label: {
+                                            Label("Shuffle Recent Tracks", systemImage: "shuffle")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, AppSpacing.md)
+                    }
+                    .padding(.vertical, AppSpacing.sm)
+                }
+            } else {
+                List {
+                    playShuffleHeader(songs)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .song(let song):
+                            SongRow(song: song) {
+                                if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
+                                    player.play(songs, from: index)
+                                } else {
+                                    player.play([song])
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+
+                        case .album(let collection):
+                            DisclosureGroup {
+                                ForEach(Array(collection.songs.enumerated()), id: \.element.videoId) { index, song in
+                                    SongRow(song: song) {
+                                        player.play(collection.songs, from: index)
+                                    }
+                                    .listRowBackground(Color.clear)
+                                }
+                            } label: {
+                                HStack(spacing: AppSpacing.sm) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        Artwork(url: collection.thumbnailUrl)
+                                            .frame(width: 56, height: 56)
+
+                                        Text("\(collection.songs.count)")
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .padding(3)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(collection.title)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(AppTheme.primaryText)
+                                            .lineLimit(1)
+                                        Text("\(collection.artist) · \(collection.songs.count) tracks")
+                                            .font(.subheadline)
+                                            .foregroundStyle(AppTheme.subtle)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    if let albumId = collection.albumId {
+                                        Button {
+                                            Haptics.selection()
+                                            openRoute?(.collection(browseId: albumId, title: collection.title))
+                                        } label: {
+                                            Image(systemName: "arrow.up.forward.square")
+                                                .font(.body)
+                                                .foregroundStyle(AppTheme.accent)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Open \(collection.title)")
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .sheet(item: $selectedRecentCollection) { collection in
+            RecentCollectionSheet(collection: collection)
+        }
+    }
 
     @ViewBuilder
     private func songSectionView(songs: [Song], emptyTitle: String, emptyMessage: String) -> some View {

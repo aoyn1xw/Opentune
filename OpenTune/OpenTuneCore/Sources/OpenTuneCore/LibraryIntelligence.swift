@@ -5,17 +5,23 @@ import FoundationModels
 
 public struct LibraryQueryResult: Sendable {
     public var matchedSongs: [Song]
+    public var recommendedSongs: [Song]
+    public var generatedPlaylists: [IntelligentMix]
     public var suggestedSmartPlaylist: SmartPlaylist?
     public var explanation: String
     public var usedFoundationModels: Bool
 
     public init(
         matchedSongs: [Song],
+        recommendedSongs: [Song] = [],
+        generatedPlaylists: [IntelligentMix] = [],
         suggestedSmartPlaylist: SmartPlaylist? = nil,
         explanation: String,
         usedFoundationModels: Bool = false
     ) {
         self.matchedSongs = matchedSongs
+        self.recommendedSongs = recommendedSongs
+        self.generatedPlaylists = generatedPlaylists
         self.suggestedSmartPlaylist = suggestedSmartPlaylist
         self.explanation = explanation
         self.usedFoundationModels = usedFoundationModels
@@ -207,38 +213,280 @@ public enum LibraryIntelligence {
     }
 
     /**
-     * Searches the library using Apple Foundation Models when available on iOS 26+ / macOS 26+,
-     * falling back seamlessly to deterministic `search(_:in:now:)`.
+     * Generates ready-made, activity-based playlists and fresh recommendations from the user's
+     * listening history using real catalog tracks, strictly excluding songs already in the library.
+     */
+    public static func generateActivityPlaylists(
+        for store: LibraryStore,
+        source: RecommendationCatalogSource = InnertubeRecommendationSource(),
+        now: Date = Date(),
+        limitPerPlaylist: Int = 20
+    ) async -> [IntelligentMix] {
+        let (mixes, _) = await RecommendationEngine.generatePersonalizedMixes(
+            from: store,
+            source: source,
+            now: now,
+            limitPerMix: limitPerPlaylist
+        )
+        return mixes
+    }
+
+    /**
+     * Answers natural-language prompts with:
+     * 1. Fresh, unowned song recommendations from the catalog (excluding songs already in the library).
+     * 2. Ready-made playlists tailored to the prompt and listening activity.
+     * 3. Optional local library smart-playlist matches when the user asks for library filters.
+     * Uses Apple Foundation Models when available on iOS 26+ / macOS 26+, falling back cleanly.
      */
     public static func searchWithIntelligence(
         _ query: String,
         in store: LibraryStore,
+        source: RecommendationCatalogSource = InnertubeRecommendationSource(),
         now: Date = Date()
     ) async -> LibraryQueryResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return LibraryQueryResult(matchedSongs: [], explanation: "Enter a prompt to discover new music or build a playlist.")
+        }
+
+        let lower = trimmed.lowercased()
+        let isExplicitLibraryFilter = isLibraryFilterQuery(lower)
+        let isDiscoveryPrompt = isDiscoveryIntent(lower)
+
+        var usedFM = false
+        var fmSearchQueries: [String] = []
+        var fmPlaylistTitle: String?
+
+        // Run local library search first for library-filter queries or as secondary context
+        var localResult = search(trimmed, in: store, now: now)
+
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, *) {
             let model = SystemLanguageModel.default
             if case .available = model.availability {
-                do {
-                    let session = LanguageModelSession(
-                        instructions: "Extract concise music filter keywords (e.g. 'liked', 'downloaded', 'most played', 'forgotten', 'by <artist>', 'genre:<genre>') from the user's library search query. Reply with only the normalized filter phrase."
-                    )
-                    let response = try await session.respond(to: query)
-                    let normalized = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !normalized.isEmpty {
-                        var result = search(normalized, in: store, now: now)
-                        if !result.matchedSongs.isEmpty {
-                            result.usedFoundationModels = true
-                            return result
+                let profile = RecommendationEngine.buildTasteProfile(from: store, now: now)
+                let artistContext = profile.topArtists.prefix(3).map(\.artist).joined(separator: ", ")
+                let genreContext = profile.topGenres.prefix(2).map(\.genre).joined(separator: ", ")
+
+                if isExplicitLibraryFilter && !isDiscoveryPrompt {
+                    do {
+                        let session = LanguageModelSession(
+                            instructions: "Extract concise music filter keywords (e.g. 'liked', 'downloaded', 'most played', 'forgotten', 'by <artist>', 'genre:<genre>') from the user's library search query. Reply with only the normalized filter phrase."
+                        )
+                        let response = try await session.respond(to: trimmed)
+                        let normalized = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !normalized.isEmpty {
+                            let fmLocal = search(normalized, in: store, now: now)
+                            if !fmLocal.matchedSongs.isEmpty {
+                                localResult = fmLocal
+                                localResult.usedFoundationModels = true
+                                return localResult
+                            }
                         }
+                    } catch {
+                        // Fall back to deterministic path
                     }
-                } catch {
-                    // Fall back to deterministic search below
+                } else {
+                    do {
+                        let session = LanguageModelSession(
+                            instructions: """
+                            You are a music discovery assistant. Given a user request and their top artists/genres, reply with exactly 3 lines:
+                            TITLE: <short 2-4 word playlist title>
+                            QUERY1: <concise YouTube Music search query for new songs>
+                            QUERY2: <second diverse YouTube Music search query>
+                            """
+                        )
+                        let prompt = "Request: \(trimmed)\nTop artists: \(artistContext)\nTop genres: \(genreContext)"
+                        let response = try await session.respond(to: prompt)
+                        let lines = response.content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        for line in lines {
+                            if line.uppercased().hasPrefix("TITLE:") {
+                                let t = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !t.isEmpty { fmPlaylistTitle = t }
+                            } else if line.uppercased().hasPrefix("QUERY1:") || line.uppercased().hasPrefix("QUERY2:") {
+                                let q = String(line.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !q.isEmpty { fmSearchQueries.append(q) }
+                            }
+                        }
+                        if !fmSearchQueries.isEmpty { usedFM = true }
+                    } catch {
+                        // Fall back to deterministic query expansion
+                    }
                 }
             }
         }
         #endif
-        return search(query, in: store, now: now)
+
+        // Pure library-only filter (e.g. "most played", "downloaded", "liked", "unplayed")
+        if isExplicitLibraryFilter && !isDiscoveryPrompt && !localResult.matchedSongs.isEmpty {
+            return localResult
+        }
+
+        let profile = RecommendationEngine.buildTasteProfile(from: store, now: now)
+
+        // Generic "new for me" / "recommend" / "surprise me" -> full personalized activity & taste playlists
+        if isGenericRecommendationPrompt(lower) {
+            let (mixes, fresh) = await RecommendationEngine.generatePersonalizedMixes(
+                from: store,
+                source: source,
+                now: now,
+                limitPerMix: 20
+            )
+            let unownedMixes = mixes.filter {
+                $0.type == .recommendedForYou || $0.type == .discoveryMix || $0.type == .activityMix || $0.type == .artistRadioMix || $0.type == .genreExplorerMix
+            }
+            let summaryArtists = profile.topArtists.prefix(2).map(\.artist).joined(separator: " & ")
+            let explanation: String
+            if fresh.isEmpty {
+                explanation = "Connect to the internet to discover new tracks outside your library."
+            } else if summaryArtists.isEmpty {
+                explanation = "Found \(fresh.count) new track(s) not in your library and \(unownedMixes.count) ready-made playlist(s)."
+            } else {
+                explanation = "Picked \(fresh.count) new track(s) based on \(summaryArtists) — excluding songs already in your library."
+            }
+            return LibraryQueryResult(
+                matchedSongs: [],
+                recommendedSongs: fresh,
+                generatedPlaylists: unownedMixes,
+                suggestedSmartPlaylist: nil,
+                explanation: explanation,
+                usedFoundationModels: usedFM
+            )
+        }
+
+        // Targeted discovery / mood / "similar to X" / activity playlist prompt
+        let queries = fmSearchQueries.isEmpty ? buildDiscoveryQueries(from: trimmed, profile: profile) : fmSearchQueries
+        let seedSong = findSeedSong(for: trimmed, in: store, profile: profile)
+
+        var fetched: [Song] = []
+        await withTaskGroup(of: [Song].self) { group in
+            for q in queries.prefix(3) {
+                group.addTask {
+                    (try? await source.searchSongs(q)) ?? []
+                }
+            }
+            if let seedSong {
+                group.addTask {
+                    (try? await source.radio(after: seedSong)) ?? []
+                }
+            }
+            for await batch in group {
+                fetched.append(contentsOf: batch)
+            }
+        }
+
+        let freshRecommended = RecommendationEngine.filterNewRecommendations(fetched, excluding: profile, limit: 25)
+        let playlistTitle = fmPlaylistTitle ?? derivePlaylistTitle(from: trimmed)
+
+        var generatedPlaylists: [IntelligentMix] = []
+        if !freshRecommended.isEmpty {
+            generatedPlaylists.append(
+                IntelligentMix(
+                    id: "ai-\(playlistTitle.lowercased().replacingOccurrences(of: " ", with: "-"))",
+                    type: .recommendedForYou,
+                    title: playlistTitle,
+                    subtitle: "Generated from \"\(trimmed)\" — all new tracks",
+                    songs: freshRecommended,
+                    seedArtists: Array(profile.topArtists.prefix(3).map(\.artist))
+                )
+            )
+        }
+
+        let explanation: String
+        if !freshRecommended.isEmpty {
+            explanation = "Recommended \(freshRecommended.count) new track(s) outside your library for \"\(trimmed)\"."
+        } else if !localResult.matchedSongs.isEmpty {
+            return localResult
+        } else {
+            explanation = "No new tracks found for \"\(trimmed)\". Try another mood, artist, or genre."
+        }
+
+        return LibraryQueryResult(
+            matchedSongs: isExplicitLibraryFilter ? localResult.matchedSongs : [],
+            recommendedSongs: freshRecommended,
+            generatedPlaylists: generatedPlaylists,
+            suggestedSmartPlaylist: localResult.suggestedSmartPlaylist,
+            explanation: explanation,
+            usedFoundationModels: usedFM
+        )
+    }
+
+    // MARK: - Discovery Intent Helpers
+
+    private static func isLibraryFilterQuery(_ lower: String) -> Bool {
+        let libraryKeywords = [
+            "most played", "top tracks", "heavy rotation",
+            "forgotten", "rediscover", "unplayed", "never played",
+            "downloaded", "offline", "liked", "favorite",
+            "recently added", "recently discovered", "on repeat",
+            "frequently played", "artist:", "genre:", "album:"
+        ]
+        return libraryKeywords.contains { lower.contains($0) }
+    }
+
+    private static func isDiscoveryIntent(_ lower: String) -> Bool {
+        let discoveryKeywords = [
+            "recommend", "new", "discover", "fresh", "similar",
+            "like ", "playlist", "mix", "vibe", "mood",
+            "surprise", "explore", "outside my library", "unowned",
+            "for me", "for my"
+        ]
+        return discoveryKeywords.contains { lower.contains($0) }
+    }
+
+    private static func isGenericRecommendationPrompt(_ lower: String) -> Bool {
+        let genericPhrases = [
+            "new for me", "for me", "recommend", "recommendations",
+            "discover", "surprise me", "what should i listen to",
+            "songs i might like", "something new", "made for me"
+        ]
+        if genericPhrases.contains(lower) { return true }
+        return (lower.contains("recommend") || lower.contains("songs i might like") || lower.contains("made for me"))
+            && !lower.contains("similar to") && !lower.contains("like ")
+    }
+
+    private static func buildDiscoveryQueries(from prompt: String, profile: ListeningTasteProfile) -> [String] {
+        let fillerWords: Set<String> = [
+            "recommend", "recommendations", "songs", "tracks", "music", "playlist",
+            "make", "me", "a", "an", "the", "for", "new", "fresh", "find", "give",
+            "some", "similar", "to", "like", "vibes", "mix", "with", "of"
+        ]
+        let tokens = prompt.lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { !fillerWords.contains($0) }
+        let cleaned = tokens.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let core = cleaned.isEmpty ? prompt : cleaned
+
+        var queries: [String] = [core]
+        if let topArtist = profile.topArtists.first?.artist,
+           !core.localizedCaseInsensitiveContains(topArtist) {
+            queries.append("\(core) \(topArtist)")
+        }
+        if let topGenre = profile.topGenres.first?.genre,
+           !core.localizedCaseInsensitiveContains(topGenre) {
+            queries.append("\(topGenre) \(core)")
+        }
+        return Array(NSOrderedSet(array: queries).array.compactMap { $0 as? String })
+    }
+
+    private static func findSeedSong(for prompt: String, in store: LibraryStore, profile: ListeningTasteProfile) -> Song? {
+        let all = store.allLibrarySongs().filter { !$0.isLocalTrack && !$0.videoId.isEmpty }
+        if let directMatch = FuzzyMatcher.rank(all, query: prompt, fields: { [$0.title, $0.artist, $0.genre ?? ""] }).first {
+            return directMatch
+        }
+        return profile.seedSongs.first
+    }
+
+    private static func derivePlaylistTitle(from prompt: String) -> String {
+        let lower = prompt.lowercased()
+        let stripped = lower
+            .replacingOccurrences(of: "make me a ", with: "")
+            .replacingOccurrences(of: "recommend ", with: "")
+            .replacingOccurrences(of: "playlist", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = stripped.isEmpty ? prompt : stripped
+        return base.capitalized
     }
 }
 
