@@ -18,6 +18,7 @@ final class WidgetSnapshotPublisher {
     private var debounceTask: Task<Void, Never>?
     private var lastWritten: WidgetSnapshot?
     private let artwork = WidgetArtworkCache()
+    private var defaultsObserver: NSObjectProtocol?
 
     private static let debounceNanoseconds: UInt64 = 800_000_000
 
@@ -27,6 +28,15 @@ final class WidgetSnapshotPublisher {
         self.player = player
         self.library = library
         lastWritten = WidgetSnapshot.load()
+        // An accent-preset change doesn't touch Player/Library, so nothing
+        // else would re-publish the snapshot — observe defaults changes and
+        // let the debounce + hasSameContent gate absorb the noise.
+        if defaultsObserver == nil {
+            defaultsObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in self?.scheduleUpdate() }
+        }
         scheduleUpdate()
     }
 
@@ -86,8 +96,18 @@ final class WidgetSnapshotPublisher {
             ),
             recentlyAdded: recentlyAdded.prefix(6).map(summary),
             likedCount: library.liked.count,
+            accentRGB: Self.accentRGB(),
             updatedAt: Date()
         )
+    }
+
+    /// The user's accent preset as sRGB components for the widget extension
+    /// (which can't read the app's `AppTheme`). Nil when the color can't be
+    /// resolved — widgets fall back to crimson.
+    private static func accentRGB() -> WidgetAccentRGB? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard AppTheme.currentPreset.uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return WidgetAccentRGB(red: Double(r), green: Double(g), blue: Double(b))
     }
 
     /// Local playlists ranked by how many of their songs were played recently (library order breaks ties).
@@ -116,6 +136,13 @@ final class WidgetSnapshotPublisher {
     private func reloadTimelines(old: WidgetSnapshot?, new: WidgetSnapshot) {
         #if canImport(WidgetKit)
         guard let old else {
+            WidgetCenter.shared.reloadAllTimelines()
+            return
+        }
+        // The accent tints every widget kind, so a preset change reloads all
+        // of them; hasSameContent already gated the write, so this only fires
+        // when the accent actually changed.
+        if old.accentRGB != new.accentRGB {
             WidgetCenter.shared.reloadAllTimelines()
             return
         }
