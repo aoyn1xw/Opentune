@@ -35,7 +35,7 @@ public protocol OpenSharePagedCatalogSearchProvider: OpenShareCatalogSearchProvi
 ```
 
 An adapter that can page its catalog implements this instead of answering every query with
-one page. The engine fetches up to three pages per query plan (`OpenShareMatchingEngine.maxSearchPages`),
+one page. The engine fetches up to three pages per query plan,
 stopping as soon as a page produces a match the policy accepts, so an exact match buried below
 junk on the first page is still found. Call with `continuation == nil` for the first page and pass
 back the continuation a page returned for the next one; return `continuation == nil` on the last
@@ -56,8 +56,7 @@ songs-only YouTube Music page and its continuations (see [Destination adapters](
 
 ## Which queries are issued
 
-`OpenShareMatchingEngine.queries(for:)` returns the queries the engine would issue for a track,
-most specific first, in up to four plans:
+The engine issues the queries for a track in up to four plans, most specific first:
 
 1. The core title, then version words, then the primary artist. The core title is the title
    without featured-artist credits, recording-version tags and upload noise such as
@@ -73,11 +72,6 @@ Identical queries are issued once. A track without a title produces no query and
 
 Each later plan is issued only when the earlier ones did not produce a match that the policy accepts
 automatically.
-
-```swift
-let track = OpenShareTrack(title: "Heroes - Live", artists: [OpenShareArtist(name: "David Bowie")])
-let queries = OpenShareMatchingEngine.queries(for: track)
-```
 
 ## Result expectations
 
@@ -109,7 +103,7 @@ to sixteen attempts.
 
 ## What the SDK does for you
 
-`OpenShareMatchingEngine` wraps the adapter's search with:
+The matching engine wraps the adapter's search with:
 
 - **Bounded concurrency.** At most `maxConcurrentSearches` searches run at once (in a transfer:
   `OpenShareTransferOptions.maxConcurrentSearches`, 1...8, default 4). Waiters are served first
@@ -249,11 +243,3 @@ for (track, result) in zip(document.playlist.tracks, results) {
 
 Results line up with the input tracks. The call throws when a search keeps failing after retries
 or the task is cancelled.
-
-`OpenShareMatchingEngine` can also be used directly:
-
-```swift
-let engine = OpenShareMatchingEngine(catalog: catalog, policy: .default, maxConcurrentSearches: 4)
-let result = try await engine.match(track)
-let ranked = engine.rank(candidates, for: track)   // scores a given list without searching
-```

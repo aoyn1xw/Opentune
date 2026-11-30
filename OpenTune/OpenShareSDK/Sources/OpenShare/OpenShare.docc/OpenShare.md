@@ -81,7 +81,6 @@ troubleshooting, the integration policy and a full API reference.
 - ``OpenShareMatchClassification``
 - ``OpenShareMatchResult``
 - ``OpenShareMatchCandidate``
-- ``OpenShareMatchingEngine``
 - ``OpenShareTrackNormalizer``
 
 ### Transfer State
@@ -168,28 +167,19 @@ troubleshooting, the integration policy and a full API reference.
 - ``OpenShareTransferRecord``
 - ``OpenShareUnmatchedRecord``
 - ``OpenShareIntegrity``
-- ``OpenShareDocumentIntegrity``
-- ``OpenShareDocumentMigrator``
-- ``OpenShareDocumentValidator``
 - ``OpenShareValidationReport``
 - ``OpenShareValidationIssue``
 - ``OpenShareSDKInfo``
 
 ### File Formats and Conversion
 
-- ``OpenShareSerialization``
 - ``OpenShareFileFormat``
-- ``OpenShareFormatCodec``
-- ``OpenShareLossPreviewingCodec``
 - ``OpenShareEncodedFile``
 - ``OpenShareDecodedFile``
 - ``OpenShareEncodingOptions``
-- ``OpenShareDecodingOptions``
 - ``OpenShareField``
 - ``OpenShareMetadataLossReport``
-- ``OpenShareConverter``
 - ``OpenShareConversionResult``
-- ``OpenShareFileIO``
 
 ### Format Codecs
 

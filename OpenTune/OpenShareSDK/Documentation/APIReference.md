@@ -436,24 +436,6 @@ How the matcher decides.
 | `public var maxCandidates: Int` | Most candidates kept per track. |
 | `public init(acceptsHighConfidence: Bool = true, exactThreshold: Double = 0.97, highConfidenceThreshold: Double = 0.85, candidateThreshold: Double = 0.60, ambiguityMargin: Double = 0.05, durationToleranceMs: Int64 = 3_000, weakDurationToleranceMs: Int64 = 8_000, maxCandidates: Int = 5)` | Creates an `OpenShareMatchingPolicy`. |
 | `` public static let `default` = OpenShareMatchingPolicy() `` | Accepts exact and high-confidence matches. |
-| `public static let strict = OpenShareMatchingPolicy(acceptsHighConfidence: false)` | Only exact matches are accepted; everything else is left for review. |
-
-### `OpenShareMatchingEngine`
-
-```swift
-public actor OpenShareMatchingEngine
-```
-
-Deterministic, heuristic matching of source tracks against a destination catalog.
-
-| Declaration | Description |
-| --- | --- |
-| `public nonisolated let policy: OpenShareMatchingPolicy` | The policy every match is decided with. |
-| `public init(catalog: any OpenShareCatalogSearchProvider, policy: OpenShareMatchingPolicy = .default, maxConcurrentSearches: Int = 4, retry: OpenShareRetryPolicy = .default, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) })` | An engine searching `catalog`. |
-| `public func match(_ track: OpenShareTrack, onSearchStarted: (@Sendable () -> Void)? = nil, onScoring: (@Sendable () -> Void)? = nil) async throws -> OpenShareMatchResult` | Matches one track. |
-| `public nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate]` | Scores an explicit list of candidates without searching (used for manual review). |
-| `public func clearCache()` | Drops cached search results. |
-| `public nonisolated static func queries(for track: OpenShareTrack) -> [String]` | Search queries the engine would issue for a track, most specific first (max 2). |
 
 ### `OpenShareTrackNormalizer`
 
@@ -465,10 +447,7 @@ Text normalization for matching: folds titles and artist names from different se
 
 | Declaration | Description |
 | --- | --- |
-| `public static func normalizedTitle(_ title: String) -> String` | The comparable "core" of `title`: folded (case, diacritics, punctuation) with featured artists, recording-version tags and upload noise such as "(Official Video)" removed. |
-| `public static func normalizedArtist(_ name: String) -> String` | A comparable form of an artist name: case, diacritics and punctuation folded ("Beyoncé" → "beyonce"). |
 | `public static func version(of title: String, isExplicit: Bool? = nil) -> OpenShareRecordingVersion` | The recording-version flags named in `title` ("(Live)", " - Remastered 2011", "Kygo Remix"…), plus `.explicit` / `.clean` when `isExplicit` says so. |
-| `public static func featuredArtists(in title: String) -> [String]` | Artists a title credits as featured. |
 | `public static func normalizedISRC(_ isrc: String?) -> String?` | An ISRC as 12 uppercase alphanumerics (hyphens and spaces dropped), or nil when it isn't one. |
 | `public static func splitArtists(_ credit: String) -> [String]` | The individual names in an artist credit, in order; "A, B & C feat. D" gives ["A", "B", "C", "D"]. |
 | `public static func similarity(_ lhs: String, _ rhs: String) -> Double` | Fuzzy similarity of two already-normalized strings in 0...1 (a heuristic for ordering and thresholds, not a probability): the best of a Levenshtein ratio on the text, the same on its sorted tokens, token overlap (Dice), and token containment (one side's words all present in the other). |
@@ -910,7 +889,7 @@ A digest of the document's playlist.
 | Declaration | Description |
 | --- | --- |
 | `public var algorithm: String` | Always "sha256" in schema version 1. |
-| `public var digest: String` | Lowercase hex digest of the canonical playlist encoding (see `OpenShareDocumentIntegrity`). |
+| `public var digest: String` | Lowercase hex digest of the canonical playlist encoding. |
 | `public init(algorithm: String = "sha256", digest: String)` | Creates an `OpenShareIntegrity`. |
 
 ### `OpenShareTransferRecord`
@@ -1579,11 +1558,9 @@ What a format can't carry for a particular document.
 | Declaration | Description |
 | --- | --- |
 | `public var format: OpenShareFileFormat` | The target format. |
-| `public var lostFields: [OpenShareField]` | Fields the document actually uses that `format` can't represent. |
 | `public var omittedTrackCount: Int` | Tracks left out entirely (e.g. M3U entries need a media URL; tracks without one are skipped). |
 | `public var notes: [String]` | Plain-language notes, e.g. "M3U stores only a title, an artist and a duration per entry." |
 | `public init(format: OpenShareFileFormat, lostFields: [OpenShareField] = [], omittedTrackCount: Int = 0, notes: [String] = [])` | Creates an `OpenShareMetadataLossReport`. |
-| `public var isLossless: Bool` | True when no field is lost and no track is omitted. |
 
 ### `OpenShareEncodedFile`
 
@@ -1632,80 +1609,6 @@ Options for encoders that have choices.
 | `public init(csvDelimiter: Character = ",", prettyPrinted: Bool = true, includesIntegrity: Bool = true)` | Creates an `OpenShareEncodingOptions`. |
 | `` public static let `default` = OpenShareEncodingOptions() `` | Comma delimiter, pretty-printed, with an integrity digest. |
 
-### `OpenShareDecodingOptions`
-
-```swift
-public struct OpenShareDecodingOptions: Hashable, Sendable
-```
-
-Options for decoders that have choices.
-
-| Declaration | Description |
-| --- | --- |
-| `public var csvDelimiter: Character?` | CSV field delimiter; nil detects it (comma, semicolon, tab or pipe). |
-| `public var requiresValidIntegrity: Bool` | Reject `.openshare` documents whose integrity digest doesn't match (otherwise it's a warning). |
-| `public init(csvDelimiter: Character? = nil, requiresValidIntegrity: Bool = false)` | Creates an `OpenShareDecodingOptions`. |
-| `` public static let `default` = OpenShareDecodingOptions() `` | Delimiter detection on; integrity mismatches are warnings. |
-
-### `OpenShareFormatCodec`
-
-```swift
-public protocol OpenShareFormatCodec: Sendable
-```
-
-Reads and/or writes one playlist file format.
-
-| Declaration | Description |
-| --- | --- |
-| `var format: OpenShareFileFormat { get }` | The format this codec handles. |
-| `var displayName: String { get }` | A name for menus and messages. |
-| `var fileExtensions: [String] { get }` | Lowercase extensions without the dot; the first is used when writing. |
-| `var mimeType: String { get }` | The format's MIME type. |
-| `var typeIdentifier: String { get }` | Uniform Type Identifier for document pickers and sharing. |
-| `var canEncode: Bool { get }` | Whether the format can be written. |
-| `var canDecode: Bool { get }` | Whether the format can be read. |
-| `var supportedFields: Set<OpenShareField> { get }` | Fields this format can represent; anything else a document uses is reported as lost. |
-| `func detectionScore(data: Data, filename: String?) -> Int` | 0 (not this format) … 100 (certainly this format), from the content and optional file name. |
-| `func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile` | Decodes every playlist in the data. |
-| `func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String])` | Encodes one document. |
-
-### `OpenShareLossPreviewingCodec`
-
-```swift
-public protocol OpenShareLossPreviewingCodec: OpenShareFormatCodec
-```
-
-A codec that can say what it would leave out for a document without encoding it.
-
-| Declaration | Description |
-| --- | --- |
-| `func lossPreview(for document: OpenShareDocument) -> (omittedTrackCount: Int, notes: [String])` | Tracks the format can't hold at all, and plain-language notes about partial loss. |
-
-### `OpenShareSerialization`
-
-```swift
-public enum OpenShareSerialization
-```
-
-Routes to codecs, detects formats, reports loss.
-
-| Declaration | Description |
-| --- | --- |
-| `public static let builtInCodecs: [any OpenShareFormatCodec] = […]` | The codecs that ship with the SDK, in detection tie-break order. |
-| `public static var codecs: [any OpenShareFormatCodec]` | Built-in codecs + registered custom ones (custom registrations with the same format replace built-ins). |
-| `public static func register(_ codec: any OpenShareFormatCodec)` | Adds a codec, replacing any codec (built-in or custom) for the same format. |
-| `public static func unregister(_ format: OpenShareFileFormat)` | Removes a custom codec; a built-in codec for the format becomes active again. |
-| `public static func codec(for format: OpenShareFileFormat) -> (any OpenShareFormatCodec)?` | The codec handling `format`, if any. |
-| `public static var encodableFormats: [OpenShareFileFormat]` | Formats that can be written. |
-| `public static var decodableFormats: [OpenShareFileFormat]` | Formats that can be read. |
-| `public static func detectFormat(data: Data, filename: String?) -> OpenShareFileFormat?` | Extension first (when unambiguous and content agrees), then content scoring. nil when nothing recognises it. |
-| `public static func format(forFileExtension ext: String) -> OpenShareFileFormat?` | The first format registered for a file extension ("m3u8", ".csv", "JSON"); nil when none uses it. |
-| `public static func decode(_ data: Data, filename: String? = nil, format: OpenShareFileFormat? = nil, options: OpenShareDecodingOptions = .default) throws -> OpenShareDecodedFile` | Decodes; format nil => detect. |
-| `public static func encode(_ document: OpenShareDocument, format: OpenShareFileFormat, options: OpenShareEncodingOptions = .default) throws -> OpenShareEncodedFile` | Encodes one document. |
-| `public static func lossReport(for document: OpenShareDocument, format: OpenShareFileFormat) -> OpenShareMetadataLossReport` | What `format` would drop for this specific document, without encoding (conversion preview). |
-| `public static func fieldsUsed(by document: OpenShareDocument) -> Set<OpenShareField>` | The fields a document actually carries a value for. |
-| `public static func safeFilename(for title: String, format: OpenShareFileFormat) -> String` | A file name safe on every platform: no path separators, control chars, leading dots, reserved names; length-capped; falls back to "Playlist". |
-
 ### `OpenShareConversionResult`
 
 ```swift
@@ -1718,70 +1621,9 @@ The outcome of converting one input file.
 | --- | --- |
 | `public var source: URL` | The input file. |
 | `public var outputs: [URL]` | The files written, one per playlist in the input. |
-| `public var lossReports: [OpenShareMetadataLossReport]` | What each output couldn't preserve, in the order of `outputs`. |
 | `public var warnings: [String]` | Non-fatal problems reported while reading the input. |
 | `public var error: OpenShareError?` | Why the file wasn't (fully) converted; nil on success. |
 | `public init(source: URL, outputs: [URL] = [], lossReports: [OpenShareMetadataLossReport] = [], warnings: [String] = [], error: OpenShareError? = nil)` | Creates a result. |
-
-### `OpenShareConverter`
-
-```swift
-public enum OpenShareConverter
-```
-
-Batch conversion between playlist file formats.
-
-| Declaration | Description |
-| --- | --- |
-| `public static func convert(_ document: OpenShareDocument, to format: OpenShareFileFormat, options: OpenShareEncodingOptions = .default) throws -> OpenShareEncodedFile` | Converts one in-memory document. |
-| `public static func convert(files: [URL], to format: OpenShareFileFormat, directory: URL, options: OpenShareEncodingOptions = .default) async -> [OpenShareConversionResult]` | Converts files (each possibly holding several playlists => several outputs) into `directory`; one failing file doesn't stop the rest. |
-| `public static func export(_ documents: [OpenShareDocument], format: OpenShareFileFormat, directory: URL, options: OpenShareEncodingOptions = .default) throws -> [URL]` | Exports several documents as separate files into `directory`. |
-
-### `OpenShareFileIO`
-
-```swift
-public enum OpenShareFileIO
-```
-
-File I/O with limits and path-traversal protection.
-
-| Declaration | Description |
-| --- | --- |
-| `public static func read(_ url: URL) throws -> Data` | Reads at most `OpenShareLimits.maxFileBytes`; throws `.fileTooLarge` otherwise. |
-| `public static func write(_ file: OpenShareEncodedFile, toDirectory directory: URL, filename: String? = nil) throws -> URL` | Writes atomically into `directory` (created if needed) under a unique safe name; the result is guaranteed to be inside `directory`. |
-
-### `OpenShareDocumentIntegrity`
-
-```swift
-public enum OpenShareDocumentIntegrity
-```
-
-The integrity checksum of a document's playlist.
-
-| Declaration | Description |
-| --- | --- |
-| `public static let algorithm = "sha256"` | The algorithm name written to `OpenShareIntegrity.algorithm`. |
-| `public static func canonicalData(for playlist: OpenSharePlaylist) -> Data` | The canonical bytes the digest covers. |
-| `public static func digest(for playlist: OpenSharePlaylist) -> OpenShareIntegrity` | SHA-256 over a canonical encoding of the playlist (JSONEncoder with .sortedKeys, ISO-8601 dates, no pretty printing). |
-| `public static func verify(_ document: OpenShareDocument) -> Bool` | True when the document has no integrity record or its digest matches the playlist. |
-
-### `OpenShareDocumentMigrator`
-
-```swift
-public enum OpenShareDocumentMigrator
-```
-
-Schema migration for `.openshare` JSON.
-
-| Declaration | Description |
-| --- | --- |
-| `public typealias Migration = @Sendable (inout [String: Any]) throws -> Void` | Upgrades a raw document object from one schema version to the next. |
-| `public static let supportedVersions: ClosedRange<Int> = 1...OpenShareDocument.currentSchemaVersion` | Schema versions this SDK writes or fully understands. |
-| `public static let oldestMigratableVersion = 0` | The oldest shape that can still be migrated: the pre-release "version 0" document. |
-| `public static let migrations: [Int: Migration] = [0: migrateVersion0]` | The migration table. |
-| `public static func decode(_ data: Data) throws -> (document: OpenShareDocument, warnings: [String])` | Parses `.openshare` bytes, applies migrations step by step up to the current version and decodes. |
-| `public static func schemaVersion(of object: [String: Any]) throws -> Int` | The version a raw document declares. |
-| `public static func migrate(_ object: inout [String: Any], from version: Int, to target: Int = OpenShareDocument.currentSchemaVersion, using table: [Int: Migration] = OpenShareDocumentMigrator.migrations) throws` | Applies `table`'s migrations in order from `version` up to `target`. |
 
 ### `OpenShareValidationIssue`
 
@@ -1793,7 +1635,6 @@ One problem found in a document.
 
 | Declaration | Description |
 | --- | --- |
-| `public var severity: Severity` | Whether the problem makes the document invalid. |
 | `public var message: String` | A plain-language description; never contains the document's values for credential keys. |
 | `public var path: String?` | Where the problem is, e.g. "playlist.tracks[3].title". |
 | `public init(severity: Severity, message: String, path: String? = nil)` | Creates an issue. |
@@ -1821,190 +1662,10 @@ Everything the validator found.
 
 | Declaration | Description |
 | --- | --- |
-| `public var issues: [OpenShareValidationIssue]` | Every issue, errors and warnings, in document order. |
 | `public init(issues: [OpenShareValidationIssue] = [])` | Creates a report. |
 | `public var isValid: Bool` | True when there are no errors (warnings are allowed). |
 | `public var errors: [OpenShareValidationIssue]` | The issues that make the document invalid. |
 | `public var warnings: [OpenShareValidationIssue]` | The issues that don't. |
-
-### `OpenShareDocumentValidator`
-
-```swift
-public enum OpenShareDocumentValidator
-```
-
-Checks a document against the OpenShare schema rules: format name and version, titles, unique track ids, positions, durations, ISRC shape, http(s)-only URLs, no credentials in metadata, and the integrity digest.
-
-| Declaration | Description |
-| --- | --- |
-| `public static let maxReportedIssues = 200` | At most this many issues are listed; a final warning says when more were left out. |
-| `public static let credentialKeys: Set<String> = […]` | Metadata keys that hold credentials, compared without case, "_" or "-". |
-| `public static func validate(_ document: OpenShareDocument) -> OpenShareValidationReport` | Validates a document. |
-| `public static func requireValid(_ document: OpenShareDocument) throws` | Throws `OpenShareError.validationFailed(messages)` when there are errors. |
-| `public static func validate(data: Data) -> OpenShareValidationReport` | Validates raw bytes of an `.openshare` file (parses, migrates, validates). |
-| `public static func isCredentialKey(_ key: String) -> Bool` | True when a metadata key names a credential ("token", "client_secret", "Authorization", "spotifyAccessToken"…). |
-| `public static func credentialIssues(in document: OpenShareDocument) -> [OpenShareValidationIssue]` | Errors for credential-looking metadata keys anywhere in the document; empty when there are none. |
-
-## Format codecs
-
-### `OpenShareAppleMusicXMLCodec`
-
-```swift
-public struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-The Music app's "File › Library › Export Playlist… (XML)" / "Export Library…" and iTunes Library XML files: a property list with a "Tracks" dictionary keyed by Track ID and a "Playlists" array whose "Playlist Items" reference tracks by Track ID in playlist order.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenShareCSVCodec`
-
-```swift
-public struct OpenShareCSVCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-CSV / TSV playlists (RFC 4180): quoted fields, doubled quotes, line breaks inside quoted cells, CRLF or LF records, an optional UTF-8 byte-order mark.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-| `public static let header = […]` | The header row this codec writes. |
-| `public static let artistSeparator = "; "` | The separator between artists inside the Artists cell. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenShareJSONDocumentCodec`
-
-```swift
-public struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-The native `.openshare` document.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `decode(_:filename:options:)`, `encode(_:options:)`, `lossPreview(for:)`.
-
-### `OpenShareM3UCodec`
-
-```swift
-public struct OpenShareM3UCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-M3U and M3U8 playlists (extended M3U).
-
-| Declaration | Description |
-| --- | --- |
-| `public var utf8Variant: Bool` | True for `.m3u8`. |
-| `public init(utf8Variant: Bool)` | Creates the `.m3u` or the `.m3u8` codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenSharePLSCodec`
-
-```swift
-public struct OpenSharePLSCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-PLS playlists: an INI file with a ``playlist`` section of `FileN=`, `TitleN=` and `LengthN=` (seconds, -1 for unknown) keys, ordered by N.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenSharePlainTextCodec`
-
-```swift
-public struct OpenSharePlainTextCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-Plain-text track lists, one track per line.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `decode(_:filename:options:)`, `encode(_:options:)`, `lossPreview(for:)`.
-
-### `OpenSharePropertyListCodec`
-
-```swift
-public struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-An `OpenShareDocument` as a property list (XML or binary) via `PropertyListEncoder`.
-
-| Declaration | Description |
-| --- | --- |
-| `public var binary: Bool` | True for the binary ("bplist00") variant. |
-| `public init(binary: Bool)` | Creates the XML or the binary property-list codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `decode(_:filename:options:)`, `encode(_:options:)`, `lossPreview(for:)`.
-
-### `OpenShareSpotifyExportCodec`
-
-```swift
-public struct OpenShareSpotifyExportCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-Spotify's official "Download your data" account export, as the JSON files inside it.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-| `public static let likedSongsTitle = "Liked Songs"` | The title given to the saved-tracks list of `YourLibrary.json`. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenShareStandardJSONCodec`
-
-```swift
-public struct OpenShareStandardJSONCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-"Standard JSON": a simple, tool-friendly playlist shape. { "name": …, "description": …, "source".
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenShareXMLCodec`
-
-```swift
-public struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-OpenShare's own XML vocabulary: <openshare schemaVersion="1" generator="…" exportedAt="…"> <playlist id="…" title="…"> <description>…</description> <source provider="…" playlistID="…" url="…" storefront="…" ownerName="…"/> <artwork url="…" width="…" height="…"/> <createdAt>…</createdAt> <modifiedAt>…</modifiedAt> <tracks> <track id="…" position="0"> <title>…</title> <artists><artist>…</artist></artists> <album releaseDate="…" upc="…">…</album> <durationMs/> <isrc/> <sourceID/> <sourceURL/> <releaseDate/> <explicit/> <recordingVersion>live remaster</recordingVersion> <discNumber/> <trackNumber/> <artwork url="…"/> <identifiers><identifier provider="…">…</identifier></identifiers> </track> </tracks> </playlist> </openshare> It carries everything except free-form metadata, the transfer record, and identifiers of artists and albums.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
-
-### `OpenShareXSPFCodec`
-
-```swift
-public struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewingCodec
-```
-
-XSPF ("spiff") playlists.
-
-| Declaration | Description |
-| --- | --- |
-| `public init()` | Creates the codec. |
-
-Protocol requirements implemented (`OpenShareFormatCodec`, `OpenShareLossPreviewingCodec`): `format`, `displayName`, `fileExtensions`, `mimeType`, `typeIdentifier`, `canEncode`, `canDecode`, `supportedFields`, `detectionScore(data:filename:)`, `encode(_:options:)`, `lossPreview(for:)`, `decode(_:filename:options:)`.
 
 ## Networking and retry
 

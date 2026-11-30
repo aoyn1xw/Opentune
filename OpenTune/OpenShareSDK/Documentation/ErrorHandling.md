@@ -30,7 +30,7 @@ failures from a result.
 | `network(String)` | A transient network or server failure. | Offline, timeout, connection lost, HTTP 5xx, an unreadable response. | Retry. |
 | `notFound(String)` | The named thing does not exist or is not served. | A playlist or album 404; a dead short link; a missing file; a playlist with no transferable track. | Show `userMessage`. |
 | `privateOrInaccessible(String)` | The item exists but this account may not read it. | A private playlist page (Spotify answers 401/403 for a private or deleted playlist); a library playlist from another Apple Music account. | Use a file instead: a Spotify account-data export or an Apple Music XML export. |
-| `unsupportedFormat(String)` | A file format the SDK cannot read or write, or an operation a provider does not offer. | Unrecognised file content; encoding a read-only format; `summary(for:)` on a provider without `.summaries`; a provider's page layout changed (the message names the service and offers file import). | Offer another format (`OpenShareSerialization.encodableFormats` / `decodableFormats`) or a playlist file. |
+| `unsupportedFormat(String)` | A file format the SDK cannot read or write, or an operation a provider does not offer. | Unrecognised file content; encoding a read-only format; `summary(for:)` on a provider without `.summaries`; a provider's page layout changed (the message names the service and offers file import). | Offer another format (see `OpenShareFileFormat`) or a playlist file. |
 | `malformedFile(String)` | A file of a known format that cannot be parsed. | Truncated or damaged content; a folder instead of a file; an empty file. | Show `userMessage` ("The file couldn't be read: …"). |
 | `fileTooLarge(limitBytes:)` | The input exceeds a size limit. | A playlist file over `OpenShareLimits.maxFileBytes`; a download larger than its limit. | Tell the user the limit. |
 | `validationFailed([String])` | A document failed validation; each message names a problem. | Invalid documents; credential-looking metadata keys when encoding; too many playlists or tracks in a file; an integrity mismatch when `requiresValidIntegrity` is set. | Show the messages; fix the document. |
@@ -138,4 +138,4 @@ See [Transfer lifecycle](TransferLifecycle.md#failures) and
 
 Other fixed limits in the source: 30 seconds per HTTP request (`OpenShareHTTPClient.maxRequestTimeout`),
 15 seconds per short-link request, 8 MB for a downloaded source cover, and at most 200 listed
-validation issues (`OpenShareDocumentValidator.maxReportedIssues`).
+validation issues.
