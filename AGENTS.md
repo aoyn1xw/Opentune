@@ -32,3 +32,17 @@
   tied to someone's account; never add a client secret (PKCE only).
 - Apple Music catalog lookups need the MusicKit App Service enabled for `com.opentune.ios`.
 - Persisted transfer models change additively only (optional fields), like the library.
+
+## OpenShareSDK
+
+- Standalone local package in `OpenTune/OpenShareSDK` (products `OpenShare`, `OpenShareApple`); it must never import
+  `OpenTuneCore`. `OpenShareCore` is Foundation-only; SwiftUI lives in `Sources/OpenShare` behind `#if canImport(SwiftUI)`.
+- Verify: `cd OpenTune/OpenShareSDK && swift test` (macOS or Linux for the core). Docs: `OpenShareSDK/Documentation/`.
+- The SDK owns the transfer UI (`OpenShareTransferView` → `OSSLinkURLView`, `OSProgressLoadingView`,
+  `OSTransferFinishedView`). OpenTune only configures and presents it: `OpenTune/OpenTune/OpenShare/`
+  (`OpenTuneDestinationAdapter`, `OpenShareCenter`). Don't rebuild those screens in the app.
+- Catalog search goes through `MusicCatalogSearch` (OpenTuneCore) for the Search tab, OpenTune Transfer and the
+  OpenShare adapter alike.
+- Only `TransferEngine` mutates an `OpenShareTransferSession`; a track is Done only after the destination accepted
+  its insertion. Session and document models change additively, like the library.
+- Spotify in OpenShare uses the same `SPOTIFY_*` build settings; Apple Music needs the MusicKit App Service.

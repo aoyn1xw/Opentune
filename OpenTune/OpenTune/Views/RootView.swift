@@ -1,4 +1,5 @@
 import OpenTuneCore
+import OpenShare
 import SwiftUI
 import UIKit
 
@@ -60,6 +61,7 @@ struct RootView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var transfer: MusicTransferService
+    @EnvironmentObject private var openShare: OpenShareCenter
     @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
     @State private var showTransferOnboarding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -144,10 +146,20 @@ struct RootView: View {
                     .environmentObject(transfer)
                     .environmentObject(transfer.spotifyAuth)
             }
+            .onChange(of: openShare.presentation?.id) { value in
+                if value != nil { showPlayer = false }
+            }
+            .sheet(item: $openShare.presentation) { presentation in
+                // The whole transfer experience is the SDK's; OpenTune only presents it.
+                OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
+            }
             .sheet(isPresented: $showTransferOnboarding) {
                 TransferOnboardingSheet {
                     showTransferOnboarding = false
                     transfer.presentation = .hub
+                } startOpenShare: {
+                    showTransferOnboarding = false
+                    openShare.present()
                 }
             }
             .alert("Couldn't Open", isPresented: Binding(

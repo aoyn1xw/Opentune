@@ -1,0 +1,514 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/**
+ * Deterministic, heuristic matching of source tracks against a destination catalog.
+ *
+ * Per track: at most two catalog searches ("core title + version words + primary
+ * artist", and the raw "title artists" only when the first found nothing the policy
+ * accepts automatically), scored by fixed rules (ISRC, title, artists, duration,
+ * recording version, album). Identical searches from different tracks share one
+ * in-flight request and a bounded result cache; a limiter bounds concurrent catalog
+ * searches; rate limits and transient network failures are retried with
+ * `OpenShareRetryPolicy`; cancellation never is and is reported promptly as
+ * `CancellationError`.
+ *
+ * Scores are internal heuristics for ordering and thresholds, not probabilities.
+ * The engine never produces `OpenShareMatchClassification.unavailable`; that tier is
+ * reserved for destination adapters that know a recording can't be used.
+ */
+public actor OpenShareMatchingEngine {
+    /** The policy every match is decided with. */
+    public nonisolated let policy: OpenShareMatchingPolicy
+
+    private let catalog: any OpenShareCatalogSearchProvider
+    private let retry: OpenShareRetryPolicy
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private let limiter: OpenShareSearchLimiter
+    private let now: @Sendable () -> Date
+    private var cache: OpenShareSearchCache
+    private var inFlight: [String: InFlightSearch] = [:]
+
+    private struct InFlightSearch {
+        let token: UUID
+        let task: Task<[OpenShareCatalogTrack], any Error>
+        let started: OpenShareSearchStartSignal
+        var waiters: Int
+    }
+
+    /**
+     * An engine searching [catalog]. At most [maxConcurrentSearches] catalog searches run at
+     * once; failed searches are retried per [retry], waiting with [sleep] (injectable for tests).
+     */
+    public init(
+        catalog: any OpenShareCatalogSearchProvider,
+        policy: OpenShareMatchingPolicy = .default,
+        maxConcurrentSearches: Int = 4,
+        retry: OpenShareRetryPolicy = .default,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) }
+    ) {
+        self.init(
+            catalog: catalog, policy: policy, maxConcurrentSearches: maxConcurrentSearches, retry: retry, sleep: sleep,
+            cacheCapacity: 1_000, cacheTTL: 3_600, now: { Date() }
+        )
+    }
+
+    /** As the public initializer, with the result cache's size, lifetime and clock exposed for tests. */
+    init(
+        catalog: any OpenShareCatalogSearchProvider, policy: OpenShareMatchingPolicy, maxConcurrentSearches: Int,
+        retry: OpenShareRetryPolicy, sleep: @escaping @Sendable (TimeInterval) async throws -> Void, cacheCapacity: Int,
+        cacheTTL: TimeInterval, now: @escaping @Sendable () -> Date
+    ) {
+        self.catalog = catalog
+        self.policy = policy
+        self.retry = retry
+        self.sleep = sleep
+        self.limiter = OpenShareSearchLimiter(limit: maxConcurrentSearches)
+        self.now = now
+        self.cache = OpenShareSearchCache(capacity: cacheCapacity, ttl: cacheTTL)
+    }
+
+    // MARK: - Matching
+
+    /**
+     * Matches one track. Returns a result for every outcome that is about the track
+     * (unmatched, ambiguous, unsupported…). Throws `CancellationError` promptly when the task
+     * is cancelled, and `OpenShareError` (.network / .rateLimited / .destination…) when the
+     * catalog search keeps failing after retries.
+     *
+     * [onSearchStarted] is called once, when the first catalog search for this track actually
+     * begins (after waiting for a concurrency slot); it isn't called when every result comes
+     * from the cache. [onScoring] is called once, when results are first being scored. Neither
+     * is called after `match` has returned or thrown. Both may be called from any thread.
+     */
+    public func match(
+        _ track: OpenShareTrack,
+        onSearchStarted: (@Sendable () -> Void)? = nil,
+        onScoring: (@Sendable () -> Void)? = nil
+    ) async throws -> OpenShareMatchResult {
+        try Task.checkCancellation()
+        let progress = OpenShareMatchProgress(onSearchStarted: onSearchStarted, onScoring: onScoring)
+        defer { progress.disarm() }
+        return try await run(track, progress: progress)
+    }
+
+    /** The match itself, off the actor so that tracks are normalized and scored in parallel. */
+    private nonisolated func run(_ track: OpenShareTrack, progress: OpenShareMatchProgress) async throws -> OpenShareMatchResult {
+        // Normalized once per match, not per candidate.
+        let source = OpenShareMatchScorer.SourceAnalysis(track)
+        guard source.hasTitle else { return OpenShareMatchResult(classification: .unsupported) }
+
+        var seen = Set<String>()
+        var scored: [OpenShareMatchScorer.Scored] = []
+        var result = OpenShareMatchResult(classification: .unmatched)
+        let limit = max(20, policy.maxCandidates)
+        for text in Self.queries(for: track, title: source.title, version: source.version) {
+            if result.accepted != nil { break }
+            let query = OpenShareCatalogQuery(text: text, track: track, limit: limit)
+            let found = try await sharedSearch(query, key: Self.searchKey(text, isrc: source.isrc), progress: progress)
+            try Task.checkCancellation()
+            progress.scoring()
+            for candidate in found where seen.insert(candidate.id).inserted {
+                scored.append(OpenShareMatchScorer.score(source, candidate: candidate, policy: policy))
+            }
+            result = OpenShareMatchScorer.result(OpenShareMatchScorer.rank(scored), policy: policy)
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    /**
+     * Scores an explicit list of candidates without searching (used for manual review).
+     * Every candidate is returned once (the first occurrence of each id), best first, with
+     * its reasons; none is dropped for a low score.
+     */
+    public nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate] {
+        let source = OpenShareMatchScorer.SourceAnalysis(track)
+        return OpenShareMatchScorer.rank(candidates, for: source, policy: policy).map(\.candidate)
+    }
+
+    /** Drops cached search results. Searches already in flight are unaffected. */
+    public func clearCache() {
+        cache.removeAll()
+    }
+
+    // MARK: - Queries
+
+    /**
+     * Search queries the engine would issue for a track, most specific first (max 2):
+     * "core title + version words + primary artist", then the raw "title artists".
+     * Empty for a track without a title.
+     */
+    public nonisolated static func queries(for track: OpenShareTrack) -> [String] {
+        let parsed = OpenShareTrackNormalizer.parseTitle(track.title)
+        return queries(for: track, title: parsed, version: parsed.version.union(track.recordingVersion ?? []))
+    }
+
+    private static func queries(
+        for track: OpenShareTrack, title parsed: OpenShareTrackNormalizer.ParsedTitle, version: OpenShareRecordingVersion
+    ) -> [String] {
+        guard !track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let versionWords = queryWords.filter { version.contains($0.0) }.map(\.1)
+        let primary = [parsed.displayCore] + versionWords + [track.artists.first?.name ?? ""]
+        let fallback = [track.title, track.artistText]
+        var out: [String] = []
+        var keys = Set<String>()
+        for parts in [primary, fallback] {
+            let query = parts.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            guard !query.isEmpty, keys.insert(query.lowercased()).inserted else { continue }
+            out.append(query)
+        }
+        return out
+    }
+
+    /**
+     * What makes two searches the same request: the query text, case-insensitively, and the
+     * source ISRC, since adapters may search by the ISRC of the query's track.
+     */
+    static func searchKey(_ text: String, isrc: String?) -> String {
+        let folded = text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return isrc.map { "\(folded)\u{1F}\($0)" } ?? folded
+    }
+
+    private static let queryWords: [(OpenShareRecordingVersion, String)] = [
+        (.live, "live"), (.remix, "remix"), (.acoustic, "acoustic"), (.instrumental, "instrumental"), (.cover, "cover"),
+        (.karaoke, "karaoke"), (.spedUp, "sped up"), (.slowed, "slowed"), (.extended, "extended"),
+        (.radioEdit, "radio edit"), (.demo, "demo"),
+    ]
+
+    // MARK: - Shared, cached, limited, retried searches
+
+    private func sharedSearch(
+        _ query: OpenShareCatalogQuery, key: String, progress: OpenShareMatchProgress
+    ) async throws -> [OpenShareCatalogTrack] {
+        if let cached = cache.value(for: key, now: now()) { return cached }
+        try Task.checkCancellation()
+
+        let token: UUID
+        let task: Task<[OpenShareCatalogTrack], any Error>
+        let started: OpenShareSearchStartSignal
+        if var existing = inFlight[key] {
+            existing.waiters += 1
+            inFlight[key] = existing
+            token = existing.token
+            task = existing.task
+            started = existing.started
+        } else {
+            let catalog = self.catalog
+            let limiter = self.limiter
+            let retry = self.retry
+            let sleep = self.sleep
+            let signal = OpenShareSearchStartSignal()
+            token = UUID()
+            started = signal
+            task = Task { [weak self] in
+                let tracks = try await Self.performSearch(
+                    query, catalog: catalog, limiter: limiter, retry: retry, sleep: sleep, started: signal
+                )
+                await self?.store(tracks, for: key)
+                return tracks
+            }
+            inFlight[key] = InFlightSearch(token: token, task: task, started: signal, waiters: 1)
+        }
+        defer { leave(key: key, token: token) }
+        started.whenStarted { progress.searchStarted() }
+        return try await Self.awaitCancellably(task)
+    }
+
+    private func store(_ tracks: [OpenShareCatalogTrack], for key: String) {
+        cache.insert(tracks, for: key, now: now())
+    }
+
+    /** One waiter is done; the last one out cancels a still-running search nobody needs. */
+    private func leave(key: String, token: UUID) {
+        guard var entry = inFlight[key], entry.token == token else { return }
+        entry.waiters -= 1
+        if entry.waiters <= 0 {
+            inFlight[key] = nil
+            entry.task.cancel()
+        } else {
+            inFlight[key] = entry
+        }
+    }
+
+    /** One catalog search with a concurrency slot, retried per [retry]. Throws `CancellationError` or `OpenShareError`. */
+    private static func performSearch(
+        _ query: OpenShareCatalogQuery, catalog: any OpenShareCatalogSearchProvider, limiter: OpenShareSearchLimiter,
+        retry: OpenShareRetryPolicy, sleep: @Sendable (TimeInterval) async throws -> Void, started: OpenShareSearchStartSignal
+    ) async throws -> [OpenShareCatalogTrack] {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let failure: any Error
+            do {
+                try await limiter.acquire()
+                let tracks: [OpenShareCatalogTrack]
+                do {
+                    try Task.checkCancellation()
+                    started.fire()
+                    tracks = try await catalog.searchCatalog(query)
+                } catch {
+                    await limiter.release()
+                    throw error
+                }
+                await limiter.release()
+                try Task.checkCancellation()
+                return tracks
+            } catch {
+                failure = error
+            }
+            if Task.isCancelled || isCancellation(failure) { throw CancellationError() }
+            attempt += 1
+            guard retry.isRetryable(failure),
+                  let delay = retry.delay(forAttempt: attempt, retryAfter: retryAfter(failure)) else {
+                throw OpenShareError.wrap(failure, fallback: { .destination($0) })
+            }
+            do {
+                try await sleep(delay)
+            } catch {
+                if Task.isCancelled || isCancellation(error) { throw CancellationError() }
+                throw OpenShareError.wrap(error, fallback: { .destination($0) })
+            }
+        }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let error = error as? OpenShareError { return error == .cancelled }
+        if let error = error as? URLError { return error.code == .cancelled }
+        return false
+    }
+
+    private static func retryAfter(_ error: any Error) -> TimeInterval? {
+        if case let .rateLimited(seconds)? = error as? OpenShareError { return seconds.map(TimeInterval.init) }
+        return nil
+    }
+
+    /** Waits for a shared task's value, but throws `CancellationError` as soon as the caller is cancelled. */
+    private static func awaitCancellably<T: Sendable>(_ task: Task<T, any Error>) async throws -> T {
+        let box = OpenShareResumeOnce<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+                box.install(continuation)
+                Task {
+                    let result = await task.result
+                    box.resume(with: result)
+                }
+            }
+        } onCancel: {
+            box.resume(with: .failure(CancellationError()))
+        }
+    }
+}
+
+/** Resumes a continuation exactly once, whichever of completion or cancellation comes first. */
+private final class OpenShareResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+    private var pending: Result<T, any Error>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<T, any Error>) {
+        lock.lock()
+        if let pending {
+            finished = true
+            self.pending = nil
+            lock.unlock()
+            continuation.resume(with: pending)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(with result: Result<T, any Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        guard let continuation else {
+            if pending == nil { pending = result }
+            lock.unlock()
+            return
+        }
+        finished = true
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(with: result)
+    }
+}
+
+/** Tells the matches waiting on one shared search when it has really begun (it holds a concurrency slot). */
+final class OpenShareSearchStartSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasStarted = false
+    private var handlers: [@Sendable () -> Void] = []
+
+    /** Calls [handler] when the search begins, or right away when it already has. */
+    func whenStarted(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        if hasStarted {
+            lock.unlock()
+            handler()
+            return
+        }
+        handlers.append(handler)
+        lock.unlock()
+    }
+
+    func fire() {
+        lock.lock()
+        guard !hasStarted else {
+            lock.unlock()
+            return
+        }
+        hasStarted = true
+        let pending = handlers
+        handlers = []
+        lock.unlock()
+        for handler in pending { handler() }
+    }
+}
+
+/** One match's progress callbacks: each fires at most once, and never after the match is over. */
+final class OpenShareMatchProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var onSearchStarted: (@Sendable () -> Void)?
+    private var onScoring: (@Sendable () -> Void)?
+
+    init(onSearchStarted: (@Sendable () -> Void)?, onScoring: (@Sendable () -> Void)?) {
+        self.onSearchStarted = onSearchStarted
+        self.onScoring = onScoring
+    }
+
+    func searchStarted() {
+        lock.lock()
+        let callback = onSearchStarted
+        onSearchStarted = nil
+        lock.unlock()
+        callback?()
+    }
+
+    func scoring() {
+        lock.lock()
+        let callback = onScoring
+        onScoring = nil
+        lock.unlock()
+        callback?()
+    }
+
+    func disarm() {
+        lock.lock()
+        onSearchStarted = nil
+        onScoring = nil
+        lock.unlock()
+    }
+}
+
+/**
+ * A counting semaphore for async code: at most `limit` holders at once, FIFO
+ * waiters, and a waiter that is cancelled leaves the queue and throws without
+ * taking a slot.
+ */
+actor OpenShareSearchLimiter {
+    nonisolated let limit: Int
+    private var available: Int
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+        self.available = max(1, limit)
+    }
+
+    /** Slots not held right now. */
+    var freeSlots: Int { available }
+
+    func acquire() async throws {
+        try Task.checkCancellation()
+        if available > 0 {
+            available -= 1
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            available = min(limit, available + 1)
+        } else {
+            waiters.removeFirst().continuation.resume()
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+}
+
+/**
+ * Catalog results by search key, with a time to live and a bounded size; when
+ * it is full, expired entries go first, then the least recently used.
+ */
+struct OpenShareSearchCache {
+    private struct Entry {
+        let value: [OpenShareCatalogTrack]
+        let expires: Date
+        var lastUsed: UInt64
+    }
+
+    let capacity: Int
+    let ttl: TimeInterval
+    private var entries: [String: Entry] = [:]
+    private var tick: UInt64 = 0
+
+    init(capacity: Int, ttl: TimeInterval) {
+        self.capacity = max(1, capacity)
+        self.ttl = ttl
+    }
+
+    var count: Int { entries.count }
+
+    mutating func value(for key: String, now: Date) -> [OpenShareCatalogTrack]? {
+        guard var entry = entries[key] else { return nil }
+        guard entry.expires > now else {
+            entries[key] = nil
+            return nil
+        }
+        tick += 1
+        entry.lastUsed = tick
+        entries[key] = entry
+        return entry.value
+    }
+
+    mutating func insert(_ value: [OpenShareCatalogTrack], for key: String, now: Date) {
+        tick += 1
+        entries[key] = Entry(value: value, expires: now.addingTimeInterval(ttl), lastUsed: tick)
+        guard entries.count > capacity else { return }
+        entries = entries.filter { $0.value.expires > now }
+        guard entries.count > capacity else { return }
+        // Evict a batch, so a long playlist of distinct tracks doesn't pay for a scan per insert.
+        let excess = entries.count - capacity + capacity / 10
+        let oldest = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }.prefix(excess).map(\.key)
+        for key in oldest { entries[key] = nil }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+    }
+}

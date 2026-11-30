@@ -1,0 +1,214 @@
+# Catalog search and matching
+
+For every source track, the SDK asks the host application to search its catalog and then decides,
+with fixed rules, whether one of the results is the same recording. This page describes what the
+SDK asks for, what it expects back, and how it decides.
+
+Related pages: [Destination adapters](DestinationAdapters.md), [Configuration](Configuration.md),
+[Transfer lifecycle](TransferLifecycle.md), [Error handling](ErrorHandling.md).
+
+## OpenShareCatalogSearchProvider
+
+```swift
+public protocol OpenShareCatalogSearchProvider: Sendable {
+    func searchCatalog(_ query: OpenShareCatalogQuery) async throws -> [OpenShareCatalogTrack]
+}
+```
+
+`OpenShareDestination` refines this protocol, so a destination adapter is also a catalog search
+provider. A type that implements only `OpenShareCatalogSearchProvider` can be used for standalone
+matching (see [Matching without a transfer](#matching-without-a-transfer)).
+
+Implement it by calling the same search service the application's own search screen uses.
+
+## OpenShareCatalogQuery
+
+| Property | Meaning |
+| --- | --- |
+| `text` | Free text built from the source track, for example "Song Title Primary Artist". |
+| `track` | The source `OpenShareTrack` being matched, for adapters that can search by ISRC, album or other fields. |
+| `limit` | The most results the SDK will look at. The matching engine passes `max(20, policy.maxCandidates)`. |
+
+## Which queries are issued
+
+`OpenShareMatchingEngine.queries(for:)` returns the queries the engine would issue for a track,
+most specific first, at most two:
+
+1. The core title, then version words, then the primary artist. The core title is the title
+   without featured-artist credits, recording-version tags and upload noise such as
+   "(Official Video)". Version words are added for the versions the title or the track's
+   `recordingVersion` names: "live", "remix", "acoustic", "instrumental", "cover", "karaoke",
+   "sped up", "slowed", "extended", "radio edit", "demo".
+2. The raw title followed by all artist names.
+
+Identical queries are issued once. A track without a title produces no query and is classified
+`.unsupported`.
+
+The second query is issued only when the first one did not produce a match that the policy accepts
+automatically.
+
+```swift
+let track = OpenShareTrack(title: "Heroes - Live", artists: [OpenShareArtist(name: "David Bowie")])
+let queries = OpenShareMatchingEngine.queries(for: track)
+```
+
+## Result expectations
+
+- Return catalog tracks best first; return `[]` for "no results".
+- Give every track a stable `id`. Results with the same `id` are scored once per source track.
+- Fill in `durationMs`, `isrc`, `album` and `isExplicit` when the catalog has them. Leave them nil
+  otherwise.
+- Set `isUnofficial` for results that are not the official audio recording.
+- Put whatever the adapter needs for insertion into `payload`.
+
+## Rate limiting and transient failures
+
+Throw `OpenShareError.rateLimited(retryAfterSeconds:)` when the catalog asks the caller to slow
+down and `OpenShareError.network(_:)` for transient network failures. The engine retries these
+according to its `OpenShareRetryPolicy` (default: three retries, 0.5 s doubling up to 8 s, 20 %
+jitter). A `retryAfterSeconds` of at most `maxRetryAfter` (30 s) is waited out as given; a longer
+one ends the retries. `URLError` timeouts, lost or refused connections and bad server responses are
+also retried. Cancellation is never retried.
+
+When retries are exhausted, `match` throws. In a transfer, that track ends in the Error state with
+reason `providerRestriction` (rate limit) or `networkFailure`, and the transfer continues. Both
+reasons are retryable from the interface.
+
+## What the SDK does for you
+
+`OpenShareMatchingEngine` wraps the adapter's search with:
+
+- **Bounded concurrency.** At most `maxConcurrentSearches` searches run at once (in a transfer:
+  `OpenShareTransferOptions.maxConcurrentSearches`, 1...8, default 4). Waiters are served first
+  in, first out.
+- **Request de-duplication.** Identical searches from different tracks share one in-flight
+  request. Two searches are identical when their query text matches case-insensitively (whitespace
+  collapsed) and their source tracks have the same ISRC or both have none.
+- **A result cache.** Results are cached per search key for one hour, up to 1 000 entries; expired
+  entries are evicted first, then the least recently used. `clearCache()` empties it. The cache
+  belongs to one engine instance; a transfer run creates its own engine.
+- **Retry** as described above.
+- **Prompt cancellation.** A cancelled match throws `CancellationError` without waiting for a
+  shared search to finish; a shared search nobody is waiting for is cancelled.
+
+Adapters therefore do not need their own throttle, cache or retry loop for transfers.
+
+## `isUnofficial`
+
+A result marked `isUnofficial` never reaches the exact tier, and ranks below catalog tracks that
+otherwise agree. OpenTune sets it for music-video uploads.
+
+## ISRC
+
+- The source ISRC is normalized to 12 uppercase alphanumerics
+  (`OpenShareTrackNormalizer.normalizedISRC(_:)`).
+- When the source track and a candidate carry the same ISRC, the candidate is exact.
+- A candidate whose ISRC differs from the source's never reaches exact.
+- An adapter whose catalog can search by ISRC can read `query.track.isrc`. The ISRC is part of the
+  search key, so results for the same text with different ISRCs are not shared.
+
+Spotify and Apple Music both supply ISRCs for catalog tracks where the service has them. A catalog
+that has none still matches by title, artist, duration and version.
+
+## Matching rules
+
+Matching is deterministic. A candidate gets a tier from rules; the policy's score thresholds can
+only lower that tier, never raise it. In priority order:
+
+1. Same ISRC on both sides: **exact**.
+2. Exact normalized core title, primary-artist agreement, equal version tags and a duration within
+   the strong tolerance (`durationToleranceMs`): **exact**.
+3. The same without a known source duration, or within the weak tolerance
+   (`weakDurationToleranceMs`), or with only a remaster difference and agreeing duration:
+   **high confidence**. A fuzzy (non-identical) title reaches high confidence only with album and
+   duration corroboration.
+4. Everything else plausible is at most a candidate for review. Hard caps apply for: a live,
+   remix, acoustic, instrumental, cover, karaoke, sped-up, slowed, extended, radio-edit or demo
+   difference; a clean candidate for an explicit source; no artist overlap; a duration beyond the
+   weak tolerance.
+
+Text is compared after normalization (`OpenShareTrackNormalizer`): case and diacritics folded,
+punctuation unified, "&" read as "and", featured artists and version tags separated from the
+title. Unknown parentheticals stay part of the title: "(Taylor's Version)" names a different
+recording.
+
+Each candidate carries human-readable `reasons`, for example "Same ISRC", "Title and artist
+match", "Duration within 2 s", "Live version differs", "Unofficial upload". The review sheet shows
+them.
+
+## Classifications
+
+`OpenShareMatchClassification`:
+
+| Case | Meaning | In a transfer |
+| --- | --- | --- |
+| `.exact` | Same recording identifier, or exact title, primary artist and version with agreeing duration. | Always accepted and inserted. |
+| `.highConfidence` | Strong agreement. | Accepted when `matchingPolicy.acceptsHighConfidence` is true (the default). Otherwise the track fails with reason `ambiguousMatch` and the message "A likely match was found and needs your confirmation." |
+| `.ambiguous` | Plausible candidates exist but none is reliable enough, or the top two are within `ambiguityMargin` and are different recordings. | Error state, reason `ambiguousMatch`; candidates are kept for manual review. |
+| `.unmatched` | The search returned nothing suitable. | Error state, reason `notFound`. |
+| `.unavailable` | The catalog has the recording but reports it cannot be used. | Error state, reason `unavailable`. The built-in engine never produces this tier; it is reserved for adapters that know a recording cannot be used. |
+| `.unsupported` | The source entry cannot be matched at all (no title). | Error state, reason `unsupportedTrack`. |
+
+`OpenShareMatchResult` holds the `classification`, the `accepted` candidate (non-nil only when the
+policy accepts the classification automatically) and `candidates`, best first, at or above the
+candidate threshold and at most `maxCandidates`.
+
+## Tuning the policy
+
+```swift
+var policy = OpenShareMatchingPolicy.default
+policy.acceptsHighConfidence = false      // same as OpenShareMatchingPolicy.strict
+policy.durationToleranceMs = 2_000
+policy.maxCandidates = 8
+
+let options = OpenShareTransferOptions(matchingPolicy: policy)
+```
+
+The fields and defaults are listed in [Configuration](Configuration.md#matching-policy).
+
+## Version distinctions
+
+`OpenShareRecordingVersion` is an option set: `live`, `remix`, `acoustic`, `instrumental`,
+`remaster`, `explicit`, `clean`, `radioEdit`, `extended`, `cover`, `karaoke`, `spedUp`, `slowed`,
+`demo`. The matcher reads the flags from a track's title
+(`OpenShareTrackNormalizer.version(of:isExplicit:)`) and combines them with the flags a source
+stated explicitly in `OpenShareTrack.recordingVersion`.
+
+A difference in any flag other than `remaster`, `explicit` and `clean` means a different recording
+and is never accepted automatically. A remaster difference with agreeing duration is at most high
+confidence. A clean candidate for an explicit source is never accepted automatically.
+
+## Scores are heuristics
+
+`OpenShareMatchCandidate.score` is an internal value in 0...1 used for ordering and thresholds. It
+is not a probability and must not be shown as a percentage. The official interface shows the
+classification's consequences and the reasons, never the score.
+
+## Matching without a transfer
+
+`OpenShareClient.match` runs the matcher over a list of tracks without creating anything:
+
+```swift
+let client = OpenShareClient()
+let document = try await client.read(fileURL)
+let results = try await client.match(
+    document.playlist.tracks,
+    in: catalog,                 // any OpenShareCatalogSearchProvider
+    policy: .strict,
+    maxConcurrentSearches: 4
+)
+for (track, result) in zip(document.playlist.tracks, results) {
+    print(track.title, result.classification, result.accepted?.track.id ?? "-")
+}
+```
+
+Results line up with the input tracks. The call throws when a search keeps failing after retries
+or the task is cancelled.
+
+`OpenShareMatchingEngine` can also be used directly:
+
+```swift
+let engine = OpenShareMatchingEngine(catalog: catalog, policy: .default, maxConcurrentSearches: 4)
+let result = try await engine.match(track)
+let ranked = engine.rank(candidates, for: track)   // scores a given list without searching
+```

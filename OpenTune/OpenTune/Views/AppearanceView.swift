@@ -1,3 +1,4 @@
+import OpenShare
 import OpenTuneCore
 import SwiftUI
 import UIKit
@@ -7,6 +8,7 @@ struct AppearanceView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var transfer: MusicTransferService
+    @EnvironmentObject private var openShare: OpenShareCenter
 
     // General
     @AppStorage("general.language") private var language = Locale.current.language.languageCode?.identifier ?? "en"
@@ -76,6 +78,7 @@ struct AppearanceView: View {
             audioSection
             downloadsSection
             transferSection
+            openShareSection
             discoverySection
             privacySection
             aboutSection
@@ -403,6 +406,31 @@ struct AppearanceView: View {
             Text("Transfer Music")
         } footer: {
             Text("Connected services can be disconnected in the Transfer Center.")
+        }
+    }
+
+    /** OpenShare: start a playlist transfer, and the SDK's own history of transfers and generated files. */
+    private var openShareSection: some View {
+        Section {
+            Button {
+                openShare.present()
+            } label: {
+                Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
+            }
+            NavigationLink {
+                OpenShareHistoryView(configuration: openShare.configuration)
+            } label: {
+                Label("OpenShare History", systemImage: "clock.arrow.circlepath")
+                    .badge(openShare.interruptedCount)
+            }
+            LabeledContent("Playlist services") {
+                Text(openShare.configuration.providers.map(\.displayName).formatted(.list(type: .and)))
+                    .foregroundStyle(AppTheme.subtle)
+            }
+        } header: {
+            Text("OpenShare")
+        } footer: {
+            Text("OpenShare rebuilds a playlist from its link: it reads the playlist, finds each song in OpenTune's catalog and creates the playlist for you.")
         }
     }
 

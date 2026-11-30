@@ -1,0 +1,200 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+// OpenShare's own design system. The SDK does not depend on any application's styling:
+// these tokens and modifiers are everything the official transfer screens use.
+//
+// Liquid Glass here is the system's: `glassEffect`, `GlassEffectContainer` and the
+// `.glass` / `.glassProminent` button styles on iOS 26 and macOS 26. Earlier systems get
+// the native materials and bordered button styles instead; nothing imitates glass by hand.
+// Reduce Transparency replaces glass and materials with opaque system backgrounds.
+
+/** Spacing, radius and size tokens (4-point grid). */
+enum OSMetrics {
+    static let spacingXS: CGFloat = 4
+    static let spacingS: CGFloat = 8
+    static let spacingM: CGFloat = 12
+    static let spacingL: CGFloat = 16
+    static let spacingXL: CGFloat = 24
+    static let spacingXXL: CGFloat = 32
+
+    static let radiusS: CGFloat = 8
+    static let radiusM: CGFloat = 14
+    static let radiusL: CGFloat = 22
+
+    static let rowArtwork: CGFloat = 44
+    static let headerArtwork: CGFloat = 72
+    static let coverArtwork: CGFloat = 148
+    /** Content never grows wider than this on iPad and Mac. */
+    static let readableWidth: CGFloat = 640
+}
+
+/** Semantic colors. All adapt to light, dark and increased contrast. */
+enum OSColor {
+    /** OpenShare's identity tint. */
+    static let brand = Color.indigo
+    static let queued = Color.secondary
+    static let inProgress = Color.blue
+    static let done = Color.green
+    static let error = Color.red
+
+    static var groupedBackground: Color {
+        #if os(iOS) || os(visionOS)
+        Color(uiColor: .systemGroupedBackground)
+        #elseif os(macOS)
+        Color(nsColor: .windowBackgroundColor)
+        #else
+        Color.clear
+        #endif
+    }
+
+    static var cardBackground: Color {
+        #if os(iOS) || os(visionOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #elseif os(macOS)
+        Color(nsColor: .controlBackgroundColor)
+        #else
+        Color.gray.opacity(0.2)
+        #endif
+    }
+}
+
+/** A glass surface: Liquid Glass where the system has it, a material before that, opaque when transparency is reduced. */
+struct OSGlassSurface<S: Shape>: ViewModifier {
+    let shape: S
+    var interactive = false
+    var tint: Color?
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(OSColor.cardBackground, in: shape)
+                .overlay(shape.stroke(Color.primary.opacity(contrast == .increased ? 0.5 : 0.15), lineWidth: 1))
+        } else if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *) {
+            content.glassEffect(glass, in: shape)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(Color.primary.opacity(contrast == .increased ? 0.4 : 0.08), lineWidth: 1))
+        }
+    }
+
+    @available(iOS 26.0, macOS 26.0, visionOS 26.0, *)
+    private var glass: Glass {
+        var glass = Glass.regular
+        if let tint { glass = glass.tint(tint) }
+        return interactive ? glass.interactive() : glass
+    }
+}
+
+/** Groups neighbouring glass shapes so they blend and morph together (iOS 26 / macOS 26); a plain stack before that. */
+struct OSGlassContainer<Content: View>: View {
+    var spacing: CGFloat = OSMetrics.spacingM
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+    }
+}
+
+private struct OSGlassButtonModifier: ViewModifier {
+    let prominent: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+    }
+}
+
+extension View {
+    /** A glass card with the standard corner radius. */
+    func osGlassCard(cornerRadius: CGFloat = OSMetrics.radiusL, tint: Color? = nil) -> some View {
+        modifier(OSGlassSurface(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: tint))
+    }
+
+    /** A glass capsule for chips and compact controls; interactive glass responds to touch. */
+    func osGlassCapsule(interactive: Bool = false, tint: Color? = nil) -> some View {
+        modifier(OSGlassSurface(shape: Capsule(), interactive: interactive, tint: tint))
+    }
+
+    /** The native glass button style (`.glassProminent` / `.glass`), or the bordered styles on earlier systems. */
+    func osGlassButton(prominent: Bool = false) -> some View {
+        modifier(OSGlassButtonModifier(prominent: prominent))
+    }
+
+    /** Keeps content at a readable width and centred on wide screens. */
+    func osReadableWidth() -> some View {
+        frame(maxWidth: OSMetrics.readableWidth).frame(maxWidth: .infinity)
+    }
+
+    /** Animates [value] changes, or applies them instantly when Reduce Motion is on. */
+    func osAnimation<V: Equatable>(_ animation: Animation = .snappy, value: V) -> some View {
+        modifier(OSMotionAwareAnimation(animation: animation, value: value))
+    }
+}
+
+private struct OSMotionAwareAnimation<V: Equatable>: ViewModifier {
+    let animation: Animation
+    let value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+/** Section heading used on every OpenShare screen. */
+struct OSSectionHeader: View {
+    let title: String
+    var count: Int?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if let count {
+                Text("\(count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(count) songs")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/** The OpenShare mark: symbol plus wordmark. */
+struct OSIdentityMark: View {
+    var body: some View {
+        Label {
+            Text("OpenShare").font(.subheadline.weight(.semibold))
+        } icon: {
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(OSColor.brand)
+        }
+        .padding(.horizontal, OSMetrics.spacingM)
+        .padding(.vertical, 6)
+        .osGlassCapsule()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("OpenShare")
+    }
+}
+#endif

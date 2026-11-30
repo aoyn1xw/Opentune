@@ -558,13 +558,13 @@ struct SearchView: View {
     /** A filter's full page (with its next-page token) when YouTube Music has one, else the mixed page narrowed by the filter. */
     private static func fetch(_ q: String, scope: SearchScope) async throws -> (results: [SearchResult], continuation: String?) {
         if let params = scope.innertubeParams {
-            if let page = try? await MusicRepository.searchPage(q, params: params) {
+            if let page = try? await MusicCatalogSearch.shared.page(q, params: params) {
                 try Task.checkCancellation()
                 if !page.results.isEmpty { return page }
             }
             try Task.checkCancellation()
         }
-        return (try await MusicRepository.search(q), nil)
+        return (try await MusicCatalogSearch.shared.results(q), nil)
     }
 
     /** Appends the next page of the visible filtered search, skipping anything already shown. */
@@ -575,7 +575,7 @@ struct SearchView: View {
         let requestToken = self.requestToken
         Task {
             defer { if requestToken == self.requestToken { loadingMore = false } }
-            guard let page = try? await MusicRepository.moreSearch(token),
+            guard let page = try? await MusicCatalogSearch.shared.more(token),
                   requestToken == self.requestToken, requestKey == resultsKey else { return }
             let known = Set(results.map(\.id))
             results.append(contentsOf: page.results.filter { !known.contains($0.id) })

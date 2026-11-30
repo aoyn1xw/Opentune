@@ -1,4 +1,5 @@
 import CoreSpotlight
+import OpenShare
 import OpenTuneCore
 import SwiftUI
 import UIKit
@@ -8,6 +9,7 @@ struct OpenTuneApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
     @StateObject private var transfer: MusicTransferService
+    @StateObject private var openShare: OpenShareCenter
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -16,6 +18,7 @@ struct OpenTuneApp: App {
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: player)
         _transfer = StateObject(wrappedValue: MusicTransferService(library: library))
+        _openShare = StateObject(wrappedValue: OpenShareCenter(library: library))
         AppPlaybackBridge.shared.register(player: player, library: library)
         SpotlightIndexer.shared.indexLibrary(library)
         LiveActivityController.shared.attach(player: player)
@@ -41,17 +44,21 @@ struct OpenTuneApp: App {
                 .environmentObject(player.progress)
                 .environmentObject(transfer)
                 .environmentObject(transfer.spotifyAuth)
+                .environmentObject(openShare)
                 .tint(Theme.accent)
                 .onOpenURL { url in
                     // opentune:// links go to the bridge (which routes opentune://transfer…);
                     // files opened in OpenTune and shared playlist links go to Transfer.
                     if url.scheme?.lowercased() == OpenTuneDeepLink.scheme {
                         AppPlaybackBridge.shared.handle(url: url)
+                    } else if OpenShareCenter.handles(url) {
+                        openShare.open(file: url)
                     } else {
                         transfer.handleIncoming(url: url)
                     }
                 }
                 .task { await transfer.launch() }
+                .task { await openShare.launch() }
                 .onChange(of: scenePhase) { phase in
                     transfer.scenePhaseChanged(phase)
                 }

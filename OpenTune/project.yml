@@ -9,6 +9,8 @@ options:
 packages:
   OpenTuneCore:
     path: OpenTuneCore
+  OpenShareSDK:
+    path: OpenShareSDK
 settings:
   base:
     MARKETING_VERSION: "0.2.0"
@@ -30,6 +32,10 @@ targets:
       - path: Shared
     dependencies:
       - package: OpenTuneCore
+      - package: OpenShareSDK
+        product: OpenShare
+      - package: OpenShareSDK
+        product: OpenShareApple
       - target: OpenTuneWidgets
       - target: OpenTuneShare
     entitlements:
@@ -85,6 +91,18 @@ targets:
               - com.opentune.pls-playlist
               - org.xspf.playlist
               - public.zip-archive
+          - CFBundleTypeName: OpenShare Playlist
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - org.openshare.playlist
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: org.openshare.playlist
+            UTTypeDescription: OpenShare Playlist
+            UTTypeConformsTo: [public.json]
+            UTTypeTagSpecification:
+              public.filename-extension: [openshare]
+              public.mime-type: [application/vnd.openshare+json]
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.opentune.pls-playlist
             UTTypeDescription: PLS Playlist
@@ -184,6 +202,8 @@ targets:
     dependencies:
       - target: OpenTune
       - package: OpenTuneCore
+      - package: OpenShareSDK
+        product: OpenShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.opentune.ios.tests

@@ -8,6 +8,7 @@ struct LibraryView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var transfer: MusicTransferService
+    @EnvironmentObject private var openShare: OpenShareCenter
     @Environment(\.openRoute) private var openRoute
 
     @AppStorage("library.tab") private var tabRaw = Tab.playlists.rawValue
@@ -285,6 +286,11 @@ struct LibraryView: View {
                     Label("New Playlist", systemImage: "music.note.list")
                 }
                 Button {
+                    openShare.present()
+                } label: {
+                    Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
+                }
+                Button {
                     transfer.presentation = .wizard(TransferWizardSeed())
                 } label: {
                     Label("Import from Another Service…", systemImage: "arrow.down.circle")
@@ -476,6 +482,17 @@ struct LibraryView: View {
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+
+            Button {
+                openShare.present()
+            } label: {
+                Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
+                    .frame(maxWidth: .infinity)
+            }
+            .liquidGlassButton(prominent: false)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityHint("Recreates a Spotify or Apple Music playlist in OpenTune from its link")
 
             Button {
                 transfer.presentation = .wizard(TransferWizardSeed())

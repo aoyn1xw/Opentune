@@ -5,6 +5,7 @@ import SwiftUI
 struct TransferOnboardingSheet: View {
     @Environment(\.dismiss) private var dismiss
     let start: () -> Void
+    let startOpenShare: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -42,6 +43,12 @@ struct TransferOnboardingSheet: View {
                         }
                         .liquidGlassButton(prominent: true)
                         .keyboardShortcut(.defaultAction)
+                        Button {
+                            startOpenShare()
+                        } label: {
+                            Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol).frame(maxWidth: .infinity)
+                        }
+                        .liquidGlassButton()
                         Button {
                             dismiss()
                         } label: {
