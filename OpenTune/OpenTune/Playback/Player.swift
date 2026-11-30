@@ -154,6 +154,12 @@ final class AudioEnginePlayer {
     var onBeforeEngineStart: (() -> Void)?
     /** Invoked when `isPlaying` changes asynchronously (e.g. configuration change or engine stop). */
     var onPlaybackStateChanged: ((Bool) -> Void)?
+    /** A playback-diagnostics event from the engine (start failures, restarts). */
+    var onDiagnosticsEvent: ((PlaybackDiagnosticsEvent) -> Void)?
+    /** The listener still wants to hear music; cleared by pause/stop. A failed engine start retries while this is true. */
+    private var wantsToPlay = false
+    /** The in-flight engine-restart retry; at most one runs at a time. */
+    private var engineRestartTask: Task<Void, Never>?
 
     var currentTime: Double {
         guard let file = audioFile else { return 0 }
@@ -258,11 +264,10 @@ final class AudioEnginePlayer {
 
     func play() {
         guard audioFile != nil else { return }
+        wantsToPlay = true
         onBeforeEngineStart?()
         if !engine.isRunning {
-            do {
-                try engine.start()
-            } catch {
+            guard startEngineWithRetry() else {
                 isPlaying = false
                 stopTimer()
                 onPlaybackStateChanged?(false)
@@ -277,6 +282,64 @@ final class AudioEnginePlayer {
             stopTimer()
         }
         onPlaybackStateChanged?(isPlaying)
+    }
+
+    /**
+     * Starts the engine, retrying with backoff when route churn makes the
+     * first start fail. A single failed `engine.start()` used to stop offline
+     * playback silently; the retry runs asynchronously (up to 3 attempts,
+     * 0.5 s / 1 s / 1.5 s) and reports back through `onPlaybackStateChanged`.
+     * Returns whether the engine is running now.
+     */
+    private func startEngineWithRetry() -> Bool {
+        if engine.isRunning { return true }
+        do {
+            try engine.start()
+            return true
+        } catch {
+            logEngineEvent(.engineStartFailed, message: "Audio engine failed to start", detail: "\(error)")
+            scheduleEngineRestart()
+            return false
+        }
+    }
+
+    /** Retries a failed engine start while the listener still wants to hear music. At most one retry task runs. */
+    private func scheduleEngineRestart() {
+        guard wantsToPlay else { return }
+        engineRestartTask?.cancel()
+        engineRestartTask = Task { [weak self] in
+            for attempt in 1...3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 500_000_000)
+                guard !Task.isCancelled, let self, self.wantsToPlay, self.audioFile != nil else { return }
+                self.onBeforeEngineStart?()
+                do {
+                    try self.engine.start()
+                    self.playerNode.play()
+                    self.isPlaying = self.engine.isRunning
+                    if self.isPlaying {
+                        self.startTimer()
+                        self.logEngineEvent(.engineStartRecovered, message: "Audio engine restarted after \(attempt) attempt(s)", detail: nil)
+                    }
+                    self.onPlaybackStateChanged?(self.isPlaying)
+                    return
+                } catch {
+                    self.logEngineEvent(.engineStartFailed, message: "Audio engine restart attempt \(attempt) failed", detail: "\(error)")
+                }
+            }
+            // Every attempt failed: stay stopped, but say so in diagnostics rather than silently.
+            guard let self else { return }
+            self.isPlaying = false
+            self.stopTimer()
+            self.logEngineEvent(.engineStartExhausted, message: "Audio engine could not be restarted", detail: nil)
+            self.onPlaybackStateChanged?(false)
+        }
+    }
+
+    /** Records an engine event to the persisted diagnostics log and to the owner's mirror. */
+    private func logEngineEvent(_ kind: PlaybackDiagnosticsEvent.Kind, message: String, detail: String?) {
+        let event = PlaybackDiagnosticsEvent(kind: kind, message: message, detail: detail)
+        PlaybackDiagnosticsLog.shared.record(event)
+        onDiagnosticsEvent?(event)
     }
 
     func handleMediaServicesReset() {
@@ -294,13 +357,13 @@ final class AudioEnginePlayer {
         seekFrameOffset = resumeFrame
         schedule(fromFrame: resumeFrame)
         if shouldResume {
+            wantsToPlay = true
             onBeforeEngineStart?()
-            do {
-                try engine.start()
+            if startEngineWithRetry() {
                 playerNode.play()
                 isPlaying = engine.isRunning
                 if isPlaying { startTimer() } else { stopTimer() }
-            } catch {
+            } else {
                 isPlaying = false
                 stopTimer()
             }
@@ -326,13 +389,13 @@ final class AudioEnginePlayer {
         seekFrameOffset = resumeFrame
         schedule(fromFrame: resumeFrame)
         if shouldResume {
+            wantsToPlay = true
             onBeforeEngineStart?()
-            do {
-                if !engine.isRunning { try engine.start() }
+            if startEngineWithRetry() {
                 playerNode.play()
                 isPlaying = engine.isRunning
                 if !isPlaying { stopTimer() }
-            } catch {
+            } else {
                 isPlaying = false
                 stopTimer()
             }
@@ -341,6 +404,11 @@ final class AudioEnginePlayer {
     }
 
     func pause() {
+        // Cancel any engine-restart retry first: a paused listener must not
+        // be restarted by a retry that was scheduled before the pause.
+        wantsToPlay = false
+        engineRestartTask?.cancel()
+        engineRestartTask = nil
         guard isPlaying else { return }
         reconcileBoundary()
         // Snapshot current frame before stopping the node so resume continues from here.
@@ -357,6 +425,9 @@ final class AudioEnginePlayer {
     }
 
     func stop() {
+        wantsToPlay = false
+        engineRestartTask?.cancel()
+        engineRestartTask = nil
         generation &+= 1
         playerNode.stop()
         isPlaying = false
@@ -591,7 +662,12 @@ final class AudioEnginePlayer {
                 if !self.engine.isRunning || !self.playerNode.isPlaying {
                     self.onBeforeEngineStart?()
                     if !self.engine.isRunning {
-                        try? self.engine.start()
+                        guard self.startEngineWithRetry() else {
+                            self.isPlaying = false
+                            self.stopTimer()
+                            self.onPlaybackStateChanged?(false)
+                            return
+                        }
                     }
                     if self.engine.isRunning {
                         self.playerNode.play()
@@ -807,6 +883,24 @@ final class Player: ObservableObject {
     private var streamRecoveryAttempts = 0
     private var stallRecoveryTask: Task<Void, Never>?
     private var loadBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /**
+     * What the listener last asked for: true when playback was started and not
+     * since paused. Recovery paths resume from this, never from post-failure
+     * player state (`isPlaying` / `rate` are already false by the time a
+     * failure handler runs). Set by `load(autoplay:)`, `toggle()` and
+     * interruption resumes; cleared by `pause()`.
+     */
+    private var playbackIntent = false
+    /** The radio prefetch an end-of-queue advance is waiting on, if any. */
+    private var radioAdvancePending = false
+    /** The song the pending radio advance belongs to; stale advances are dropped when the listener moved on. */
+    private var pendingRadioSeedVideoId: String?
+    /** Playhead when the pending radio advance was requested; an advance only fires while the playhead hasn't gone backward (replay / seek-back). */
+    private var pendingRadioSeedPosition: Double = 0
+    /** The item a failure recovery already ran for; KVO and the failure notification can report the same failure twice. */
+    private var lastFailureRecoveryItem: ObjectIdentifier?
+    /** In-memory mirror of the persisted playback-diagnostics log, for the Diagnostics destination. */
+    @Published private(set) var playbackDiagnosticsEvents: [PlaybackDiagnosticsEvent] = []
 
     // Crossfade state
     private var crossfadePlayer: AVPlayer?
@@ -938,6 +1032,13 @@ final class Player: ObservableObject {
                 self.updateNowPlaying()
             }
         }
+        audioEnginePlayer.onDiagnosticsEvent = { [weak self] event in
+            guard let self else { return }
+            self.playbackDiagnosticsEvents.append(event)
+            if self.playbackDiagnosticsEvents.count > 100 {
+                self.playbackDiagnosticsEvents.removeFirst(self.playbackDiagnosticsEvents.count - 100)
+            }
+        }
     }
 
     // MARK: Equalizer
@@ -977,6 +1078,9 @@ final class Player: ObservableObject {
         cancelCrossfade()
         radioTask?.cancel()
         radioTask = nil
+        radioAdvancePending = false
+        pendingRadioSeedVideoId = nil
+        pendingRadioSeedPosition = 0
         queueState.replace(songs, start: start)
         load()
         if songs.count == 1 { extendWithRadio() }
@@ -988,6 +1092,16 @@ final class Player: ObservableObject {
         let minutes = UserDefaults.standard.integer(forKey: "player.defaultSleepMinutes")
         guard minutes > 0, sleepAt == nil, !sleepAtSongEnd else { return }
         sleep(inMinutes: minutes)
+        // This only ever fires when the listener set a default in Settings
+        // (the key defaults to 0 and nothing else writes it), but a timer
+        // that stops the music "after some time" is otherwise invisible —
+        // record it so the stop is diagnosable.
+        recordPlaybackEvent(
+            .sleepTimerApplied,
+            song: current,
+            message: "Default sleep timer started (\(minutes) min)",
+            detail: "Settings › Playback › Default sleep timer"
+        )
     }
 
     func playNext(_ song: Song) {
@@ -1007,6 +1121,7 @@ final class Player: ObservableObject {
         cancelCrossfade()
         recordSkipIfEarly()
         if let cur = current { recordQueueHistory(cur) }
+        recordPlaybackEvent(.queueTransition, song: current, message: "Jumped to track \(i + 1) of \(queue.count)", detail: queue[i].title)
         queueState.jump(to: i)
         load()
     }
@@ -1043,6 +1158,9 @@ final class Player: ObservableObject {
         guard current != nil else { return 0 }
         radioTask?.cancel()
         radioTask = nil
+        radioAdvancePending = false
+        pendingRadioSeedVideoId = nil
+        pendingRadioSeedPosition = 0
         saveUndoSnapshot()
         queueState.clearUpcoming()
         let added = queueState.appendAutoplay(songs)
@@ -1131,6 +1249,7 @@ final class Player: ObservableObject {
             // A timer that ran out while paused doesn't stop the music the moment it starts again.
             if let sleepAt, sleepAt.timeIntervalSinceNow <= 0 { sleep(inMinutes: nil) }
             ensureAudioSessionActive()
+            playbackIntent = true
             if isUsingAudioEngine {
                 audioEnginePlayer.play()
                 isPlaying = audioEnginePlayer.isPlaying
@@ -1144,6 +1263,16 @@ final class Player: ObservableObject {
     }
 
     func pause() {
+        playbackIntent = false
+        pausePlayers()
+    }
+
+    /** Pauses the players without clearing `playbackIntent` (system pauses: interruptions). */
+    private func pausePreservingIntent() {
+        pausePlayers()
+    }
+
+    private func pausePlayers() {
         cancelCrossfade()
         if isUsingAudioEngine {
             audioEnginePlayer.pause()
@@ -1160,6 +1289,7 @@ final class Player: ObservableObject {
         let outgoing = current
         if queueState.advance(repeatMode: repeatMode) {
             if let outgoing { recordQueueHistory(outgoing) }
+            recordPlaybackEvent(.queueTransition, song: outgoing, message: "Advanced to next track", detail: current.map { "now playing: \($0.title)" })
             load()
         } else if autoplay {
             extendWithRadio(thenAdvance: true)
@@ -1175,6 +1305,7 @@ final class Player: ObservableObject {
             let outgoing = current
             guard queueState.retreat() else { return seek(to: 0) }
             if let outgoing { recordQueueHistory(outgoing) }
+            recordPlaybackEvent(.queueTransition, song: outgoing, message: "Went to previous track", detail: current.map { "now playing: \($0.title)" })
             load()
         }
     }
@@ -1220,6 +1351,9 @@ final class Player: ObservableObject {
         stallRecoveryTask = nil
         endLoadBackgroundTask()
         if resetRecovery { streamRecoveryAttempts = 0 }
+        // Recovery resumes from the intent captured here, not from player
+        // state read after a failure; a fresh load starts a fresh item.
+        playbackIntent = play
         replayGainTask?.cancel()
         currentReplayGain = nil
         gaplessEntryId = nil
@@ -1264,6 +1398,7 @@ final class Player: ObservableObject {
                     isOffline: true,
                     loudnessDb: offline.loudnessDb
                 )
+                recordPlaybackEvent(.trackLoaded, song: song, message: "Local track loaded", detail: offline.url.lastPathComponent)
                 updateNowPlaying()
                 return
             } catch {
@@ -1289,47 +1424,76 @@ final class Player: ObservableObject {
         beginLoadBackgroundTask()
         loadTask = Task { [weak self] in
             defer { Task { @MainActor [weak self] in self?.endLoadBackgroundTask() } }
-            do {
-                let stream = try await Innertube.shared.stream(song.videoId)
-                guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
-                let netStatus = await NetworkMonitor.shared.status
-                guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
-
-                let asset: AVURLAsset
-                if stream.isHLS {
-                    self.resourceLoader = nil
-                    asset = AVURLAsset(url: stream.url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
-                } else {
-                    let loader = StreamResourceLoader(url: stream.url, headers: stream.headers, contentLength: stream.contentLength)
-                    self.resourceLoader = loader
-                    asset = AVURLAsset(url: StreamResourceLoader.proxyURL(for: stream.url))
-                    asset.resourceLoader.setDelegate(loader, queue: .global(qos: .userInitiated))
+            // A transient stream failure at a track boundary (e.g. a 429)
+            // retries the SAME song with backoff instead of skipping it or
+            // stopping; only after every attempt is exhausted does playback
+            // move on — and only when another track exists.
+            var lastError: Error?
+            for attempt in 0..<Self.streamLoadMaxAttempts {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+                    guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
                 }
-                let item = AVPlayerItem(asset: asset)
-                item.preferredForwardBufferDuration = 30
-                let quality = netStatus.isCellular ? self.cellularQuality : self.wifiOnlyQuality
-                if let peak = Self.peakBitrate(for: quality) {
-                    item.preferredPeakBitRate = peak
-                }
+                do {
+                    let stream = try await Innertube.shared.stream(song.videoId)
+                    guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
+                    let netStatus = await NetworkMonitor.shared.status
+                    guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
 
-                self.setLoudness(stream.loudnessDb)
-                if let ms = stream.durationMs, ms > 0 { self.duration = Double(ms) / 1000 }
-                self.updateDiagnostics(
-                    codec: Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
-                    bitrateKbps: stream.bitrate.map { max(1, $0 / 1000) },
-                    isHLS: stream.isHLS,
-                    isOffline: false,
-                    loudnessDb: stream.loudnessDb
-                )
-                self.start(item, playing: play, seekTo: initialPosition)
-            } catch {
-                guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
-                self.isBuffering = false
-                self.error = "\(error)"
-                // Skip what can't be played rather than stopping the music.
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
+                    let asset: AVURLAsset
+                    if stream.isHLS {
+                        self.resourceLoader = nil
+                        asset = AVURLAsset(url: stream.url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+                    } else {
+                        let loader = StreamResourceLoader(url: stream.url, headers: stream.headers, contentLength: stream.contentLength)
+                        self.resourceLoader = loader
+                        asset = AVURLAsset(url: StreamResourceLoader.proxyURL(for: stream.url))
+                        asset.resourceLoader.setDelegate(loader, queue: .global(qos: .userInitiated))
+                    }
+                    let item = AVPlayerItem(asset: asset)
+                    item.preferredForwardBufferDuration = 30
+                    let quality = netStatus.isCellular ? self.cellularQuality : self.wifiOnlyQuality
+                    if let peak = Self.peakBitrate(for: quality) {
+                        item.preferredPeakBitRate = peak
+                    }
+
+                    self.setLoudness(stream.loudnessDb)
+                    if let ms = stream.durationMs, ms > 0 { self.duration = Double(ms) / 1000 }
+                    self.updateDiagnostics(
+                        codec: Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
+                        bitrateKbps: stream.bitrate.map { max(1, $0 / 1000) },
+                        isHLS: stream.isHLS,
+                        isOffline: false,
+                        loudnessDb: stream.loudnessDb
+                    )
+                    self.start(item, playing: play, seekTo: initialPosition)
+                    return
+                } catch {
+                    guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
+                    lastError = error
+                    self.recordPlaybackEvent(
+                        .streamLoadFailed,
+                        song: song,
+                        message: "Stream lookup failed (attempt \(attempt + 1)/\(Self.streamLoadMaxAttempts))",
+                        detail: "\(error)"
+                    )
+                    // A removed video or an unplayable format will not
+                    // recover; fail fast instead of burning the retry budget.
+                    if !Self.isRetryableStreamError(error) { break }
+                }
             }
+            guard let self, self.current?.videoId == song.videoId else { return }
+            self.isBuffering = false
+            self.error = lastError.map { "\($0)" } ?? "Couldn't play this song"
+            self.recordPlaybackEvent(
+                .streamLoadExhausted,
+                song: song,
+                message: "Stream lookup failed after \(Self.streamLoadMaxAttempts) attempts",
+                detail: lastError.map { "\($0)" }
+            )
+            // Skip what can't be played rather than stopping the music.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
         }
     }
 
@@ -1337,6 +1501,8 @@ final class Player: ObservableObject {
         item.audioTimePitchAlgorithm = pitchAlgorithm
         observe(item)
         player.replaceCurrentItem(with: item)
+        let source = current.map { library.offline($0.videoId) != nil ? "Local track started (AVPlayer fallback)" : "Stream track started" } ?? "Track started"
+        recordPlaybackEvent(.trackLoaded, song: current, message: source, detail: playing ? "playing" : "paused")
         if let initialPosition, initialPosition > 0 {
             let t = CMTime(seconds: initialPosition, preferredTimescale: 600)
             player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1728,6 +1894,7 @@ final class Player: ObservableObject {
         gaplessRejectedEntryId = nil
         queueState.jump(to: newIndex)
         guard let song = current else { return }
+        recordPlaybackEvent(.queueTransition, song: outgoing, message: "Gapless hand-over to next track", detail: "now playing: \(song.title)")
         countedPlay = false
         error = nil
         duration = audioEnginePlayer.duration > 0 ? audioEnginePlayer.duration : Double(song.durationMs) / 1000
@@ -1770,6 +1937,7 @@ final class Player: ObservableObject {
     }
 
     private func sleepNow() {
+        recordPlaybackEvent(.sleepTimerFired, song: current, message: "Sleep timer fired; stopping playback", detail: nil)
         sleepAt = nil
         sleepAtSongEnd = false
         pause()
@@ -1778,12 +1946,14 @@ final class Player: ObservableObject {
     }
 
     private func observe(_ item: AVPlayerItem) {
+        // A new item starts a fresh failure identity.
+        lastFailureRecoveryItem = nil
         itemObservers = [
             item.observe(\.status) { [weak self] item, _ in
                 Task { @MainActor in
                     guard let self else { return }
                     if item.status == .failed {
-                        self.handleAVPlayerFailure(item.error)
+                        self.handleAVPlayerFailure(item.error, item: item)
                     }
                     if item.status == .readyToPlay, item.duration.isNumeric {
                         self.duration = item.duration.seconds
@@ -1801,7 +1971,7 @@ final class Player: ObservableObject {
         failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             MainActor.assumeIsolated {
-                self?.handleAVPlayerFailure(err)
+                self?.handleAVPlayerFailure(err, item: note.object as? AVPlayerItem)
             }
         }
         if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }
@@ -1812,23 +1982,55 @@ final class Player: ObservableObject {
         }
     }
 
-    private func handleAVPlayerFailure(_ err: Error?) {
+    private func handleAVPlayerFailure(_ err: Error?, item: AVPlayerItem? = nil) {
         guard !isUsingAudioEngine, let song = current else { return }
+        // KVO and the failure notification can report the same failed item
+        // twice, and a late report can arrive after recovery already replaced
+        // the item; recover once per item, and only for the item still loaded.
+        if let item {
+            guard player.currentItem === item else { return }
+            let id = ObjectIdentifier(item)
+            guard id != lastFailureRecoveryItem else { return }
+            lastFailureRecoveryItem = id
+        }
+        recordPlaybackEvent(
+            .streamFailed,
+            song: song,
+            message: "Playback failed: \(Self.describe(err))",
+            detail: Self.errorLogSummary(for: item)
+        )
         if library.offline(song.videoId) == nil, streamRecoveryAttempts < 2 {
             streamRecoveryAttempts += 1
             let resumeAt = position
-            let shouldPlay = isPlaying || player.rate > 0
-            load(autoplay: shouldPlay, seekTo: resumeAt, resetRecovery: false)
+            // Resume from the intent captured when playback started, not
+            // from `isPlaying` / `player.rate`: both are already false by
+            // the time this handler runs, so reading them here reloaded the
+            // track paused. A listener who paused stays paused — `pause()`
+            // clears the intent.
+            recordPlaybackEvent(
+                .recoveryAttempt,
+                song: song,
+                message: "Re-resolving stream (attempt \(streamRecoveryAttempts)/2)",
+                detail: "resuming at \(String(format: "%.1f", resumeAt))s, will resume: \(playbackIntent)"
+            )
+            load(autoplay: playbackIntent, seekTo: resumeAt, resetRecovery: false)
             return
         }
         isBuffering = false
         isPlaying = false
         error = Self.describe(err)
+        recordPlaybackEvent(.unexpectedStop, song: song, message: "Playback stopped after recovery was exhausted", detail: Self.describe(err))
         updateNowPlaying()
     }
 
     private func handleAVPlayerStall() {
         guard !isUsingAudioEngine, isPlaying, let song = current else { return }
+        recordPlaybackEvent(
+            .buffering,
+            song: song,
+            message: "Playback stalled waiting for data",
+            detail: Self.accessLogSummary(for: player.currentItem)
+        )
         stallRecoveryTask?.cancel()
         let stalledPosition = position
         let videoId = song.videoId
@@ -1840,24 +2042,55 @@ final class Player: ObservableObject {
                   self.isPlaying else { return }
             if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                abs(self.position - stalledPosition) < 0.5 {
+                self.recordPlaybackEvent(
+                    .recoveryAttempt,
+                    song: self.current,
+                    message: "Still stalled after 5s; nudging playback",
+                    detail: Self.accessLogSummary(for: self.player.currentItem)
+                )
                 self.ensureAudioSessionActive()
                 self.player.play()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled,
-                      !self.isUsingAudioEngine,
-                      self.current?.videoId == videoId,
-                      self.isPlaying,
-                      self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                      abs(self.position - stalledPosition) < 0.5 else { return }
-                if self.library.offline(videoId) == nil, self.streamRecoveryAttempts < 2 {
-                    self.streamRecoveryAttempts += 1
-                    self.load(autoplay: true, seekTo: self.position, resetRecovery: false)
+                let stillStuck = !Task.isCancelled
+                    && !self.isUsingAudioEngine
+                    && self.current?.videoId == videoId
+                    && self.isPlaying
+                    && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    && abs(self.position - stalledPosition) < 0.5
+                if stillStuck {
+                    if self.library.offline(videoId) == nil, self.streamRecoveryAttempts < 2 {
+                        self.streamRecoveryAttempts += 1
+                        self.recordPlaybackEvent(
+                            .recoveryAttempt,
+                            song: self.current,
+                            message: "Stall persisted; re-resolving stream (attempt \(self.streamRecoveryAttempts)/2)",
+                            detail: nil
+                        )
+                        self.load(autoplay: true, seekTo: self.position, resetRecovery: false)
+                    } else {
+                        self.recordPlaybackEvent(
+                            .unexpectedStop,
+                            song: self.current,
+                            message: "Stall persisted after recovery was exhausted",
+                            detail: nil
+                        )
+                    }
+                } else if self.current?.videoId == videoId, self.isPlaying {
+                    self.recordPlaybackEvent(.stallRecovered, song: self.current, message: "Stall cleared", detail: nil)
                 }
+            } else {
+                self.recordPlaybackEvent(.stallRecovered, song: self.current, message: "Stall cleared within 5s", detail: nil)
             }
         }
     }
 
     private func handleCurrentTrackEnded() {
+        recordPlaybackEvent(
+            .trackEnded,
+            song: current,
+            message: "Track ended",
+            detail: "repeat: \(repeatMode), sleep at song end: \(sleepAtSongEnd)"
+        )
         if sleepAtSongEnd {
             sleepAtSongEnd = false
             // Ready on the next song for the morning, but quiet.
@@ -1913,15 +2146,96 @@ final class Player: ObservableObject {
         startCrossfadeIfNeeded(at: seconds)
     }
 
+    /**
+     * Extends the queue with radio for the last song. When [thenAdvance] is
+     * true, the end-of-track advance waits on the fetch: if a prefetch is
+     * already in flight, the advance fires when it lands instead of being
+     * dropped, and if the fetch fails or adds no new songs, playback stops
+     * with a reason in diagnostics instead of silently. Advancing happens
+     * exactly once per request.
+     */
     private func extendWithRadio(thenAdvance: Bool = false) {
-        guard let seed = queue.last, radioTask == nil else { return }
+        guard let seed = queue.last else { return }
+        if thenAdvance {
+            radioAdvancePending = true
+            pendingRadioSeedVideoId = current?.videoId
+            pendingRadioSeedPosition = position
+        }
+        // A prefetch already in flight carries the pending advance when it lands.
+        guard radioTask == nil else { return }
         radioTask = Task { [weak self] in
             defer { Task { @MainActor in self?.radioTask = nil } }
-            guard let more = try? await MusicRepository.radio(after: seed), let self, !Task.isCancelled else { return }
-            guard self.queueState.appendAutoplay(more) > 0 else { return }
-            self.queueChanged()
-            if thenAdvance { self.next() }
+            guard let self else { return }
+            do {
+                let more = try await MusicRepository.radio(after: seed)
+                guard !Task.isCancelled else { return }
+                let added = self.queueState.appendAutoplay(more)
+                guard added > 0 else {
+                    self.recordPlaybackEvent(.radioEmpty, song: seed, message: "Radio returned no new songs", detail: nil)
+                    self.failPendingRadioAdvance(reason: "Couldn't load more songs")
+                    return
+                }
+                self.queueChanged()
+                self.recordPlaybackEvent(.radioAppended, song: seed, message: "Radio added \(added) song\(added == 1 ? "" : "s")", detail: nil)
+                self.firePendingRadioAdvanceIfNeeded()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.recordPlaybackEvent(.radioFailed, song: seed, message: "Radio fetch failed", detail: "\(error)")
+                self.failPendingRadioAdvance(reason: "Couldn't load more songs")
+            }
         }
+    }
+
+    /** Advances exactly once when a radio prefetch lands, if the end-of-track advance was waiting on it. */
+    private func firePendingRadioAdvanceIfNeeded() {
+        guard radioAdvancePending else { return }
+        radioAdvancePending = false
+        let seedVideoId = pendingRadioSeedVideoId
+        pendingRadioSeedVideoId = nil
+        let seedPosition = pendingRadioSeedPosition
+        pendingRadioSeedPosition = 0
+        // Only advance if the listener is still on the song the advance was
+        // requested for, still at the end of the queue, and the playhead
+        // hasn't gone backward since (replay / seek-back means they changed
+        // their mind). A listener who pressed Next mid-song still advances
+        // when the songs land; one who paused mid-song advances paused.
+        guard let seedVideoId, current?.videoId == seedVideoId, index == queue.count - 1,
+              position >= seedPosition - 1 else {
+            recordPlaybackEvent(.radioAdvanceSkipped, song: current, message: "Pending radio advance dropped: listener moved on", detail: seedVideoId)
+            return
+        }
+        // Advance inline: calling next() here could re-enter extendWithRadio
+        // while this fetch is still the in-flight task and strand a new
+        // pending advance with no task to fire it.
+        cancelCrossfade()
+        recordSkipIfEarly()
+        let outgoing = current
+        if queueState.advance(repeatMode: repeatMode) {
+            if let outgoing { recordQueueHistory(outgoing) }
+            recordPlaybackEvent(.queueTransition, song: outgoing, message: "Radio landed; advanced to the next song", detail: current.map { "now playing: \($0.title)" })
+            load(autoplay: isPlaying || position >= max(0, duration - 1))
+        } else {
+            // Radio delivered songs but the queue is still exhausted (the
+            // listener removed them while the fetch was in flight).
+            recordPlaybackEvent(.unexpectedStop, song: current, message: "Radio landed but the queue is still empty", detail: nil)
+            error = "Couldn't load more songs"
+            isBuffering = false
+            isPlaying = false
+            updateNowPlaying()
+        }
+    }
+
+    /** The radio couldn't extend the queue while an advance was waiting: stop with a reason instead of silently. */
+    private func failPendingRadioAdvance(reason: String) {
+        guard radioAdvancePending else { return }
+        radioAdvancePending = false
+        pendingRadioSeedVideoId = nil
+        pendingRadioSeedPosition = 0
+        recordPlaybackEvent(.unexpectedStop, song: current, message: "Playback stopped: radio could not extend the queue", detail: reason)
+        error = reason
+        isBuffering = false
+        isPlaying = false
+        updateNowPlaying()
     }
 
     // MARK: Lyrics & Offset
@@ -1994,6 +2308,65 @@ final class Player: ObservableObject {
 
     // MARK: Diagnostics
 
+    /**
+     * Records a playback event to the persisted diagnostics log
+     * (`PlaybackDiagnosticsLog.shared`, Application Support/OpenTune) and to
+     * the `@Published` mirror the Diagnostics destination reads. Cheap and
+     * infallible by design: logging must never take playback down with it.
+     */
+    private func recordPlaybackEvent(
+        _ kind: PlaybackDiagnosticsEvent.Kind,
+        song: Song? = nil,
+        message: String,
+        detail: String? = nil
+    ) {
+        let event = PlaybackDiagnosticsEvent(
+            kind: kind,
+            songTitle: song?.title,
+            songArtist: song?.artist,
+            videoId: song?.videoId,
+            message: message,
+            detail: detail
+        )
+        PlaybackDiagnosticsLog.shared.record(event)
+        playbackDiagnosticsEvents.append(event)
+        if playbackDiagnosticsEvents.count > 100 {
+            playbackDiagnosticsEvents.removeFirst(playbackDiagnosticsEvents.count - 100)
+        }
+    }
+
+    /** The last lines of the failed item's error log, for diagnostics; nil when the item kept no log. */
+    private static func errorLogSummary(for item: AVPlayerItem?) -> String? {
+        guard let events = item?.errorLog()?.events, !events.isEmpty else { return nil }
+        let lines = events.suffix(3).compactMap { event -> String? in
+            guard let uri = event.uri else { return nil }
+            return "\(uri) [\(event.errorStatusCode)]\(event.errorComment.map { " \($0)" } ?? "")"
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "; ")
+    }
+
+    /** The last segment the player was fetching, for stall diagnostics; nil when the item kept no log. */
+    private static func accessLogSummary(for item: AVPlayerItem?) -> String? {
+        guard let event = item?.accessLog()?.events.last else { return nil }
+        return "last segment: \(event.uri ?? "?"), \(event.numberOfBytesTransferred) bytes, \(Int(event.observedBitrate)) bps"
+    }
+
+    /** Stream-lookup attempts for one song before giving up and moving on. */
+    private static let streamLoadMaxAttempts = 3
+
+    /** Stream lookups worth retrying: rate limits, server errors, and transport failures. A removed video or an unplayable format will not recover. */
+    private static func isRetryableStreamError(_ error: Error) -> Bool {
+        if let failure = error as? Innertube.Failure {
+            switch failure {
+            case .rateLimited: return true
+            case let .badResponse(code): return code == 429 || code == 408 || (500..<600).contains(code)
+            case .unplayable, .noStream: return false
+            }
+        }
+        if error is CancellationError { return false }
+        return (error as NSError).domain == NSURLErrorDomain
+    }
+
     private func updateDiagnostics(
         codec: String? = nil,
         bitrateKbps: Int? = nil,
@@ -2057,12 +2430,31 @@ final class Player: ObservableObject {
 
     // MARK: System
 
-    private func ensureAudioSessionActive() {
+    /**
+     * Activates the playback audio session. Failures used to be swallowed
+     * with `try?`, so a session that never activated left `play()` silently
+     * doing nothing; they are now recorded in diagnostics. Returns whether
+     * the session is active. Callers ignore the result (playback still
+     * attempts to start) — the log is the point.
+     */
+    @discardableResult
+    private func ensureAudioSessionActive() -> Bool {
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback || session.mode != .default || session.routeSharingPolicy != .longFormAudio {
-            try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+            do {
+                try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+            } catch {
+                recordPlaybackEvent(.sessionActivationFailed, message: "Could not set the playback audio session category", detail: "\(error)")
+                return false
+            }
         }
-        try? session.setActive(true)
+        do {
+            try session.setActive(true)
+        } catch {
+            recordPlaybackEvent(.sessionActivationFailed, message: "Could not activate the audio session", detail: "\(error)")
+            return false
+        }
+        return true
     }
 
     private func configureSession() {
@@ -2077,12 +2469,31 @@ final class Player: ObservableObject {
                 switch type {
                 case .began:
                     self.wasInterruptedWhilePlaying = self.isPlaying
-                    if self.isPlaying { self.pause() }
+                    self.recordPlaybackEvent(
+                        .interruptionBegan,
+                        song: self.current,
+                        message: "Audio interruption began",
+                        detail: "was playing: \(self.isPlaying)"
+                    )
+                    // A system pause, not a listener pause: keep `playbackIntent`
+                    // so the end of the interruption can resume from it.
+                    if self.isPlaying { self.pausePreservingIntent() }
                 case .ended:
-                    let shouldResume = self.wasInterruptedWhilePlaying
-                        && (opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false)
+                    let systemSaysResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+                    let wasPlaying = self.wasInterruptedWhilePlaying
+                    // Resume only from the stored pre-interruption intent: the
+                    // listener may have paused during the interruption (via
+                    // Control Center or the app), which clears `playbackIntent`.
+                    let shouldResume = wasPlaying && self.playbackIntent && systemSaysResume
                     self.wasInterruptedWhilePlaying = false
+                    self.recordPlaybackEvent(
+                        .interruptionEnded,
+                        song: self.current,
+                        message: "Audio interruption ended",
+                        detail: "resume: \(shouldResume) (was playing: \(wasPlaying), intent: \(self.playbackIntent), system shouldResume: \(systemSaysResume))"
+                    )
                     if shouldResume {
+                        self.playbackIntent = true
                         self.ensureAudioSessionActive()
                         if self.isUsingAudioEngine {
                             self.audioEnginePlayer.play()
@@ -2111,13 +2522,16 @@ final class Player: ObservableObject {
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.recordPlaybackEvent(.mediaServicesReset, song: self.current, message: "Media services were reset; rebuilding the pipeline", detail: "will resume: \(self.playbackIntent)")
                 self.ensureAudioSessionActive()
                 if self.isUsingAudioEngine {
                     self.audioEnginePlayer.handleMediaServicesReset()
                     self.isPlaying = self.audioEnginePlayer.isPlaying
                     self.updateNowPlaying()
                 } else if self.current != nil {
-                    let shouldPlay = self.isPlaying
+                    // Resume from the stored intent, not from `isPlaying`,
+                    // which the reset itself may already have cleared.
+                    let shouldPlay = self.playbackIntent
                     let resumeAt = self.position
                     self.configureAVPlayer(AVPlayer())
                     self.load(autoplay: shouldPlay, seekTo: resumeAt)
