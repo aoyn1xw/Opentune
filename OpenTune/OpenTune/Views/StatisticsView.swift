@@ -27,10 +27,10 @@ struct StatisticsView: View {
     var body: some View {
         Group {
             if stats.totalPlays == 0 {
-                EmptyState(
+                ContentUnavailableView(
+                    "No listening stats yet",
                     systemImage: "chart.bar.xaxis",
-                    title: "No listening stats yet",
-                    message: "Play some music to unlock your listening time, streaks, top artists, and milestones."
+                    description: Text("Play some music to unlock your listening time, streaks, top artists, and milestones.")
                 )
             } else {
                 ScrollView {
@@ -43,6 +43,7 @@ struct StatisticsView: View {
                     }
                     .padding(AppSpacing.md)
                 }
+                .bottomScrollClearance()
             }
         }
         .background(AppTheme.background)

@@ -5,6 +5,23 @@ import Foundation
  * listening history, smart playlists, EQ presets, and session state,
  * kept on the phone in one JSON file. Nothing leaves the device.
  */
+/**
+ * An artist the user follows, saved from an artist page. Stored apart from
+ * `SavedCollection` (albums/playlists) so the two never mix in the UI.
+ */
+public struct SavedArtist: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { browseId }
+    public var browseId: String
+    public var name: String
+    public var thumbnailUrl: String?
+
+    public init(browseId: String, name: String, thumbnailUrl: String? = nil) {
+        self.browseId = browseId
+        self.name = name
+        self.thumbnailUrl = thumbnailUrl
+    }
+}
+
 public final class LibraryStore: @unchecked Sendable {
     public static let currentSchemaVersion = 2
 
@@ -14,6 +31,7 @@ public final class LibraryStore: @unchecked Sendable {
         var history: [PlayRecord] = []
         var playlists: [LocalPlaylist] = []
         var saved: [SavedCollection] = []
+        var savedArtists: [SavedArtist] = []
         var downloads: [DownloadedSong] = []
         var searches: [String] = []
         var skips: [SkipRecord] = []
@@ -34,6 +52,7 @@ public final class LibraryStore: @unchecked Sendable {
             history = try c.decodeIfPresent([PlayRecord].self, forKey: .history) ?? []
             playlists = try c.decodeIfPresent([LocalPlaylist].self, forKey: .playlists) ?? []
             saved = try c.decodeIfPresent([SavedCollection].self, forKey: .saved) ?? []
+            savedArtists = try c.decodeIfPresent([SavedArtist].self, forKey: .savedArtists) ?? []
             downloads = try c.decodeIfPresent([DownloadedSong].self, forKey: .downloads) ?? []
             searches = try c.decodeIfPresent([String].self, forKey: .searches) ?? []
             skips = try c.decodeIfPresent([SkipRecord].self, forKey: .skips) ?? []
@@ -130,6 +149,7 @@ public final class LibraryStore: @unchecked Sendable {
     public var history: [PlayRecord] { queue.sync { doc.history } }
     public var playlists: [LocalPlaylist] { queue.sync { doc.playlists } }
     public var saved: [SavedCollection] { queue.sync { doc.saved } }
+    public var savedArtists: [SavedArtist] { queue.sync { doc.savedArtists } }
     public var downloads: [DownloadedSong] { queue.sync { doc.downloads } }
     public var searches: [String] { queue.sync { doc.searches } }
     public var skips: [SkipRecord] { queue.sync { doc.skips } }
@@ -647,6 +667,25 @@ public final class LibraryStore: @unchecked Sendable {
                 return false
             }
             doc.saved.insert(item, at: 0)
+            save()
+            return true
+        }
+    }
+
+    // MARK: Saved (followed) artists
+
+    public func isSavedArtist(_ browseId: String) -> Bool { queue.sync { doc.savedArtists.contains { $0.browseId == browseId } } }
+
+    /** Follows or unfollows [artist]; returns whether it is now followed. */
+    @discardableResult
+    public func toggleSavedArtist(_ artist: SavedArtist) -> Bool {
+        queue.sync {
+            if let i = doc.savedArtists.firstIndex(where: { $0.browseId == artist.browseId }) {
+                doc.savedArtists.remove(at: i)
+                save()
+                return false
+            }
+            doc.savedArtists.insert(artist, at: 0)
             save()
             return true
         }

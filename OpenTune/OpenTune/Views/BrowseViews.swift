@@ -83,7 +83,6 @@ struct CollectionView: View {
                     LoadingState(message: "Loading collection…")
                 }
             }
-            .padding(.bottom, AppSpacing.lg)
         }
         .background(AppTheme.background)
         .bottomScrollClearance()
@@ -139,6 +138,20 @@ struct CollectionView: View {
                 await load()
             }
         }
+        // The "Queued N songs" banner is transient: it clears once this
+        // page's songs are all downloaded, or after a few seconds, so it
+        // never sits there for the rest of the visit.
+        .onChange(of: library.downloading) { _ in
+            if downloadedAllBanner, let page, page.songs.allSatisfy({ library.isDownloaded($0) }) {
+                downloadedAllBanner = false
+            }
+        }
+        .task(id: downloadedAllBanner) {
+            guard downloadedAllBanner else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            downloadedAllBanner = false
+        }
         .task(id: page?.thumbnailUrl) {
             await extractHeaderTint(from: page?.thumbnailUrl)
         }
@@ -161,15 +174,11 @@ struct CollectionView: View {
             VStack(spacing: 10) {
                 // At most 220pt, shrinking on narrow screens; the header is
                 // content-sized, so a compact phone sees tracks sooner.
+                // The name lives in the navigation title only, not here too.
                 Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 14)
                     .frame(maxWidth: 220)
                     .aspectRatio(1, contentMode: .fit)
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
-
-                Text(page?.title ?? initialTitle ?? "")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .multilineTextAlignment(.center)
 
                 if let page {
                     SubtitleLine(
@@ -346,19 +355,18 @@ struct ArtistView: View {
                 } else if let structuredError {
                     if structuredError == .offline {
                         OfflineState { Task { await load() } }
-                            .padding(.top, 40)
                     } else {
                         ErrorState(message: structuredError.userMessage) { Task { await load() } }
-                            .padding(.top, 40)
                     }
                 } else {
                     LoadingState(message: "Loading artist…")
-                        .padding(.top, 60)
                 }
             }
-            .padding(.bottom, AppSpacing.lg)
         }
-        .ignoresSafeArea(edges: .top)
+        // Only the loaded header bleeds under the nav bar; loading and error
+        // states respect the safe area instead of compensating with magic
+        // top paddings that assume a nav-bar height.
+        .ignoresSafeArea(edges: page == nil ? [] : .top)
         .background(AppTheme.background)
         .navigationTitle(page?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
@@ -386,6 +394,15 @@ struct ArtistView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+                // Top scrim so the back button and status bar stay legible
+                // over light artwork; the nav-bar glass alone doesn't
+                // guarantee it in every appearance.
+                LinearGradient(
+                    colors: [.black.opacity(0.4), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(maxHeight: 110, alignment: .top)
             }
             .aspectRatio(1.6, contentMode: .fill)
             .frame(maxWidth: .infinity, maxHeight: 320)
