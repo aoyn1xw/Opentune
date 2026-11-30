@@ -272,6 +272,7 @@ struct CollectionView: View {
 
 struct ArtistView: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
     @AppStorage("appearance.artworkColors") private var artworkColors = true
 
@@ -448,6 +449,21 @@ struct ArtistView: View {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .liquidGlassButton(prominent: false)
+
+                Button {
+                    Haptics.impact(.light)
+                    library.toggleSavedArtist(SavedArtist(
+                        browseId: browseId,
+                        name: page.name ?? "",
+                        thumbnailUrl: page.thumbnailUrl
+                    ))
+                } label: {
+                    Image(systemName: library.isSavedArtist(browseId) ? "heart.fill" : "heart")
+                        .foregroundStyle(library.isSavedArtist(browseId) ? AppTheme.accent : AppTheme.primaryText)
+                        .frame(width: 44)
+                }
+                .liquidGlassButton(prominent: false)
+                .accessibilityLabel(library.isSavedArtist(browseId) ? "Unfollow artist" : "Follow artist")
             }
             .controlSize(.large)
         }

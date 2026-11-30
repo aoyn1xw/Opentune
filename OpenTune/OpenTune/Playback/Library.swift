@@ -11,6 +11,7 @@ final class Library: ObservableObject {
     @Published private(set) var historyCount = 0
     @Published private(set) var playlists: [LocalPlaylist] = []
     @Published private(set) var saved: [SavedCollection] = []
+    @Published private(set) var savedArtists: [SavedArtist] = []
     @Published private(set) var downloads: [DownloadedSong] = []
     @Published private(set) var searches: [String] = []
     @Published private(set) var smartPlaylists: [SmartPlaylist] = []
@@ -304,6 +305,15 @@ final class Library: ObservableObject {
 
     func toggleSaved(_ item: SavedCollection) {
         store.toggleSaved(item)
+        refresh()
+    }
+
+    /** Whether the artist page [browseId] is followed. */
+    func isSavedArtist(_ browseId: String) -> Bool { savedArtists.contains { $0.browseId == browseId } }
+
+    /** Follows or unfollows [artist]; the published list refreshes. */
+    func toggleSavedArtist(_ artist: SavedArtist) {
+        store.toggleSavedArtist(artist)
         refresh()
     }
 
@@ -688,6 +698,7 @@ final class Library: ObservableObject {
         historyCount = store.history.count
         playlists = store.playlists
         saved = store.saved
+        savedArtists = store.savedArtists
         downloads = store.downloads
         searches = store.searches
         smartPlaylists = store.smartPlaylists

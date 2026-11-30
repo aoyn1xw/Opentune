@@ -1124,7 +1124,27 @@ struct LibraryView: View {
         }
 
         return List {
-            if artistKeys.isEmpty {
+            if !library.savedArtists.isEmpty {
+                Section("Followed Artists") {
+                    ForEach(library.savedArtists) { artist in
+                        NavigationLink {
+                            ArtistView(browseId: artist.browseId)
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                Artwork(url: artist.thumbnailUrl, circle: true)
+                                    .frame(width: 52, height: 52)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(artist.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
+                                    Text("Artist").font(.subheadline).foregroundStyle(AppTheme.subtle)
+                                }
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+
+            if artistKeys.isEmpty && library.savedArtists.isEmpty {
                 EmptyState(
                     systemImage: "person.2",
                     title: "No artists yet",
