@@ -398,8 +398,15 @@ package actor TransferEngine {
         session.playlistDescription = playlist.description
         session.playlistArtwork = playlist.artwork
         session.source = playlist.source
-        if session.reportedTotalTracks == nil {
-            // A file is its own authority: what it holds is the whole source.
+        session.possiblyTruncated = Self.metadataBool(playlist.metadata, key: "possiblyTruncated")
+        let expectedTotal = Self.metadataCount(playlist.metadata, key: "expectedTotal")
+        if expectedTotal > 0, expectedTotal > (session.reportedTotalTracks ?? 0) {
+            session.reportedTotalTracks = expectedTotal
+        }
+        if session.reportedTotalTracks == nil, !session.possiblyTruncated {
+            // A file is its own authority: what it holds is the whole source. A provider
+            // playlist that stopped at its own page limit states no total, so it must not
+            // be recorded as complete at the retrieved count.
             session.reportedTotalTracks = playlist.tracks.count
         }
         session.skippedEpisodeCount = Self.metadataCount(playlist.metadata, key: "skippedEpisodes")
@@ -951,6 +958,7 @@ package actor TransferEngine {
             reportedTotalTracks: session.reportedTotalTracks, truncatedTrackCount: session.truncatedTrackCount,
             skippedEpisodeCount: session.skippedEpisodeCount, skippedUnavailableCount: session.skippedUnavailableCount,
             retrievalIncomplete: session.retrievalIncomplete, reconciliationUnverified: session.reconciliationUnverified,
+            possiblyTruncated: session.possiblyTruncated,
             transferredTracks: transferred, failedTracks: failed, skippedTrackCount: skipped, documentURL: documentURL,
             duration: session.activeDuration, completedAt: session.completedAt ?? dependencies.now(),
             failureMessage: session.failureMessage, revision: session.retryCount
@@ -1008,6 +1016,9 @@ package actor TransferEngine {
             let skipped = session.skippedEpisodeCount + session.skippedUnavailableCount
             parts.append("\(skipped) \(skipped == 1 ? "entry" : "entries") in the source playlist couldn't be read.")
         }
+        if session.possiblyTruncated {
+            parts.append("\(session.items.count) songs were retrieved — this playlist may contain more.")
+        }
         if session.truncatedTrackCount > 0 {
             let dropped = session.truncatedTrackCount
             parts.append("\(dropped) \(dropped == 1 ? "song" : "songs") past the \(OpenShareLimits.maxTracksPerPlaylist)-song limit \(dropped == 1 ? "was" : "were") left out.")
@@ -1019,6 +1030,12 @@ package actor TransferEngine {
     private static func metadataCount(_ metadata: OpenShareMetadata?, key: String) -> Int {
         guard let value = metadata?[key], case let .number(number) = value else { return 0 }
         return max(0, Int(number))
+    }
+
+    /** A boolean flag from playlist metadata (a provider's `possiblyTruncated`, …); false when absent. */
+    private static func metadataBool(_ metadata: OpenShareMetadata?, key: String) -> Bool {
+        guard let value = metadata?[key], case let .bool(flag) = value else { return false }
+        return flag
     }
 
     /** Appends to the journal; false when the entries couldn't be written. A full checkpoint (which clears the journal) never separates an intent from its confirmation. */

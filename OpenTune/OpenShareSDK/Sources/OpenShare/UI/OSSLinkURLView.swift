@@ -16,6 +16,8 @@ struct OSSLinkURLView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showsPhotoPicker = false
     @State private var showsFileImporter = false
+    /** The playlist-file picker: the file-import fallback, offered where a link can't be read. */
+    @State private var showsPlaylistFileImporter = false
     @State private var artworkError: String?
     @FocusState private var focus: Field?
 
@@ -50,6 +52,9 @@ struct OSSLinkURLView: View {
         .photosPicker(isPresented: $showsPhotoPicker, selection: $photoItem, matching: .images)
         .fileImporter(isPresented: $showsFileImporter, allowedContentTypes: [.image]) { result in
             if case let .success(url) = result { loadArtwork(fromFile: url) }
+        }
+        .fileImporter(isPresented: $showsPlaylistFileImporter, allowedContentTypes: Self.playlistFileContentTypes) { result in
+            if case let .success(url) = result { Task { await coordinator.open(.file(url)) } }
         }
         .onChange(of: photoItem) { item in
             guard let item else { return }
@@ -309,8 +314,35 @@ struct OSSLinkURLView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            importFileButton
         }
         .osAnimation(value: coordinator.detectedProvider)
+    }
+
+    /** The file-import fallback, always reachable from the link screen. */
+    private var importFileButton: some View {
+        VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
+            Button {
+                showsPlaylistFileImporter = true
+            } label: {
+                Label("Import a Playlist File", systemImage: "doc.text")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .osGlassButton()
+            .accessibilityHint("Import a playlist file instead of a link")
+            Text("From a Spotify account data download (PlaylistN.json), an Apple Music XML export, or any supported playlist file.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /** The playlist file formats the importer accepts (the formats `OpenShareClient.readAll` can read). */
+    private static var playlistFileContentTypes: [UTType] {
+        let types = ["openshare", "json", "plist", "bplist", "xml", "csv", "tsv", "txt", "m3u", "m3u8", "pls", "xspf"]
+            .compactMap { UTType(filenameExtension: $0) }
+        return types.isEmpty ? [.data] : types
     }
 
     private func fileCard(_ document: OpenShareDocument) -> some View {
@@ -370,13 +402,17 @@ struct OSSLinkURLView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .osGlassCard()
         case let .unavailable(message, blocks):
-            Label(message, systemImage: blocks ? "exclamationmark.triangle.fill" : "info.circle")
-                .font(.subheadline)
-                .foregroundStyle(blocks ? OSColor.error : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(OSMetrics.spacingL)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .osGlassCard()
+            VStack(alignment: .leading, spacing: OSMetrics.spacingM) {
+                Label(message, systemImage: blocks ? "exclamationmark.triangle.fill" : "info.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(blocks ? OSColor.error : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                // The link couldn't be read: offer the file fallback right here, not on another screen.
+                if blocks { importFileButton }
+            }
+            .padding(OSMetrics.spacingL)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .osGlassCard()
         }
     }
 
@@ -401,6 +437,23 @@ struct OSSLinkURLView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
                 }
+                if isPossiblyTruncatedPreview(summary) {
+                    VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
+                        Label("100 songs retrieved — this playlist may contain more.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(OSColor.inProgress)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            showsPlaylistFileImporter = true
+                        } label: {
+                            Label("Import a Playlist File", systemImage: "doc.text")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .osGlassButton()
+                        .controlSize(.small)
+                        .accessibilityHint("Import the full playlist from a file instead")
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
@@ -409,6 +462,15 @@ struct OSSLinkURLView: View {
         .osGlassCard()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(previewAccessibilityLabel(summary))
+    }
+
+    /**
+     * The Spotify embed page lists at most 100 tracks, so a preview that read exactly 100
+     * may be incomplete. Apple Music states its total on the page, so its partial state is
+     * known only at retrieval and is surfaced by the transfer result, not the preview.
+     */
+    private func isPossiblyTruncatedPreview(_ summary: OpenSharePlaylistSummary) -> Bool {
+        summary.source.provider == .spotify && summary.trackCount == SpotifyEmbedProvider.embedTrackLimit
     }
 
     private func previewAccessibilityLabel(_ summary: OpenSharePlaylistSummary) -> String {
@@ -471,6 +533,7 @@ struct OSSLinkURLView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Error: \(error)")
+                importFileButton
             }
             Button {
                 focus = nil

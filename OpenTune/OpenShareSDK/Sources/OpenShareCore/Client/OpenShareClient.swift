@@ -23,7 +23,7 @@ public final class OpenShareClient: Sendable {
 
     /**
      * - Parameters:
-     *   - providers: Source providers, e.g. `SpotifyProvider` and (from `OpenShareApple`) `AppleMusicProvider`.
+     *   - providers: Source providers, e.g. `SpotifyEmbedProvider` and `AppleMusicPageProvider`.
      *   - storage: Where documents, checkpoints and history live. Defaults to `Application Support/OpenShare`.
      *   - urlSession: For short-link expansion and artwork downloads; nil uses an ephemeral session.
      */

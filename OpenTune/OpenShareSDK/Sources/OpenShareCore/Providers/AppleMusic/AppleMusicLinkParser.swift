@@ -5,7 +5,8 @@ import Foundation
  * `/{storefront}/playlist/{slug}/pl.{id}`, `/{storefront}/playlist/pl.{id}`,
  * `/library/playlist/p.{id}` (the signed-in user's own library) and
  * `/{storefront}/album/{slug}/{id}`. Songs, artists, stations and the like are rejected.
- * Foundation-only, so it also runs on Linux; MusicKit retrieval lives in `OpenShareApple`.
+ * Foundation-only, so it also runs on Linux; Apple Music retrieval is page-based
+ * (`AppleMusicPageProvider`), not MusicKit.
  */
 public enum AppleMusicLinkParser {
     /** Hosts Apple Music links are served from. */

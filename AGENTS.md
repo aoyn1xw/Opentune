@@ -47,4 +47,4 @@
   OpenShare adapter alike.
 - Only `TransferEngine` mutates an `OpenShareTransferSession`; a track is Done only after the destination accepted
   its insertion. Session and document models change additively, like the library.
-- Spotify in OpenShare uses the same `SPOTIFY_*` build settings; Apple Music needs the MusicKit App Service.
+- Spotify and Apple Music in OpenShare need no credentials: the providers read the public playlist pages (see OpenShareSDK `ProviderLimitations.md`). The `SPOTIFY_*` build settings and the MusicKit App Service are no longer used by the transfer flow and can be removed.

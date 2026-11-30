@@ -1,6 +1,5 @@
 import Foundation
 import OpenShare
-import OpenShareApple
 import OpenTuneCore
 import SwiftUI
 
@@ -32,14 +31,11 @@ final class OpenShareCenter: ObservableObject {
 
     init(library: Library) {
         self.library = library
-        var providers: [any OpenShareProvider] = [AppleMusicProvider()]
-        // Spotify needs the build's own client id (see AGENTS.md); without one the provider isn't registered,
-        // so it is never advertised as supported.
-        let spotify = SpotifyConfiguration(infoDictionary: Bundle.main.infoDictionary)
-        if spotify.isEnabled, let clientID = spotify.clientID, let redirectURI = spotify.redirectURI {
-            let configuration = OpenShareSpotifyConfiguration(clientID: clientID, redirectURI: redirectURI)
-            if configuration.isValid { providers.insert(SpotifyProvider(configuration: configuration), at: 0) }
-        }
+        // Credential-free providers, registered by default: a pasted URL is read from the
+        // provider's own public page — no client id, developer token, entitlement or user
+        // sign-in for either provider. The SDK turns the URL into a file; the app searches
+        // its catalog for every song in the file and creates the playlist.
+        let providers: [any OpenShareProvider] = [SpotifyEmbedProvider(), AppleMusicPageProvider()]
         configuration = OpenShareConfiguration(
             destination: OpenTuneDestinationAdapter(library: library),
             providers: providers,
@@ -59,12 +55,15 @@ final class OpenShareCenter: ObservableObject {
         presentation = Presentation(source: source)
     }
 
-    /** An `.openshare` file opened from Files or a share sheet: copied into OpenShare's working folder, then presented. */
+    /** A playlist file opened from Files or a share sheet: copied into OpenShare's working folder, then presented. */
     func open(file url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let directory = configuration.storage.temporaryDirectory
-        let local = directory.appendingPathComponent("\(UUID().uuidString).\(OpenShareDocument.fileExtension)")
+        // Keep the file's own extension: format detection is content-driven, but the
+        // extension is the tiebreaker, so a .json/.csv/.xml file must stay one.
+        let ext = url.pathExtension.isEmpty ? OpenShareDocument.fileExtension : url.pathExtension
+        let local = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: url, to: local)

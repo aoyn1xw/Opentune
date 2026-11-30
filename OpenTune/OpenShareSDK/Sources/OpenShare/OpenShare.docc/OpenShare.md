@@ -33,8 +33,8 @@ struct LibraryScreen: View {
 ```
 
 The `OpenShare` module re-exports `OpenShareCore`, which holds the models, providers, file
-formats, matching and ``OpenShareClient``. Apple Music support is in the separate `OpenShareApple`
-module (`AppleMusicProvider`).
+formats, matching and ``OpenShareClient``. Apple Music is served by `AppleMusicPageProvider`
+in the `OpenShare` module; the `OpenShareApple` module is an empty stub.
 
 Longer guides are in the package's `Documentation` folder: installation, configuration, file
 formats, provider authorization, error handling, privacy and security, platform compatibility,

@@ -19,12 +19,13 @@ new playlist. **Neither the user nor the developer supplies an API key, an Apple
 JWT, an entitlement or a client id for this flow.** That is the standing requirement, and
 it is what this page measures the providers against.
 
-The credential-free URL-to-file mechanism is under active implementation. It does not
-exist yet, and this page does not claim it works. Until it lands, the providers behave
-as documented in [Provider authorization](ProviderAuthorization.md): Spotify needs the
-developer's own client id plus user sign-in, and Apple Music needs the MusicKit App
-Service plus the user's permission. Those sections are the current behavior; this page is
-the investigation record and the target state.
+The credential-free URL-to-file mechanism is implemented: `SpotifyEmbedProvider` reads
+the public Spotify embed page (at most 100 tracks) and `AppleMusicPageProvider` reads the
+public Apple Music playlist page (tracklist + "N Songs" total, enriched by the keyless
+iTunes Search API). No API key, JWT, entitlement or client id is needed. The OAuth and
+MusicKit providers that used to serve these sources were removed in the same change; the
+[Provider authorization](ProviderAuthorization.md) page describes the old flow and is
+kept as a record of what was removed.
 
 ## Spotify: what is public without authorization
 
@@ -36,15 +37,19 @@ Almost nothing useful for a transfer:
 - **No tracklist without a token.** The Web API serves a playlist's tracks only to a
   signed-in user who owns or collaborates on it. Anyone else gets 403
   (`OpenShareError.privateOrInaccessible`). A public link is not access.
-- **Embed pages are not a source.** The tracklist is not scraped from the Spotify web
-  player or embed page, and no token is extracted from page data. That route is
-  forbidden by the SDK's own rules and is not pursued.
+- **Embed pages are the source.** `SpotifyEmbedProvider` reads the server-rendered embed
+  page (`open.spotify.com/embed/playlist/{id}`) plus oEmbed for title and cover. The main
+  `open.spotify.com` page is not used (it needs a session token). No token is extracted
+  from page data. The embed page lists at most 100 tracks and states no total, so a
+  retrieval that reads exactly 100 is reported as possibly truncated.
 
-## Spotify: what authorization actually gets you
+## Spotify: what authorization used to get you
 
-Even with a signed-in user, the Web API has narrowed sharply since early 2026 (verified
-against Spotify's developer documentation; the findings are recorded as comments in
-`Sources/OpenShareCore/Providers/Spotify/SpotifyWebAPI.swift`):
+This section is a record of the removed Web API route, kept because it explains why the
+SDK does not use it. The OAuth provider (`SpotifyProvider`, `SpotifyWebAPI.swift` and
+the rest of the old Spotify stack) was removed 2026-11-30 in favor of the credential-free
+embed-page provider. With a signed-in user, the Web API had narrowed sharply since early
+2026 (verified against Spotify's developer documentation at the time):
 
 - **Owner or collaborator only.** `GET /v1/playlists/{id}/items` returns tracks only for
   playlists the current user owns or collaborates on; otherwise 403.
@@ -65,44 +70,43 @@ against Spotify's developer documentation; the findings are recorded as comments
 - **Quota is counted per developer account**, and exceeding it returns 429 with reason
   `QUOTA_EXCEEDED`.
 
-The practical consequence: a developer client id plus user sign-in transfers only the
-signing-in user's own and collaborated playlists, and only for at most 5 allowlisted
-users per app in development mode. It does not transfer an arbitrary public Spotify link.
+The practical consequence, which is why the route was abandoned: a developer client id
+plus user sign-in transferred only the signing-in user's own and collaborated playlists,
+and only for at most 5 allowlisted users per app in development mode. It did not transfer
+an arbitrary public Spotify link. The embed-page provider does, for public playlists, at
+the cost of the 100-track cap and no stated total.
 
 ## Apple Music: what is public without authorization
 
-Nothing:
+The public playlist page, not an endpoint:
 
 - **No public playlist endpoint exists.** Apple exposes no unauthenticated endpoint that
   returns a playlist's tracklist, and no public metadata endpoint comparable to Spotify's
-  oEmbed.
-- **MusicKit is the only route, and it is not credential-free.** Catalog and library
-  playlists are read through MusicKit, which needs the MusicKit App Service enabled for
-  the app's bundle identifier (a developer-side setup), the `NSAppleMusicUsageDescription`
-  usage description, and the user's permission — gated on `.authorized` even for public
-  catalog playlists. Without permission the provider reports that authorization is
-  required; without the App Service it reports that the service must be enabled.
+  oEmbed. `AppleMusicPageProvider` reads the playlist page itself: the tracklist from the
+  page payload (JSON-LD, falling back to the server-data blob) and the total from the
+  page's "N Songs" text, enriched per track by the keyless iTunes Search API (album,
+  exact duration, explicitness). Page parsing, not a supported API.
 - **Library playlists are owner-only.** A library link (`p.…`) works only for the account
-  whose library it came from.
+  whose library it came from, so the provider rejects it as private or inaccessible.
+  There is no way to read another user's library playlist without their sign-in, and the
+  SDK does not attempt one.
 
 ## Completeness limits
 
 Even when a provider does return a tracklist, completeness is not always verifiable:
 
-- **Spotify reports a total; the SDK does not check it.** The reported total is captured
-  during retrieval (`reportedTotal`) but never persisted or compared against what was
-  retrieved, and the transfer result has no reported-count field. A source that returned
-  fewer tracks than it reported is currently reported as a complete success. The skipped
-  counts (`skippedEpisodes`, `skippedUnavailable`) are written to the playlist metadata
-  but never read back, so tracks lost to skipping are not surfaced either. Both are
-  under remediation.
-- **Apple Music reports no total for playlists.** `summary()` returns a nil track count
-  for playlists (Apple Music reports counts for albums only), so there is nothing to
-  compare the retrieved tracklist against. Completeness of an Apple Music playlist
-  transfer is unverifiable by construction.
+- **Spotify states no total, and caps at 100 tracks.** The embed page lists at most 100
+  tracks and states no total, so a retrieval that reads exactly 100 is flagged
+  `possiblyTruncated` and the transfer ends as completed-with-errors with the message
+  "100 songs were retrieved — this playlist may contain more." The skipped counts
+  (`skippedEpisodes`, `skippedUnavailable`) are written to the playlist metadata and read
+  back into the session, so tracks lost to skipping count against the reported total.
+- **Apple Music states a total, and the SDK checks it.** The page's "N Songs" total is
+  parsed into `expectedTotal` and compared against what was retrieved; a shortfall ends
+  the transfer as completed-with-errors, never as a complete success.
 - **Both providers cap at 20 000 tracks.** `OpenShareLimits.maxTracksPerPlaylist` is
-  20 000. The import path rejects a larger playlist; the transfer path currently
-  truncates it silently and reports success. That inconsistency is under remediation.
+  20 000. A larger playlist is truncated to 20 000 and the dropped count is recorded and
+  reported, so the transfer ends as completed-with-errors, not success.
 - **Catalogs differ by region.** An Apple Music item may not exist in the user's
   storefront, and a Spotify track may be unavailable in the user's market. A track the
   source lists but the destination catalog does not carry is a failed track, not a
@@ -110,8 +114,8 @@ Even when a provider does return a tracklist, completeness is not always verifia
 
 ## The file-import fallback
 
-Because no provider can be relied on for an arbitrary public link, the SDK's working
-fallback is files. It exists and works today:
+When a provider cannot retrieve a link — private, deleted, region-locked, or the page
+layout changed — the fallback is files. It exists and works today:
 
 - `OpenShareClient.readAll` reads a playlist file (`.openshare`, `.plist`, `.xml`,
   `.csv`, `.json` and the other formats in [File formats](FileFormats.md)) into a
@@ -125,18 +129,46 @@ fallback is files. It exists and works today:
   still transfers; matching falls back to title, artist and version (see
   [Track verification](TrackVerification.md)).
 
-What is missing is reachability: the fallback is not offered in the link screen's
-interface at the point where a URL retrieval fails, so a user whose link cannot be
-retrieved has to discover file import on their own. That is under remediation, and it is
-the bridge to the credential-free URL-to-file flow: the same file the fallback reads is
-what the URL-to-file mechanism will produce.
+File import is offered in the link screen itself: an "Import a Playlist File" button sits
+under the URL field, appears in the unavailable-preview when a link cannot transfer, and
+appears under a retrieval error. It accepts playlist files (`.openshare`, `.json`,
+`.plist`, `.xml`, `.csv`, `.txt`, `.m3u`, `.xspf` and the other formats in
+[File formats](FileFormats.md)), including a Spotify account-data export
+(`PlaylistN.json`) or an Apple Music XML export.
 
 ## What was deliberately not done
 
-- No scraping of Spotify or Apple Music web pages, embed players or private APIs.
+- No scraping of private APIs. The providers read the public pages the services serve
+  to any browser (Spotify embed page, Apple Music playlist page) and the keyless iTunes
+  Search API — page parsing, not a supported API, and either provider can change its
+  markup without notice. When a page stops parsing, the transfer fails loudly with a
+  file-import fallback instead of silently returning a partial list.
 - No extraction of tokens from page data, embed payloads or private client calls.
 - No impersonation of a first-party client and no bypass of authorization or rate
   limits. Rate limits are honored (`Retry-After`, bounded retries, at most 2 concurrent
   Spotify requests).
-- No client secret anywhere in the SDK; Spotify uses Authorization Code + PKCE only,
-  and Apple Music keeps no tokens at all — the system holds the MusicKit permission.
+- No client secret anywhere in the SDK, and no API key, JWT, entitlement or client id
+  is needed for the transfer flow at all.
+
+## Open verification items (Mac gate)
+
+The credential-free URL-to-file providers (`SpotifyEmbedProvider`,
+`AppleMusicPageProvider`) were built and tested against the pages' rendered text as
+observed from this VM; raw HTML could not be inspected here, so the following need
+checking on a Mac against the live pages before the URL-to-file flow is called done:
+
+1. **Spotify embed page:** does the raw HTML carry a total track count, album names,
+   or more than 100 tracks in an embedded payload? The provider treats exactly 100
+   read tracks as "may contain more".
+2. **Apple Music page:** which payload carries the full tracklist — the JSON-LD
+   MusicPlaylist block or the serialized server-data blob? Is the "N Songs" total
+   reliably parseable from the meta description?
+3. **Apple Music embed (`embed.music.apple.com`):** truly unusable, or merely
+   uncrawlable? The provider reads the canonical `music.apple.com` page either way.
+
+The removal greps were done during the provider replacement: the SDK's
+`OpenShareCredentialStore` has no remaining production consumer (only its own security
+tests), and nothing in the app uses MusicKit for playback (playback is
+YouTube/Innertube-based), so the MusicKit App Service, developer token and
+`NSAppleMusicUsageDescription` for this flow can be dropped from the Xcode project —
+that removal itself is a Mac-gate step, listed in the §32 report.

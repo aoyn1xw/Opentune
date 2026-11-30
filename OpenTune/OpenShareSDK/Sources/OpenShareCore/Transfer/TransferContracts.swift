@@ -335,10 +335,12 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
     public package(set) var truncatedTrackCount: Int = 0
     /** True when the final check against the destination couldn't run, so Done states are unconfirmed. */
     public package(set) var reconciliationUnverified: Bool = false
+    /** True when the provider stopped at its own page limit (Spotify's 100-track embed cap) without stating a total, so the true size is unknown. */
+    public package(set) var possiblyTruncated: Bool = false
 
-    /** True when the source held more than was retrieved: the provider reported a larger total, or the track cap dropped some. */
+    /** True when the source held more than was retrieved: the provider reported a larger total, the track cap dropped some, or the provider stopped at its own page limit. */
     public var retrievalIncomplete: Bool {
-        if truncatedTrackCount > 0 { return true }
+        if possiblyTruncated || truncatedTrackCount > 0 { return true }
         guard let reported = reportedTotalTracks else { return false }
         return reported > items.count + skippedEpisodeCount + skippedUnavailableCount
     }
@@ -364,6 +366,49 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
         self.activeDuration = 0
         self.completionDelivered = false
         self.retryCount = 0
+    }
+
+    /**
+     * Lenient decoding: the checkpoint on disk predates fields added later
+     * (`reportedTotalTracks`, the skipped/truncated counts, `reconciliationUnverified`,
+     * `possiblyTruncated`), and a missing key must fall back to its default instead of
+     * failing the whole session — the store drops a session it cannot decode. New fields
+     * on this type always get a `decodeIfPresent` line here, never a bare `decode`.
+     */
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        status = try container.decode(OpenShareTransferStatus.self, forKey: .status)
+        stage = try container.decode(OpenShareTransferStage.self, forKey: .stage)
+        sourceURL = try container.decodeIfPresent(URL.self, forKey: .sourceURL)
+        reference = try container.decodeIfPresent(OpenSharePlaylistReference.self, forKey: .reference)
+        provider = try container.decode(OpenShareProviderID.self, forKey: .provider)
+        destination = try container.decode(OpenShareDestinationIdentity.self, forKey: .destination)
+        options = try container.decode(OpenShareTransferOptions.self, forKey: .options)
+        customName = try container.decodeIfPresent(String.self, forKey: .customName)
+        artworkSelection = try container.decode(OpenShareArtworkSelection.self, forKey: .artworkSelection)
+        playlistTitle = try container.decodeIfPresent(String.self, forKey: .playlistTitle)
+        playlistDescription = try container.decodeIfPresent(String.self, forKey: .playlistDescription)
+        playlistArtwork = try container.decodeIfPresent(OpenShareArtwork.self, forKey: .playlistArtwork)
+        source = try container.decodeIfPresent(OpenShareSource.self, forKey: .source)
+        documentFileName = try container.decodeIfPresent(String.self, forKey: .documentFileName)
+        items = try container.decodeIfPresent([OpenShareTransferItem].self, forKey: .items) ?? []
+        destinationPlaylist = try container.decodeIfPresent(OpenShareDestinationPlaylist.self, forKey: .destinationPlaylist)
+        playlistIDsBeforeCreation = try container.decodeIfPresent([String].self, forKey: .playlistIDsBeforeCreation)
+        attemptedPlaylistName = try container.decodeIfPresent(String.self, forKey: .attemptedPlaylistName)
+        failureMessage = try container.decodeIfPresent(String.self, forKey: .failureMessage)
+        activeDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .activeDuration) ?? 0
+        completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
+        completionDelivered = try container.decodeIfPresent(Bool.self, forKey: .completionDelivered) ?? false
+        retryCount = try container.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
+        reportedTotalTracks = try container.decodeIfPresent(Int.self, forKey: .reportedTotalTracks)
+        skippedEpisodeCount = try container.decodeIfPresent(Int.self, forKey: .skippedEpisodeCount) ?? 0
+        skippedUnavailableCount = try container.decodeIfPresent(Int.self, forKey: .skippedUnavailableCount) ?? 0
+        truncatedTrackCount = try container.decodeIfPresent(Int.self, forKey: .truncatedTrackCount) ?? 0
+        reconciliationUnverified = try container.decodeIfPresent(Bool.self, forKey: .reconciliationUnverified) ?? false
+        possiblyTruncated = try container.decodeIfPresent(Bool.self, forKey: .possiblyTruncated) ?? false
     }
 
     public var counts: OpenShareTransferCounts { OpenShareTransferCounts(items: items) }
@@ -435,6 +480,8 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
     public var skippedUnavailableCount: Int
     /** True when the source playlist held more than the transfer retrieved. */
     public var retrievalIncomplete: Bool
+    /** True when the provider stopped at its own page limit without stating a total, so the true size is unknown. */
+    public var possiblyTruncated: Bool
     /** True when the final check against the destination couldn't run, so Done states are unconfirmed. */
     public var reconciliationUnverified: Bool
     public var transferredTracks: [OpenShareTransferredTrack]
@@ -457,7 +504,8 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
         failedTracks: [OpenShareFailedTrack], skippedTrackCount: Int, documentURL: URL?, duration: TimeInterval,
         completedAt: Date, failureMessage: String?, revision: Int,
         reportedTotalTracks: Int? = nil, truncatedTrackCount: Int = 0, skippedEpisodeCount: Int = 0,
-        skippedUnavailableCount: Int = 0, retrievalIncomplete: Bool = false, reconciliationUnverified: Bool = false
+        skippedUnavailableCount: Int = 0, retrievalIncomplete: Bool = false, reconciliationUnverified: Bool = false,
+        possiblyTruncated: Bool = false
     ) {
         self.transferID = transferID
         self.outcome = outcome
@@ -472,6 +520,7 @@ public struct OpenShareTransferResult: Codable, Hashable, Sendable, Identifiable
         self.skippedUnavailableCount = skippedUnavailableCount
         self.retrievalIncomplete = retrievalIncomplete
         self.reconciliationUnverified = reconciliationUnverified
+        self.possiblyTruncated = possiblyTruncated
         self.transferredTracks = transferredTracks
         self.failedTracks = failedTracks
         self.skippedTrackCount = skippedTrackCount

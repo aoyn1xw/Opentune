@@ -52,10 +52,7 @@ final class OpenSharePlaylistResolverTests: XCTestCase {
     override func setUp() {
         super.setUp()
         ProvidersStubURLProtocol.reset()
-        let configuration = OpenShareSpotifyConfiguration(clientID: "testclientid123", redirectURI: URL(string: "myapp://spotify-auth")!)
-        let spotify = SpotifyProvider(
-            configuration: configuration, credentialStore: OpenShareInMemoryCredentialStore(), session: ProvidersStubURLProtocol.session()
-        )
+        let spotify = SpotifyEmbedProvider(session: ProvidersStubURLProtocol.session())
         registry = OpenShareProviderRegistry(providers: [spotify, AppleMusicLinksOnlyProvider()])
         resolver = OpenSharePlaylistResolver(registry: registry, session: ProvidersStubURLProtocol.session())
     }

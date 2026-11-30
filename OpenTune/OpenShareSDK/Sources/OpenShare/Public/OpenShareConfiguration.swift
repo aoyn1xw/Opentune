@@ -29,7 +29,7 @@ public struct OpenShareTransferCapabilities: OptionSet, Hashable, Sendable {
 public struct OpenShareConfiguration: Sendable {
     /** The application's catalog search, playlist creation and library persistence. Its `identity` names the application in the UI. */
     public var destination: any OpenShareDestination
-    /** Authorized source providers, e.g. `SpotifyProvider(configuration:)` and `AppleMusicProvider()`. */
+    /** Authorized source providers, e.g. `SpotifyEmbedProvider()` and `AppleMusicPageProvider()`. */
     public var providers: [any OpenShareProvider]
     public var options: OpenShareTransferOptions
     public var capabilities: OpenShareTransferCapabilities

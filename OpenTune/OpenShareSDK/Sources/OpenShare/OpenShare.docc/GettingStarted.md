@@ -17,15 +17,15 @@ does not build transfer screens of its own.
 
 ### Add the Package
 
-Add the `OpenShareSDK` package to your project and link the `OpenShare` product. Link
-`OpenShareApple` as well to offer Apple Music as a source. The package supports iOS 16 and
-macOS 13 and later.
+Add the `OpenShareSDK` package to your project and link the `OpenShare` product. Apple
+Music is included in the `OpenShare` product — no second product is needed
+(`OpenShareApple` still exists as an empty stub and can be removed). The package supports
+iOS 16 and macOS 13 and later.
 
 ```swift
 .package(path: "../OpenShareSDK")
 // …
 .product(name: "OpenShare", package: "OpenShareSDK"),
-.product(name: "OpenShareApple", package: "OpenShareSDK"),
 ```
 
 ### Write a Destination Adapter
@@ -74,22 +74,13 @@ a complete in-memory example. See <doc:DestinationAdapters> for the full contrac
 
 ### Build the Configuration
 
-Pass the providers your application is authorized to use. Spotify needs your own Spotify client
-id and redirect URI; Apple Music needs `NSAppleMusicUsageDescription` and the MusicKit App Service
-for your bundle identifier.
+The providers need no credentials: pass `SpotifyEmbedProvider()` and
+`AppleMusicPageProvider()`.
 
 ```swift
 import OpenShare
-import OpenShareApple
 
-var providers: [any OpenShareProvider] = [AppleMusicProvider()]
-let spotify = OpenShareSpotifyConfiguration(
-    clientID: "<your client id>",
-    redirectURI: URL(string: "myapp://spotify-auth")!
-)
-if spotify.isValid {
-    providers.append(SpotifyProvider(configuration: spotify))
-}
+let providers: [any OpenShareProvider] = [SpotifyEmbedProvider(), AppleMusicPageProvider()]
 
 let configuration = OpenShareConfiguration(
     destination: MyDestination(library: .shared),
