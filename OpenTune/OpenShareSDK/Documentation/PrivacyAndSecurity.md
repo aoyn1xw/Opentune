@@ -12,11 +12,10 @@ The SDK makes network requests only for the following purposes.
 
 | Request | Destination | Contents |
 | --- | --- | --- |
-| Spotify sign-in | `accounts.spotify.com` (in the system web authentication sheet, and the token endpoint) | The application's client id, redirect URI, scopes, PKCE challenge and `state`; then the authorization code and code verifier. |
-| Spotify playlist retrieval | `api.spotify.com` | The user's access token, the playlist identifier, and the list of fields to return. |
-| Apple Music retrieval | Apple, through MusicKit | Performed by MusicKit on the SDK's behalf; the SDK passes the playlist or album identifier. |
+| Spotify playlist retrieval | The public embed page (`open.spotify.com/embed/playlist/{id}`) and oEmbed (`open.spotify.com/oembed`) | No credentials; a plain browser request with a browser user agent. The playlist identifier only. |
+| Apple Music retrieval | The public playlist page (`music.apple.com/…`) and the keyless iTunes Search API (`itunes.apple.com/search`) | No credentials. The playlist identifier; per-track search terms (title, artist, album) for enrichment. |
 | Short-link expansion | The short link's host and the hosts it redirects to, restricted to hosts the claiming provider lists | A `HEAD` (or `GET`) request without cookies. Only the `Location` header is read. |
-| Source cover download | The artwork URL the provider returned | A `GET` over https without cookies, credentials or an `Authorization` header. |
+| Source cover download | The artwork URL the provider returned | A `GET` over https without cookies, credentials or an `Authorization` header, only from the artwork hosts (`*.scdn.co`, `*.spotifycdn.com`, `*.mzstatic.com`). |
 | Artwork display in the interface | Artwork URLs from the provider and from the destination's catalog results | https image loads by SwiftUI's `AsyncImage`. |
 | Catalog search | Whatever the host application's adapter contacts | Performed by the application's own code. The SDK passes the query text and the source track to the adapter. |
 
@@ -37,13 +36,15 @@ adapter sends them. Query text is built from track titles and artist names.
 
 ## Credential storage
 
-- Spotify tokens are stored through `OpenShareCredentialStore`. On Apple platforms the default is
-  `OpenShareKeychainCredentialStore`: generic-password Keychain items under the service
-  `org.openshare.sdk.credentials`, accessible after first unlock, this device only
-  (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), never synchronized.
+The built-in providers keep no credentials: they read public pages with plain browser requests,
+so there is nothing to store. `OpenShareCredentialStore` exists for custom providers that need
+sign-in. On Apple platforms the default is `OpenShareKeychainCredentialStore`:
+generic-password Keychain items under the service `org.openshare.sdk.credentials`, accessible
+after first unlock, this device only (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), never
+synchronized.
+
 - Where the Security framework is unavailable (Linux), `OpenShareCredentialStores.platformDefault()`
   returns `OpenShareInMemoryCredentialStore`; credentials are then lost when the process ends.
-- Apple Music has no credentials for the SDK to store.
 - Credentials are never written to `OpenShareStorage`, to `.openshare` documents or to transfer
   checkpoints.
 - Keychain errors report only the status code, never the item's contents.
@@ -51,9 +52,10 @@ adapter sends them. Query text is built from track titles and artist names.
 The adapter's `OpenShareCatalogTrack.payload` **is** persisted in checkpoints and journals. Do not
 put credentials or signed URLs in it.
 
-## PKCE and state validation
+## PKCE and state validation (custom providers only)
 
-Spotify sign-in is OAuth Authorization Code with PKCE (RFC 7636), with no client secret:
+The built-in providers never sign in, so this section applies only to a custom provider that
+implements OAuth Authorization Code with PKCE (RFC 7636), with no client secret:
 
 - The code verifier is 64 characters drawn uniformly from the unreserved set using the system
   random number generator; the challenge is `BASE64URL(SHA256(verifier))` (method S256).
@@ -64,9 +66,9 @@ Spotify sign-in is OAuth Authorization Code with PKCE (RFC 7636), with no client
   redirect, stops the sign-in.
 - Authorization codes and tokens never appear in thrown errors or in descriptions of the internal
   request and token types.
-- Token requests go only to `accounts.spotify.com` and are never retried. API requests carrying
-  the token go only to `api.spotify.com`, including pagination: a `next` page URL that is not
-  https on that host is not followed.
+- Token requests go only to the provider's own token endpoint and are never retried. API requests
+  carrying the token go only to that provider's API host: a `next` page URL that is not https on
+  that host is not followed.
 
 ## URL validation
 
@@ -102,9 +104,11 @@ syntactic: nothing is fetched while the user types.
   default port, without credentials in the URL, to a host in the caller's allow-list. Redirects
   are never followed automatically: a 3xx response is returned to the caller, so an
   `Authorization` header cannot be forwarded to another host.
-- **Downloads** (`OpenShareHTTPClient.fetch(_:maxBytes:)`, used for source covers) are https only,
+- **Downloads** (`OpenShareHTTPClient.fetch(_:maxBytes:allowedHostSuffixes:)`, used for source covers) are https only,
   send no cookies, credentials or `Authorization` header, follow redirects by hand with each hop
-  validated, and return only a 2xx body within the size limit.
+  validated, and return only a 2xx body within the size limit. Every hop must be on an artwork
+  host (`OpenShareArtworkHosts`: `*.scdn.co`, `*.spotifycdn.com`, `*.mzstatic.com`); anything else
+  is refused before it is requested.
 
 ## Timeouts
 
@@ -123,6 +127,7 @@ syntactic: nothing is fetched while the user types.
 | Playlists per file (`maxPlaylistsPerFile`) | 5 000 |
 | Source cover download | 8 MB |
 | Cover file picked from Files | 60 MB before decoding; the result is scaled to at most 1 024 pixels |
+| Cover photo picked from Photos | 60 MB before decoding; the result is scaled to at most 1 024 pixels |
 
 ## Safe XML parsing
 
@@ -151,6 +156,13 @@ Reading a playlist file is parsing, nothing more:
   in an Apple Music library, artwork and source URLs. They are kept as metadata; only http(s)
   URLs are kept as URLs at all, and local paths are dropped.
 - Validation rejects URLs that are not http or https or that contain credentials.
+- Every decoded document is validated, not just `.openshare` ones: structure, URLs and
+  credentials are checked at decode time, and a document that fails is refused. Nesting deeper
+  than 64 levels is refused before parsing.
+- The credential check covers free-text fields as well as metadata keys: a title, description,
+  owner name or metadata value shaped like a credential (a credential key carrying a value, a
+  bearer token, a JWT or a known token prefix) is refused, and the value never appears in the
+  message.
 - Importing a file does not start a transfer on its own; the user starts it from the link screen.
 - The one place where a URL from a file is loaded is artwork display: when a file is opened in the
   official interface, the playlist's and tracks' artwork URLs are shown as images, loaded over
@@ -169,9 +181,13 @@ logger.debug("\(OpenShareLogRedactor.redact(callbackURL))")
 
 `redact(_:)` replaces bearer tokens, `Authorization` header values, and the values of
 `access_token`, `refresh_token`, `id_token`, `token`, `code`, `client_secret`, `code_verifier`,
-`state` and `password` in query strings, form bodies and JSON with
+`state`, `password`, `secret`, `api_key`, `cookie`, `session` and `auth` in query strings, form bodies and JSON with
 `OpenShareLogRedactor.placeholder` (`<redacted>`). The URL overload also removes a user name and
 password. It errs on the side of removing too much.
+
+`OpenShareError.wrap` never echoes an underlying error's text by default — the fallback receives
+a generic message — and only a call site that opts in with `includeUnderlyingDetail: true` gets
+the redacted detail (see [Error handling](ErrorHandling.md)).
 
 `OpenShareError.userMessage` is safe to show and log: it never contains credentials, and messages
 derived from network failures do not echo the underlying error text, which can contain a URL.
@@ -197,6 +213,11 @@ Users and applications can delete what is stored:
 - Signing out of Spotify: `OpenShareClient.signOut(of: .spotify)` removes the stored tokens.
 
 Deleting history never changes playlists in the destination application.
+
+Storage is also capped automatically: at most 200 history entries and 50 finished transfer
+sessions are kept (sessions that can still resume are never pruned), and generated documents and
+picked covers with no session or history entry left are removed when a transfer finishes and
+when a client starts.
 
 ## What access control does not do
 

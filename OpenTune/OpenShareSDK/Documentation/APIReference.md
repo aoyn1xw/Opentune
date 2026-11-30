@@ -44,7 +44,7 @@ Guides: [Configuration](Configuration.md), [Destination adapters](DestinationAda
 - [Providers and authorization](#providers-and-authorization)
 - [Spotify provider](#spotify-provider)
 - [Apple Music (OpenShareCore helpers)](#apple-music-opensharecore-helpers)
-- [Apple Music provider (OpenShareApple module)](#apple-music-provider-openshareapple-module)
+- [Apple Music provider](#apple-music-provider)
 - [Link resolution](#link-resolution)
 - [Serialization, conversion and validation](#serialization-conversion-and-validation)
 - [Format codecs](#format-codecs)
@@ -110,7 +110,7 @@ Everything an application supplies to use OpenShare: its destination adapter, th
 | Declaration | Description |
 | --- | --- |
 | `public var destination: any OpenShareDestination` | The application's catalog search, playlist creation and library persistence. |
-| `public var providers: [any OpenShareProvider]` | Authorized source providers, e.g. `SpotifyProvider(configuration:)` and `AppleMusicProvider()`. |
+| `public var providers: [any OpenShareProvider]` | The source providers, e.g. `SpotifyEmbedProvider()` and `AppleMusicPageProvider()`. |
 | `public var options: OpenShareTransferOptions` | Transfer options for every transfer started from this configuration. |
 | `public var capabilities: OpenShareTransferCapabilities` | Optional parts of the official interface that are enabled. |
 | `public var storage: OpenShareStorage` | Where the SDK keeps documents, checkpoints and history. |
@@ -1210,7 +1210,7 @@ Whether the user must sign in before a provider can return playlists.
 | Declaration | Description |
 | --- | --- |
 | `case none` | No user sign-in is ever needed. |
-| `case required` | Every request needs the user's authorization (e.g. Spotify OAuth, MusicKit permission). |
+| `case required` | Every request needs the user's authorization (e.g. a custom provider's OAuth sign-in or a system permission prompt). |
 
 ### `OpenShareAuthorizationStatus`
 
@@ -1386,168 +1386,90 @@ The providers an `OpenShareClient` can use.
 
 ## Spotify provider
 
-### `SpotifyAuthenticator`
+### `SpotifyEmbedProvider`
 
 ```swift
-public actor SpotifyAuthenticator: OpenShareAuthenticationProvider
+public final class SpotifyEmbedProvider: OpenShareProvider
 ```
 
-Signs a user in to Spotify (Authorization Code with PKCE, no client secret), keeps the tokens in the credential store, and refreshes the access token when it is about to expire — one refresh at a time, shared by concurrent callers.
+Spotify playlists from their public embed page — no client id, no sign-in, no token. Reads
+`https://open.spotify.com/embed/playlist/{id}`, the page Spotify serves to any browser, plus
+its public oEmbed endpoint for the title and cover. The embed page lists at most the first 100
+tracks and no album or ISRC.
 
 | Declaration | Description |
 | --- | --- |
-| `public nonisolated let provider: OpenShareProviderID = .spotify` | `.spotify`. |
-| `public static let manageAccessURLString = SpotifyEndpoints.manageAppsURLString` | Where users remove this app's access to their Spotify account. |
-| `public func status() async -> OpenShareAuthorizationStatus` | `.unavailable` when not configured, otherwise signed in or not. |
-| `public func authorize(using context: any OpenShareAuthorizationContext) async throws` | Runs the sign-in: opens Spotify's authorization page through `context`, validates the callback (redirect URI and `state`), exchanges the code for tokens and stores them. |
-| `public func signOut() async` | Forgets the stored tokens. |
+| `public let id: OpenShareProviderID = .spotify` | `.spotify`. |
+| `public let capabilities: OpenShareProviderCapabilities` | `.publicPlaylists`, `.artwork`, `.explicitFlags`, `.summaries`, `.shortLinks`. |
+| `public let authorizationRequirement: OpenShareAuthorizationRequirement = .none` | No sign-in is ever needed. |
+| `public var urlPatterns: [OpenShareURLPattern]` | From `SpotifyLinkParser.urlPatterns`. |
+| `public init(session: URLSession? = nil)` | Creates the provider; `session` is used for the page and oEmbed requests. |
+| `public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary` | Title, cover and track count from the embed page (oEmbed in parallel for the cover). |
+| `public func playlist(for reference: OpenSharePlaylistReference, progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?) async throws -> OpenSharePlaylist` | The playlist's tracks from the embed page, in order; exactly 100 tracks read means the playlist may contain more. |
 
-### `OpenShareSpotifyConfiguration`
+Protocol requirements implemented (`OpenShareProvider`): `id`, `capabilities`, `authorizationRequirement`, `urlPatterns`, `recognize(_:)`.
+
+### `SpotifyEmbedRetrieval`
 
 ```swift
-public struct OpenShareSpotifyConfiguration: Sendable, Hashable
+public struct SpotifyEmbedRetrieval: Sendable, Hashable
 ```
 
-The host application's Spotify settings.
+What reading a Spotify playlist's public embed page produced. The embed page lists at most
+the first 100 tracks and no album or ISRC; 100 tracks read therefore means "may contain more".
 
 | Declaration | Description |
 | --- | --- |
-| `public var clientID: String` | The app developer's Spotify client id. |
-| `public var redirectURI: URL` | The redirect registered in the Spotify dashboard: a custom scheme (`myapp://spotify-auth`) or an https universal link. |
-| `public var scopes: [String]` | OAuth scopes to request. |
-| `public static let defaultScopes: [String] = ["playlist-read-private", "playlist-read-collaborative"]` | Read-only playlist access. |
-| `public init(clientID: String, redirectURI: URL, scopes: [String] = OpenShareSpotifyConfiguration.defaultScopes)` | Creates an `OpenShareSpotifyConfiguration`. |
-| `public var isValid: Bool` | True when sign-in can work: a client id of ASCII letters and digits, and a redirect the app can receive (a custom scheme or https). |
+| `public var tracks: [OpenShareTrack]` | The tracks read, in order. |
+| `public var title: String` | The playlist title. |
+| `public var artwork: OpenShareArtwork?` | The playlist cover from oEmbed. |
+| `public var possiblyTruncated: Bool` | True when exactly 100 tracks were read: the page may have held more. |
+| `public var expectedTotal: Int?` | A total track count stated on the page, when one was found. |
+| `public init(tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool, expectedTotal: Int? = nil)` | Creates a retrieval. |
 
-### `SpotifyProvider`
+## Apple Music provider
+
+### `AppleMusicPageProvider`
 
 ```swift
-public final class SpotifyProvider: OpenShareProvider
+public final class AppleMusicPageProvider: OpenShareProvider
 ```
 
-Spotify playlists through the official Web API with Authorization Code + PKCE.
+Apple Music playlists and albums from their public page — no developer token, no MusicKit App
+Service, no permission prompt. Reads the playlist page (tracklist from the page payload, total
+from its "N Songs" text) and enriches tracks from the public iTunes Search API (no key).
+Library playlists have no public page and are rejected.
 
 | Declaration | Description |
 | --- | --- |
-| `public let configuration: OpenShareSpotifyConfiguration` | The settings this provider was created with. |
-| `public let spotifyAuthenticator: SpotifyAuthenticator` | The sign-in and token keeper, also available as `authenticator`. |
-| `public convenience init(configuration: OpenShareSpotifyConfiguration, credentialStore: any OpenShareCredentialStore = OpenShareCredentialStores.platformDefault(), session: URLSession = .shared)` | `configuration` carries the app developer's own client id and redirect URI; tokens are kept in `credentialStore` (the Keychain by default). |
-| `public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary` | GET /v1/playlists/{id}: title, description, largest image, owner and the track count Spotify reports. |
-| `public func playlist(for reference: OpenSharePlaylistReference, progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?) async throws -> OpenSharePlaylist` | The playlist's metadata and every track, following pagination (50 per page) to the end, up to `OpenShareLimits.maxTracksPerPlaylist`. |
+| `public let id: OpenShareProviderID = .appleMusic` | `.appleMusic`. |
+| `public let capabilities: OpenShareProviderCapabilities` | `.publicPlaylists`, `.albums`, `.artwork`, `.descriptions`, `.explicitFlags`, `.releaseDates`, `.summaries`. |
+| `public let authorizationRequirement: OpenShareAuthorizationRequirement = .none` | No sign-in is ever needed. |
+| `public var urlPatterns: [OpenShareURLPattern]` | The Apple Music URL patterns this provider recognizes. |
+| `public init(session: URLSession? = nil)` | Creates the provider; `session` is used for the page and enrichment requests. |
+| `public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary` | Title, description, cover and track count from the page (no enrichment for a preview). |
+| `public func playlist(for reference: OpenSharePlaylistReference, progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?) async throws -> OpenSharePlaylist` | The playlist's tracks from the page, enriched from iTunes Search, in order. |
 
-Protocol requirements implemented (`OpenShareProvider`): `id`, `capabilities`, `authorizationRequirement`, `urlPatterns`, `authenticator`, `recognize(_:)`.
+Protocol requirements implemented (`OpenShareProvider`): `id`, `capabilities`, `authorizationRequirement`, `urlPatterns`, `recognize(_:)`.
 
-## Apple Music (`OpenShareCore` helpers)
-
-### `AppleMusicLinkParser`
+### `AppleMusicPageRetrieval`
 
 ```swift
-public enum AppleMusicLinkParser
+public struct AppleMusicPageRetrieval: Sendable, Hashable
 ```
 
-Apple Music links, read syntactically (nothing is fetched).
+What reading an Apple Music playlist's public page produced. The page states its own total
+("N Songs" in the description), so `expectedTotal` is usually known and `isPartial` is exact.
 
 | Declaration | Description |
 | --- | --- |
-| `public static let hosts: [String] = ["music.apple.com", "embed.music.apple.com", "geo.music.apple.com", "itunes.apple.com"]` | Hosts Apple Music links are served from. |
-| `public static let urlPatterns: [OpenShareURLPattern] = […]` | Link shapes for "supported links" UI. |
-| `public static func recognize(_ input: String) -> OpenShareLinkRecognition` | Classifies `input`: an Apple Music playlist, library playlist or album; a rejected Apple Music link; or not Apple Music at all. |
-| `public static func isCatalogPlaylistID(_ text: String) -> Bool` | "pl." followed by 1–64 of [A-Za-z0-9-] (public user playlists are "pl.u-…"). |
-| `public static func isLibraryPlaylistID(_ text: String) -> Bool` | "p." followed by 1–64 of [A-Za-z0-9-]: a playlist in someone's own library. |
-| `public static func isNumericID(_ text: String) -> Bool` | 1–20 decimal digits: a catalog album or song id. |
-
-### `AppleMusicContentRating`
-
-```swift
-public enum AppleMusicContentRating: String, Codable, Hashable, Sendable
-```
-
-Apple Music's content advisory for a song or music video.
-
-| Declaration | Description |
-| --- | --- |
-| `case clean` | Marked clean. |
-| `case explicit` | Marked explicit. |
-
-### `AppleMusicTrackRecord`
-
-```swift
-public struct AppleMusicTrackRecord: Sendable, Hashable
-```
-
-One playlist or album track as MusicKit reported it: a MusicKit-independent mirror, so the mapping into `OpenShareTrack` can be tested without MusicKit (and on Linux).
-
-| Declaration | Description |
-| --- | --- |
-| `public var id: String` | The MusicKit item id: a catalog id ("1440857781") or a library id ("i.ABCD…"). |
-| `public var title: String` | The track title. |
-| `public var artistName: String` | The combined artist credit, e.g. "A, B & C". |
-| `public var albumTitle: String?` | The album title. |
-| `public var durationSeconds: Double?` | Duration in seconds. |
-| `public var isrc: String?` | The ISRC as MusicKit reported it. |
-| `public var releaseDate: Date?` | The release date. |
-| `public var contentRating: AppleMusicContentRating?` | The content advisory. |
-| `public var url: URL?` | The track's web URL. |
-| `public var discNumber: Int?` | Disc number. |
-| `public var trackNumber: Int?` | Track number. |
-| `public var artwork: OpenShareArtwork?` | Artwork reference. |
-| `public var catalogID: String?` | The catalog id of a library item, when MusicKit exposed one. |
-| `public init(id: String, title: String, artistName: String, albumTitle: String? = nil, durationSeconds: Double? = nil, isrc: String? = nil, releaseDate: Date? = nil, contentRating: AppleMusicContentRating? = nil, url: URL? = nil, discNumber: Int? = nil, trackNumber: Int? = nil, artwork: OpenShareArtwork? = nil, catalogID: String? = nil)` | Creates an `AppleMusicTrackRecord`. |
-| `public var resolvedCatalogID: String?` | The Apple Music catalog id. |
-
-### `AppleMusicNormalizer`
-
-```swift
-public enum AppleMusicNormalizer
-```
-
-The rules that turn Apple Music metadata into OpenShare models.
-
-| Declaration | Description |
-| --- | --- |
-| `public static let libraryIDKey = "appleMusicLibraryID"` | `OpenShareTrack.metadata` key holding a personal-library id, which only means something on that account. |
-| `public static func isCatalogID(_ id: String) -> Bool` | Catalog ids are decimal numbers; library ids look like "i.…", "l.…" or "p.…". |
-| `public static func track(_ record: AppleMusicTrackRecord, position: Int) -> OpenShareTrack` | The `OpenShareTrack` for `record` at 0-based `position`. |
-| `public static func tracks(_ records: [AppleMusicTrackRecord]) -> [OpenShareTrack]` | Tracks for `records` in order, positions 0…, capped at `OpenShareLimits.maxTracksPerPlaylist`. |
-| `public static func splitArtistName(_ raw: String) -> [String]` | Apple Music's combined artist credit as separate artists. |
-| `public static func formatReleaseDate(_ date: Date) -> String` | "2011-01-21": the day in UTC, which is how Apple Music publishes release dates. |
-| `public static func normalizedISRC(_ raw: String?) -> String?` | "us-rc1-76-07839" → "USRC17607839"; nil unless it is 12 alphanumerics in ISRC shape. |
-| `public static func nonEmpty(_ text: String?) -> String?` | Trimmed text, or nil when nothing is left. |
-
-## Apple Music provider (`OpenShareApple` module)
-
-### `MusicKitAuthenticator`
-
-```swift
-public struct MusicKitAuthenticator: OpenShareAuthenticationProvider
-```
-
-Apple Music access through MusicKit's permission prompt.
-
-| Declaration | Description |
-| --- | --- |
-| `public let provider: OpenShareProviderID = .appleMusic` | `.appleMusic`. |
-| `public init()` | Creates the authenticator. |
-| `public func status() async -> OpenShareAuthorizationStatus` | Maps `MusicAuthorization.currentStatus` to an authorization status. |
-| `public func authorize(using context: any OpenShareAuthorizationContext) async throws` | Shows the system's Apple Music permission prompt; `context` isn't used. |
-| `public func signOut() async` | Does nothing: MusicKit permission is managed by the user in Settings, not by the app. |
-
-### `AppleMusicProvider`
-
-```swift
-public struct AppleMusicProvider: OpenShareProvider
-```
-
-Apple Music playlists and albums through MusicKit: catalog playlists (`pl.…`), catalog albums, and playlists in the signed-in user's own library (`p.…`, iOS 16 / macOS 14 and later).
-
-| Declaration | Description |
-| --- | --- |
-| `public static let musicKitServiceReason = "Apple Music lookups need the MusicKit App Service enabled for this app's bundle identifier."` | Shown when MusicKit can't get a developer token for this app. |
-| `public init()` | Creates the provider. |
-| `public func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary` | Title, description, artwork and curator without the tracklist. |
-| `public func playlist(for reference: OpenSharePlaylistReference, progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?) async throws -> OpenSharePlaylist` | The playlist or album with every track MusicKit returns, in order, loading batch after batch up to `OpenShareLimits.maxTracksPerPlaylist`. |
-
-Protocol requirements implemented (`OpenShareProvider`): `id`, `capabilities`, `urlPatterns`, `authorizationRequirement`, `authenticator`, `recognize(_:)`.
+| `public var tracks: [OpenShareTrack]` | The tracks read, in order. |
+| `public var title: String` | The playlist title. |
+| `public var description: String?` | The playlist description. |
+| `public var artwork: OpenShareArtwork?` | The playlist cover. |
+| `public var expectedTotal: Int?` | The "N Songs" total the page states; nil when the page states none. |
+| `public var isPartial: Bool` | True when the page states more tracks than were read. |
+| `public init(tracks: [OpenShareTrack], title: String, description: String? = nil, artwork: OpenShareArtwork? = nil, expectedTotal: Int? = nil)` | Creates a retrieval. |
 
 ## Link resolution
 

@@ -27,18 +27,18 @@ and were not built.
 | `OpenShareCore` | Yes | Yes | Written to build (Foundation only, with `FoundationNetworking` and `FoundationXML` imports where needed). Not built or tested here. |
 | `OpenShare` — configuration types (`OpenShareConfiguration`, `OpenShareTransferCapabilities`, `OpenShareTransferSource`) | Yes | Yes | Compiled without SwiftUI; not built or tested here. |
 | `OpenShare` — interface (`OpenShareTransferView`, `OpenShareHistoryView`) | Yes | Yes | No. The interface is inside `#if canImport(SwiftUI)`. |
-| `OpenShareApple` (`AppleMusicProvider`, `MusicKitAuthenticator`) | Yes | Yes | No. The module's contents are inside `#if canImport(MusicKit)`. |
+| `OpenShareApple` | Empty stub; no provider. Apple Music is served by `AppleMusicPageProvider` in `OpenShareCore`. | Yes | Yes | No. The module has no sources that need MusicKit. |
 
 ## Features by platform and version
 
 | Feature | iOS | macOS | Linux |
 | --- | --- | --- | --- |
 | Link detection, short-link expansion, file formats, validation, matching, transfer engine, `OpenShareClient` | 16+ | 13+ | Core only; unverified |
-| Spotify provider (`SpotifyProvider`) | 16+ | 13+ | Core code; sign-in needs a caller-supplied `OpenShareAuthorizationContext`; unverified |
+| Spotify provider (`SpotifyEmbedProvider`) | 16+ | 13+ | Core code; no sign-in; unverified |
 | Web sign-in in the official interface (`ASWebAuthenticationSession`), custom-scheme redirect | 16+ | 13+ | — |
 | Web sign-in with an `https` redirect (https callback) | 17.4+ | 14.4+ | — |
 | Apple Music catalog playlists and albums | 16+ | 13+ | — |
-| Apple Music library playlists (`/library/playlist/p.…`) | 16+ | 14+ | — |
+| Apple Music library playlists (`/library/playlist/p.…`) | Not readable from a link; the provider rejects them (import a file export instead). | Not readable from a link. | — |
 | Keychain credential store (`OpenShareKeychainCredentialStore`) | Yes | Yes | No; `OpenShareInMemoryCredentialStore` is used, so credentials are lost when the process ends |
 | SHA-256 through CryptoKit | Yes | Yes | No; the portable Swift implementation (`OpenShareSHA256.portableHash`) is used |
 | Liquid Glass (`glassEffect`, `GlassEffectContainer`, `.glass` / `.glassProminent` button styles) | 26+ | 26+ | — |
@@ -52,16 +52,13 @@ Notes:
 
 - **https redirects.** With an `https` redirect URI, the official interface passes an https
   callback to `ASWebAuthenticationSession`, which the source does only on iOS 17.4, macOS 14.4 and
-  visionOS 1.1 or later. On earlier systems the sign-in fails with
+  visionOS 1.1 or later. On earlier systems, sign-in with an `https` redirect fails with
   `OpenShareError.invalidState("Signing in with this app's web redirect needs a newer system
-  version.")`. A custom-scheme redirect works on every supported version.
-- **Apple Music library playlists on macOS.** Reading a library playlist is guarded by
-  `#available(macOS 14.0, macCatalyst 17.0, *)`. On macOS 13 the provider reports "Reading
-  playlists from your Apple Music library needs macOS 14 or later."
-- **MusicKit availability.** `AppleMusicProvider` and `MusicKitAuthenticator` are annotated
-  `@available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *)`. MusicKit requests
-  also need the MusicKit App Service for the bundle identifier and the user's permission; see
-  [Provider authorization](ProviderAuthorization.md#apple-music).
+  version.")`. A custom-scheme redirect works on every supported version. This applies only to
+  custom providers that require sign-in; the built-in providers never sign in.
+- **MusicKit is not used.** The SDK reads Apple Music's public playlist page; there is no App
+  Service, no usage description and no permission prompt. `AppleMusicProvider` and
+  `MusicKitAuthenticator` were removed 2026-11-30.
 - **Reduce Motion** disables the symbol animation on every version. **Reduce Transparency**
   replaces glass and materials with opaque backgrounds on every version.
 - **Platforms without `AuthenticationServices`.** Where SwiftUI exists but `AuthenticationServices`

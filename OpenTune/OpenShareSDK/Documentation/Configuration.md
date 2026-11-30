@@ -26,7 +26,7 @@ public struct OpenShareConfiguration: Sendable {
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `destination` | `any OpenShareDestination` | The application's catalog search, playlist creation and persistence. Its `identity.displayName` names the application in the interface, in documents and in reports. |
-| `providers` | `[any OpenShareProvider]` | The source providers this application is authorized to use, for example `SpotifyProvider(configuration:)` and `AppleMusicProvider()`. Only these are offered; the link screen lists their names. |
+| `providers` | `[any OpenShareProvider]` | The source providers this application is authorized to use, for example `SpotifyEmbedProvider()` and `AppleMusicPageProvider()`. Only these are offered; the link screen lists their names. |
 | `options` | `OpenShareTransferOptions` | Matching, naming, artwork, retention and concurrency settings for every transfer started from this configuration. |
 | `capabilities` | `OpenShareTransferCapabilities` | Optional parts of the official interface that can be switched off. |
 | `storage` | `OpenShareStorage` | Where the SDK keeps documents, checkpoints and history. |

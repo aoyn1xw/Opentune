@@ -11,7 +11,7 @@ OpenShareSDK is a Swift package with two library products:
 | Product | Purpose |
 | --- | --- |
 | `OpenShare` | What applications import. Re-exports `OpenShareCore` (models, providers, link resolution, file formats, matching, the transfer state machine, `OpenShareClient`) and, where SwiftUI is available, adds the official interface: `OpenShareTransferView` and `OpenShareHistoryView`. |
-| `OpenShareApple` | Optional. `AppleMusicProvider` and `MusicKitAuthenticator`, which read Apple Music playlists and albums through MusicKit. Compiled only where MusicKit can be imported. |
+| `OpenShareApple` | Empty stub. Kept so existing references still resolve; it contains no provider. Apple Music is served by `AppleMusicPageProvider` in `OpenShare`. |
 
 The application that embeds the SDK is called the *host application* or the *destination*. It is
 the place where the new playlist is created.
@@ -24,8 +24,8 @@ problems. The SDK handles each of them so the host application does not have to:
 - **Understanding links.** Deciding whether a pasted string is a playlist link, which service it
   belongs to, and whether it is safe to open. Short links are expanded without following
   redirects to unknown hosts.
-- **Reading the playlist.** Signing the user in to the source service, paging through the whole
-  tracklist, mapping the service's errors and rate limits.
+- **Reading the playlist.** Reading the playlist from the service's public page — no sign-in,
+  no credentials — mapping the service's errors and rate limits.
 - **A portable representation.** Every retrieved playlist is written as an `.openshare` document:
   versioned JSON that carries the playlist metadata and nothing else (no credentials, no audio).
 - **Matching.** Finding, for each source track, the right track in the host application's catalog,
@@ -43,14 +43,15 @@ problems. The SDK handles each of them so the host application does not have to:
 
 | Provider | How it is accessed | Authorization |
 | --- | --- | --- |
-| Spotify | Spotify Web API (`SpotifyProvider`, in `OpenShareCore`) | OAuth Authorization Code with PKCE. The application developer registers a Spotify app and supplies its client id and redirect URI. |
-| Apple Music | MusicKit (`AppleMusicProvider`, in `OpenShareApple`) | The system's Apple Music permission prompt. The app needs `NSAppleMusicUsageDescription` and the MusicKit App Service. |
+| Spotify | Public embed page (`SpotifyEmbedProvider`, in `OpenShareCore`) | None — no client id, no sign-in, no token. The embed page lists at most the first 100 tracks. |
+| Apple Music | Public playlist page (`AppleMusicPageProvider`, in `OpenShareCore`), enriched by the keyless iTunes Search API | None — no token, no permission prompt, no MusicKit App Service, no usage description. |
 
 No other provider is implemented. `OpenShareProvider` is a public protocol; an application can
 implement and register its own provider. See [Provider authorization](ProviderAuthorization.md).
 
 A provider is available in an application only when the application passes it in
-`OpenShareConfiguration.providers`. The SDK ships no client ids and registers nothing by default.
+`OpenShareConfiguration.providers`. The SDK needs no credentials and registers nothing by default;
+OpenTune registers both built-in providers.
 
 ## Supported playlist formats
 
@@ -69,10 +70,9 @@ See [File formats](FileFormats.md) for the schema and each format's field covera
    its destination adapter and its providers, and presents `OpenShareTransferView` in a sheet.
 2. **The user pastes a link** (and optionally types a playlist name and picks a cover). The SDK
    validates the link as the user types and shows which provider it belongs to.
-3. **The SDK signs in to the provider when needed.** Spotify opens the system web authentication
-   sheet; Apple Music shows the system permission prompt.
-4. **The SDK retrieves the playlist** with its complete accessible tracklist from the provider's
-   API.
+3. **No sign-in is needed for the built-in providers.** (A custom provider that requires
+   authorization signs in here; see [Provider authorization](ProviderAuthorization.md).)
+4. **The SDK reads the playlist** from the provider's public page.
 5. **The SDK writes the `.openshare` document** to its own storage and reads it back. From this
    point the document, not the provider response, is the input of the transfer.
 6. **The SDK searches the host catalog** for every track by calling the adapter's
@@ -100,14 +100,13 @@ Details: [Platform compatibility](PlatformCompatibility.md).
 
 ## Required provider authorization
 
-End users never supply API keys. What is required is:
+End users never supply API keys, and neither does the developer. What is required is nothing
+for the built-in providers:
 
-- **Spotify:** the application developer's own Spotify client id and a redirect URI registered in
-  the Spotify developer dashboard; the user signs in with their Spotify account. Spotify's
-  current rules limit what a third-party app can read (development-mode allowlist, playlists the
-  user owns or collaborates on). A public link does not guarantee API access.
-- **Apple Music:** the user's permission, an `NSAppleMusicUsageDescription` string, and the
-  MusicKit App Service enabled for the app's bundle identifier.
+- **Spotify:** no client id, no sign-in. The embed page lists at most the first 100 tracks and
+  states no total, so a retrieval that reads exactly 100 is reported as possibly truncated.
+- **Apple Music:** no permission, no `NSAppleMusicUsageDescription` string, no MusicKit App
+  Service. Library playlists have no public page and are rejected; import a file export instead.
 - **Files:** no authorization.
 
 See [Provider authorization](ProviderAuthorization.md) for the exact rules as recorded in the

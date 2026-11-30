@@ -14,8 +14,8 @@ Related pages: [Error handling](ErrorHandling.md), [Provider authorization](Prov
 provider handles its host. Either the service is not supported, or its provider was not passed in
 `OpenShareConfiguration.providers`.
 
-**Fix.** Check the providers array. For Spotify, confirm that the provider is actually registered:
-OpenTune registers `SpotifyProvider` only when a valid client id is configured. The link screen's
+**Fix.** Check the providers array. OpenTune registers both built-in providers
+(`SpotifyEmbedProvider`, `AppleMusicPageProvider`) by default. The link screen's
 caption ("Supports … playlist links.") lists what is registered.
 
 ### "Only secure (https) links are accepted."
@@ -35,13 +35,13 @@ sentence with a link in it.
 ### "That's a link to an album on Spotify, not a playlist. In Spotify, use Share › Copy link to playlist."
 
 **Cause.** `OpenShareError.notAPlaylist`: Spotify album, track, artist, show and episode links are
-not playlists. `SpotifyProvider` does not transfer albums.
+not playlists. `SpotifyEmbedProvider` does not transfer albums.
 
-**Fix.** Share a playlist. (Apple Music album links are supported by `AppleMusicProvider`.)
+**Fix.** Share a playlist. (Apple Music album links are supported by `AppleMusicPageProvider`.)
 
 ### "Spotify's Liked Songs can't be opened from a link. Add the songs to a playlist in Spotify and share that instead."
 
-**Cause.** Liked Songs is not a playlist the Web API serves by link.
+**Cause.** Liked Songs has no public page the embed provider can read.
 
 **Fix.** Copy the songs to a playlist in Spotify, or import `YourLibrary.json` from a Spotify
 account data export (it becomes a "Liked Songs" playlist).
@@ -66,102 +66,46 @@ link.
 
 ## Spotify
 
-### "Spotify sign-in isn't set up in this app. You can import a Spotify account data export or a playlist file instead."
-
-**Cause.** `OpenShareSpotifyConfiguration.isValid` is false: the client id is empty or not ASCII
-letters and digits, or the redirect URI is `http`, `localhost` or malformed.
-
-**Fix.** Supply your Spotify app's client id and a custom-scheme or https redirect URI. In
-OpenTune, set the `SPOTIFY_CLIENT_ID`, `SPOTIFY_ACCESS_MODE` and (optionally)
-`SPOTIFY_REDIRECT_URI` build settings.
-
-### HTTP 403: "This app's Spotify access is in development mode, and this Spotify account isn't on the app's allowlist…"
-
-**Cause.** The Spotify app is in development mode and the signed-in account is not one of its
-allowlisted users. Spotify lets such a user log in but answers every API call with 403. The SDK
-reports `OpenShareError.providerUnavailable`; when this happens during sign-in, it also discards
-the new sign-in.
-
-**Fix.** Add the account under the app's users in the Spotify developer dashboard, or obtain
-extended quota for the app. Users can transfer from a Spotify account data export or a playlist
-file meanwhile.
-
 ### HTTP 403: "This Spotify playlist is private or not available to this account."
 
-**Cause.** `OpenShareError.privateOrInaccessible`. Spotify serves a playlist's tracks only to a
-user who owns or collaborates on it. A public link does not guarantee API access.
+**Cause.** `OpenShareError.privateOrInaccessible`. The embed page answers 401/403 for a private
+or deleted playlist. A public link does not guarantee the page is readable.
 
-**Fix.** Sign in with the account that owns the playlist, have the owner add the user as a
-collaborator, or copy the songs into a playlist of the user's own. Otherwise use a file.
+**Fix.** Make the playlist public in Spotify, or import a Spotify account data export or a
+playlist file.
 
-### HTTP 404: "This Spotify playlist (playlists made by Spotify may not be available to third-party apps; …) couldn't be found."
+### HTTP 404: "This Spotify playlist couldn't be found."
 
-**Cause.** `OpenShareError.notFound`. Spotify answers 404 for some editorial and algorithmic
-playlists, which the Web API no longer serves to third-party apps, even though the link opens in
-Spotify. It also answers 404 for playlists that were deleted.
+**Cause.** `OpenShareError.notFound`. The playlist was deleted, or the link is wrong. Playlists
+made by Spotify do render on the embed page, so an editorial or algorithmic playlist is not
+expected to 404 for that reason.
 
-**Fix.** In Spotify, add the songs to a playlist of the user's own and share that, or import a
-Spotify account data export or a playlist file.
-
-### "Spotify sign-in couldn't be verified, so it was stopped for your safety. Please try again."
-
-**Cause.** The sign-in callback did not reach the configured redirect URI, or its `state` was
-missing or different. Usually the redirect URI in the Spotify dashboard and the one in
-`OpenShareSpotifyConfiguration` do not match exactly.
-
-**Fix.** Make the two redirect URIs identical (scheme, host, path).
-
-### "Signing in with this app's web redirect needs a newer system version."
-
-**Cause.** The redirect URI is `https` and the system is older than iOS 17.4 / macOS 14.4.
-
-**Fix.** Use a custom-scheme redirect URI, or raise the deployment target.
+**Fix.** Check the link in Spotify, or import a Spotify account data export or a playlist file.
 
 ### "The service asked to slow down. Try again in N seconds."
 
 **Cause.** `OpenShareError.rateLimited`: Spotify answered 429 with a `Retry-After` longer than
-the SDK waits (30 seconds), or the retries ran out. In development mode this can also be the
-developer account's quota.
+the SDK waits (30 seconds), or the retries ran out.
 
 **Fix.** Wait and retry. From the results screen, **Retry Transfer** starts over from the
 provider.
 
-### "Connect Spotify to continue." after having signed in before
+### "Spotify changed the way its playlist pages are written, so this link can't be read. Import a playlist file instead."
 
-**Cause.** `OpenShareError.authorizationRequired`: the refresh token expired or was revoked, so
-the stored sign-in was discarded.
+**Cause.** `OpenShareError.unsupportedFormat`: the embed page no longer parses as a playlist
+page (Spotify changed its markup), or the rows on it have no durations at all.
 
-**Fix.** Sign in again.
+**Fix.** Import a Spotify account data export or a playlist file. If the page reads again later,
+the link will work; the provider fails loudly rather than returning a partial list.
+
+### "100 songs were retrieved — this playlist may contain more."
+
+**Cause.** Not an error: the transfer completed with errors. The embed page lists at most 100
+tracks and states no total, so a playlist that read exactly 100 may hold more.
+
+**Fix.** Import a Spotify account data export (`PlaylistN.json`) to transfer the whole playlist.
 
 ## Apple Music
-
-### "Apple Music lookups need the MusicKit App Service enabled for this app's bundle identifier."
-
-**Cause.** MusicKit could not obtain a developer token for the app (`developerTokenRequestFailed`,
-or HTTP 401/403 naming the token).
-
-**Fix.** In the Apple Developer account, open the App ID for the bundle identifier and enable
-**MusicKit** under App Services. Make sure the build is signed with that bundle identifier.
-
-### "This app hasn't declared why it needs Apple Music access (NSAppleMusicUsageDescription), so it can't ask for it."
-
-**Cause.** The Info.plist has no `NSAppleMusicUsageDescription`. The SDK refuses to ask for
-permission because the system terminates an app that asks without the key.
-
-**Fix.** Add the key with a sentence that explains the use.
-
-### "Apple Music access is turned off for this app. Turn it on in Settings."
-
-**Cause.** The user denied the permission earlier.
-
-**Fix.** The user enables Media & Apple Music access for the app in Settings. The app cannot ask
-again.
-
-### "Apple Music access is restricted on this device, for example by Screen Time or a device management profile."
-
-**Cause.** MusicKit reports the restricted status.
-
-**Fix.** Outside the app's control; the restriction must be lifted on the device.
 
 ### "This Apple Music playlist (shared from the GB store, whose catalog may differ from yours) couldn't be found."
 
@@ -176,12 +120,12 @@ again.
 **Fix.** Share the playlist publicly from Apple Music (which gives a `pl.u-…` link), or open the
 library link on the owner's device.
 
-### "Sign in to Apple Music in Settings, then try again." / "Open the Music app once and accept Apple Music's privacy notice, then try again."
+### "Apple Music changed the way its playlist pages are written, so this link can't be read. Import a playlist file instead."
 
-**Cause.** MusicKit reports that no user is signed in, or that the privacy acknowledgement is
-pending.
+**Cause.** `OpenShareError.unsupportedFormat`: the playlist page no longer parses (Apple changed
+its markup), or the tracks on it have no durations at all.
 
-**Fix.** As the message says.
+**Fix.** Import an Apple Music XML export or another playlist file.
 
 ## Matching and results
 
@@ -354,9 +298,11 @@ no URL is made up. The loss report says how many.
 
 ### `AppleMusicProvider` is not found
 
-**Cause.** `OpenShareApple` is not linked or imported, or the platform has no MusicKit.
+**Cause.** The type was removed 2026-11-30 with the MusicKit provider. Apple Music is now
+served by `AppleMusicPageProvider` in `OpenShareCore`, available through `import OpenShare`.
 
-**Fix.** Add the `OpenShareApple` product and `import OpenShareApple`.
+**Fix.** Replace `AppleMusicProvider()` with `AppleMusicPageProvider()`. `OpenShareApple` is an
+empty stub and is no longer needed.
 
 ### `onCompletion` is not called
 

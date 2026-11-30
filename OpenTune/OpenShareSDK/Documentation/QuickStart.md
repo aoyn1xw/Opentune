@@ -172,22 +172,13 @@ final class TransferModel: ObservableObject {
     )
 
     static var providers: [any OpenShareProvider] {
-        var providers: [any OpenShareProvider] = [AppleMusicProvider()]
-        let spotify = OpenShareSpotifyConfiguration(
-            clientID: "YOUR_SPOTIFY_CLIENT_ID",
-            redirectURI: URL(string: "myapp://spotify-auth")!
-        )
-        if spotify.isValid {
-            providers.append(SpotifyProvider(configuration: spotify))
-        }
-        return providers
+        [SpotifyEmbedProvider(), AppleMusicPageProvider()]
     }
 }
 ```
 
-Replace `YOUR_SPOTIFY_CLIENT_ID` with the client id of your own Spotify app, or leave Spotify out.
-The placeholder contains underscores, so `isValid` is false and the provider is not registered
-until a real client id is supplied. See [Provider authorization](ProviderAuthorization.md).
+The built-in providers need no setup: no client id, no sign-in, no token. See
+[Provider authorization](ProviderAuthorization.md).
 
 ## 4. Presenting the official interface
 

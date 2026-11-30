@@ -22,15 +22,15 @@ failures from a result.
 | `invalidURL(reason:)` | The input is not a URL the SDK will open. | The link is empty, too long, not a single link, not `https`, contains credentials, uses a non-default port or a numeric address; a provider link is incomplete; a short link leads off the provider's hosts, loops, redirects too often or does not end at a playlist; a request or file URL is not acceptable. | Show `userMessage`; ask for the full playlist link. |
 | `unsupportedProvider(host:)` | A well-formed link whose host no registered provider handles. | `detect` / `resolve` on a link from another site. | Tell the user which services are supported (`OpenShareClient.supportedProvidersDescription`). |
 | `notAPlaylist(reason:)` | A supported provider's link that does not point to a playlist. | A track, artist, album (Spotify), station, Liked Songs and similar links. | Show `userMessage`; it explains what to share instead. |
-| `authorizationRequired(provider:)` | The provider needs the user to sign in. | Reading a playlist without authorization; Spotify rejects the token after one refresh; the refresh token is expired or revoked. | Call `OpenShareClient.authorize(_:using:)`, then retry. |
-| `authorizationDenied(provider:)` | The user or the system refused access. | The user declined on Spotify's page (`access_denied`); Apple Music permission is denied. | Explain that access is needed; for Apple Music, point to Settings. |
+| `authorizationRequired(provider:)` | The provider needs the user to sign in. | A custom provider that requires sign-in was called without authorization. The built-in providers never throw this: their `authorizationRequirement` is `.none`. | Call `OpenShareClient.authorize(_:using:)`, then retry. |
+| `authorizationDenied(provider:)` | The user or the system refused access. | A custom provider's sign-in was declined by the user or the system. | Explain that access is needed; for a permission prompt, point to Settings. |
 | `authorizationCancelled` | The user dismissed the sign-in. | The web authentication sheet was closed. | Do nothing; the official interface stays on the link screen without an error. |
-| `providerUnavailable(provider:reason:)` | The provider cannot be used in this build or on this account. | The provider is not registered; Spotify is not configured; a Spotify account is not on a development-mode allowlist; a sign-in callback could not be verified; Apple Music is restricted, has no usage description, or the MusicKit App Service is not enabled. | Show `reason` (it is the `userMessage`). Usually a developer-side fix; offer file import. |
+| `providerUnavailable(provider:reason:)` | The provider cannot be used in this build or on this account. | The provider is not registered; a provider's page layout changed and it cannot read the link; a custom provider cannot be authorized in this build. | Show `reason` (it is the `userMessage`). Offer file import. |
 | `rateLimited(retryAfterSeconds:)` | The service asked to slow down, for longer than the SDK waits. | HTTP 429 whose `Retry-After` exceeds the retry policy's limit or after retries ran out; a catalog adapter throws it. | Retry later; honour `retryAfterSeconds` when present. |
 | `network(String)` | A transient network or server failure. | Offline, timeout, connection lost, HTTP 5xx, an unreadable response. | Retry. |
-| `notFound(String)` | The named thing does not exist or is not served. | A playlist or album 404; a dead short link; a missing file; a playlist with no transferable track. | Show `userMessage`. For Spotify, see the note on playlists made by Spotify. |
-| `privateOrInaccessible(String)` | The item exists but this account may not read it. | HTTP 403 that is not about a Spotify allowlist; a library playlist from another Apple Music account. | Ask the user to sign in with the owning account, or to use a file. |
-| `unsupportedFormat(String)` | A file format the SDK cannot read or write, or an operation a provider does not offer. | Unrecognised file content; encoding a read-only format; `summary(for:)` on a provider without `.summaries`. | Offer another format (`OpenShareSerialization.encodableFormats` / `decodableFormats`). |
+| `notFound(String)` | The named thing does not exist or is not served. | A playlist or album 404; a dead short link; a missing file; a playlist with no transferable track. | Show `userMessage`. |
+| `privateOrInaccessible(String)` | The item exists but this account may not read it. | A private playlist page (Spotify answers 401/403 for a private or deleted playlist); a library playlist from another Apple Music account. | Use a file instead: a Spotify account-data export or an Apple Music XML export. |
+| `unsupportedFormat(String)` | A file format the SDK cannot read or write, or an operation a provider does not offer. | Unrecognised file content; encoding a read-only format; `summary(for:)` on a provider without `.summaries`; a provider's page layout changed (the message names the service and offers file import). | Offer another format (`OpenShareSerialization.encodableFormats` / `decodableFormats`) or a playlist file. |
 | `malformedFile(String)` | A file of a known format that cannot be parsed. | Truncated or damaged content; a folder instead of a file; an empty file. | Show `userMessage` ("The file couldn't be read: …"). |
 | `fileTooLarge(limitBytes:)` | The input exceeds a size limit. | A playlist file over `OpenShareLimits.maxFileBytes`; a download larger than its limit. | Tell the user the limit. |
 | `validationFailed([String])` | A document failed validation; each message names a problem. | Invalid documents; credential-looking metadata keys when encoding; too many playlists or tracks in a file; an integrity mismatch when `requiresValidIntegrity` is set. | Show the messages; fix the document. |
@@ -66,7 +66,9 @@ limit."; `.rateLimited(retryAfterSeconds: 12)` gives "The service asked to slow 
 ## `OpenShareError.wrap`
 
 ```swift
-public static func wrap(_ error: any Error, fallback: (String) -> OpenShareError = { .network($0) }) -> OpenShareError
+public static func wrap(
+    _ error: any Error, fallback: (String) -> OpenShareError = { .network($0) }, includeUnderlyingDetail: Bool = false
+) -> OpenShareError
 ```
 
 Maps any error to an `OpenShareError`:
@@ -76,9 +78,11 @@ Maps any error to an `OpenShareError`:
 - Other `URLError`s become `.network` with a fixed message (offline, timed out, or "Couldn't reach
   the service. Try again."). The underlying error text is not echoed, because it can contain the
   request URL.
-- Anything else goes to `fallback` with the error's description. The SDK uses `.destination` as
-  the fallback for adapter errors, `.storage` for storage errors and `.malformedFile` for file
-  errors.
+- Anything else goes to `fallback` with a generic message ("The operation couldn't be completed.")
+  by default. The underlying error's text is never echoed unless the call site opts in with
+  `includeUnderlyingDetail: true`, in which case it is passed through `OpenShareLogRedactor`
+  first. The SDK uses `.destination` as the fallback for adapter errors, `.storage` for storage
+  errors and `.malformedFile` for file errors.
 
 Use the same pattern in an adapter or a provider to keep cancellation intact:
 

@@ -126,9 +126,13 @@ troubleshooting, the integration policy and a full API reference.
 
 ### Spotify
 
-- ``SpotifyProvider``
-- ``OpenShareSpotifyConfiguration``
-- ``SpotifyAuthenticator``
+- ``SpotifyEmbedProvider``
+- ``SpotifyEmbedRetrieval``
+
+### Apple Music
+
+- ``AppleMusicPageProvider``
+- ``AppleMusicPageRetrieval``
 
 ### Apple Music Link Parsing and Normalization
 

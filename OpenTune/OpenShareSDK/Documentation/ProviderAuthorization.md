@@ -1,16 +1,44 @@
 # Provider authorization
 
-Source providers read playlists through each service's official, authorized API. This page
-describes what the application developer must set up for each built-in provider, what the user
-sees, what each service currently allows, and how to add a provider of your own.
-
-End users never supply API keys, client ids or tokens. The application developer configures the
-providers once; users sign in with their own accounts through the service's own sign-in.
+> **Historical record.** This page describes the authorization flow the built-in
+> providers used before 2026-11-30. That flow was removed: the built-in providers no
+> longer need any setup, sign-in, token, entitlement or client id. What replaced it is
+> described first; the old flow is recorded below so the reasons for removing it are
+> not lost. Nothing in the Spotify or Apple Music sections of this page is a current
+> setup instruction.
 
 Related pages: [Installation](Installation.md), [Privacy and security](PrivacyAndSecurity.md),
 [Troubleshooting](Troubleshooting.md), [Error handling](ErrorHandling.md).
 
+## Current behavior: no authorization
+
+Both built-in providers have `authorizationRequirement == .none`:
+
+- `SpotifyEmbedProvider` reads the public embed page
+  (`open.spotify.com/embed/playlist/{id}`) plus oEmbed for the title and cover. No
+  client id, no sign-in, no token. The embed page lists at most the first 100 tracks
+  and states no total, so a retrieval that reads exactly 100 is reported as possibly
+  truncated.
+- `AppleMusicPageProvider` reads the public playlist page (`music.apple.com/…`) — the
+  tracklist from the page payload and the total from its "N Songs" text — and enriches
+  tracks from the keyless iTunes Search API (album, exact duration, explicitness). No
+  developer token, no MusicKit App Service, no `NSAppleMusicUsageDescription`, no
+  permission prompt. Library playlists have no public page and are rejected; only a
+  file export can carry them out.
+
+OpenTune registers both by default (`OpenShareCenter`); an application passes the
+providers it wants in `OpenShareConfiguration.providers`. End users never supply API
+keys, client ids or tokens, and neither does the developer.
+
+The authorization machinery (`OpenShareProvider.authorizationRequirement`,
+`OpenShareAuthenticationProvider`, `OpenShareAuthorizationContext`,
+`OpenShareCredentialStore`, `OpenSharePKCE`) still exists in the SDK for custom
+providers that need sign-in. The built-in providers do not use it.
+
 ## How authorization fits in
+
+This section describes the protocol, which a custom provider that needs sign-in uses.
+The built-in providers are `.none` and never show a sign-in card.
 
 Each `OpenShareProvider` states its `authorizationRequirement` (`.none` or `.required`) and, when
 sign-in is required, exposes an `authenticator` (`OpenShareAuthenticationProvider`).
@@ -30,16 +58,19 @@ first. A cancelled sign-in leaves the user on the link screen without an error.
 Headless callers use `OpenShareClient.authorizationStatus(for:)`, `authorize(_:using:)` and
 `signOut(of:)`, and pass an `OpenShareAuthorizationContext` of their own.
 
-## Spotify
+## Spotify — the old OAuth flow (removed 2026-11-30)
 
-`SpotifyProvider` reads playlists through the Spotify Web API.
+`SpotifyProvider` read playlists through the Spotify Web API. It was deleted with
+`SpotifyWebAPI.swift`, `SpotifyAuthenticator.swift`, `SpotifyAuth.swift`,
+`SpotifyConfiguration.swift`, `SpotifyModels.swift` and their tests. This section
+records what it did and why it went away.
 
-### Developer setup
+### Developer setup (no longer needed)
 
-1. Register an app in the Spotify developer dashboard. Its client id belongs to you, the
-   application developer. The SDK ships no client id.
+1. Register an app in the Spotify developer dashboard. Its client id belonged to you, the
+   application developer. The SDK shipped no client id.
 2. Register a redirect URI in the dashboard: a custom scheme (`myapp://spotify-auth`) or an https
-   universal link. It must match the configured value exactly.
+   universal link. It had to match the configured value exactly.
 3. Create the provider:
 
 ```swift
@@ -52,128 +83,123 @@ if spotify.isValid {
 }
 ```
 
-`OpenShareSpotifyConfiguration.isValid` is true when the client id is at most 64 ASCII letters and
-digits and the redirect is one an app can receive: a custom scheme or `https`. Plain `http`
-redirects are rejected, including the loopback addresses Spotify itself accepts, because an app
-cannot receive them; so is `localhost`. With an invalid configuration the provider reports
+`OpenShareSpotifyConfiguration.isValid` was true when the client id was at most 64 ASCII letters and
+digits and the redirect was one an app can receive: a custom scheme or `https`. Plain `http`
+redirects were rejected, including the loopback addresses Spotify itself accepts, because an app
+cannot receive them; so was `localhost`. With an invalid configuration the provider reported
 `.unavailable` with "Spotify sign-in isn't set up in this app. You can import a Spotify account
-data export or a playlist file instead." Register the provider only when the configuration is
-valid, as OpenTune does, so Spotify is not advertised when it cannot work.
+data export or a playlist file instead." The provider was registered only when the configuration was
+valid, as OpenTune did, so Spotify was not advertised when it could not work.
 
-Never commit a client id tied to someone's account, and never add a client secret.
+A client secret was never used.
 
-### Sign-in flow
+### Sign-in flow (no longer exists)
 
 Authorization Code with PKCE, with no client secret:
 
-1. A code verifier (64 unreserved characters) and an unguessable `state` (32 random bytes) are
+1. A code verifier (64 unreserved characters) and an unguessable `state` (32 random bytes) were
    generated (`OpenSharePKCE`).
-2. The system web authentication sheet opens
+2. The system web authentication sheet opened
    `https://accounts.spotify.com/authorize` with `response_type=code`,
    `code_challenge_method=S256`, the challenge, the `state`, the redirect URI and the scopes.
-3. The callback is accepted only if it reached the configured redirect URI (scheme, host, port and
-   path match; no credentials) and carries the same `state`, compared in constant time. Otherwise
-   sign-in stops with "Spotify sign-in couldn't be verified, so it was stopped for your safety.
+3. The callback was accepted only if it reached the configured redirect URI (scheme, host, port and
+   path match; no credentials) and carried the same `state`, compared in constant time. Otherwise
+   sign-in stopped with "Spotify sign-in couldn't be verified, so it was stopped for your safety.
    Please try again."
-4. The code is exchanged at `https://accounts.spotify.com/api/token` with the code verifier and
-   the client id. Token requests are never retried, because an authorization code works once.
-5. The provider reads the user's profile (`GET /me`) for a display name. If Spotify answers that
-   the account is not on a development-mode app's allowlist, the user is signed out again and the
-   error is reported.
+4. The code was exchanged at `https://accounts.spotify.com/api/token` with the code verifier and
+   the client id. Token requests were never retried, because an authorization code works once.
+5. The provider read the user's profile (`GET /me`) for a display name. If Spotify answered that
+   the account was not on a development-mode app's allowlist, the user was signed out again and the
+   error was reported.
 
-### Scopes
+### Scopes (no longer requested)
 
-`OpenShareSpotifyConfiguration.defaultScopes` is `["playlist-read-private",
+`OpenShareSpotifyConfiguration.defaultScopes` was `["playlist-read-private",
 "playlist-read-collaborative"]`: read-only playlist access, covering the user's private and
-collaborative playlists. No write scopes and no profile scopes are requested (`display_name` and
-`id` from `GET /me` need none). Pass a different `scopes` array to the initializer to change them.
+collaborative playlists. No write scopes and no profile scopes were requested (`display_name` and
+`id` from `GET /me` needed none).
 
-### Token storage and refresh
+### Token storage and refresh (no longer stored)
 
-- Tokens are kept in an `OpenShareCredentialStore`. The default is
+- Tokens were kept in an `OpenShareCredentialStore`. The default was
   `OpenShareCredentialStores.platformDefault()`: the Keychain on Apple platforms
   (`OpenShareKeychainCredentialStore`, generic-password items readable after first unlock, this
   device only, not synchronized), and an in-memory store elsewhere.
-- Keys are namespaced by client id (`spotify.token.<client id>`, `spotify.account.<client id>`),
-  so two Spotify apps never share tokens.
-- The access token is refreshed when it expires within 60 seconds, one refresh at a time shared by
-  concurrent callers. A 401 from the API triggers exactly one refresh and retry. A refresh token
-  that Spotify rejects (`invalid_grant`) signs the user out; they sign in again.
-- The token is only ever sent to `api.spotify.com`, over https. Tokens and authorization codes
-  never appear in thrown errors or descriptions.
+- Keys were namespaced by client id (`spotify.token.<client id>`, `spotify.account.<client id>`),
+  so two Spotify apps never shared tokens.
+- The access token was refreshed when it expired within 60 seconds, one refresh at a time shared by
+  concurrent callers. A 401 from the API triggered exactly one refresh and retry. A refresh token
+  that Spotify rejected (`invalid_grant`) signed the user out; they signed in again.
+- The token was only ever sent to `api.spotify.com`, over https. Tokens and authorization codes
+  never appeared in thrown errors or descriptions.
 
-Pass your own store to keep tokens elsewhere:
-
-```swift
-let provider = SpotifyProvider(
-    configuration: spotify,
-    credentialStore: OpenShareKeychainCredentialStore(service: "com.example.myapp.openshare")
-)
-```
-
-### Sign-out
+### Sign-out (no longer exists)
 
 ```swift
 await configuration.client.signOut(of: .spotify)
 ```
 
-`signOut()` forgets the tokens on this device. Spotify documents no token revocation endpoint;
-users remove the app's access at `SpotifyAuthenticator.manageAccessURLString`
+`signOut()` forgot the tokens on this device. Spotify documents no token revocation endpoint;
+users removed the app's access at `SpotifyAuthenticator.manageAccessURLString`
 (`https://www.spotify.com/account/apps/`).
 
-### What Spotify currently allows
+### What Spotify allowed — and why the route was abandoned
 
-What Spotify allows matters more than what a link looks like. The following is recorded in the
+What Spotify allowed mattered more than what a link looked like. The following was recorded in the
 source (`SpotifyWebAPI.swift`, `SpotifyProvider.swift`, `SpotifyConfiguration.swift`) as checked
 against Spotify's developer documentation. It was not re-verified against a live Spotify account
 for this documentation, and Spotify changes these rules; treat the dashboard and Spotify's
 documentation as authoritative.
 
-- **Development mode.** New Spotify apps start in development mode. The app owner needs Spotify
-  Premium, and at most five users, allowlisted in the dashboard, can use the app. Users who are
-  not on the allowlist may be able to log in, but every API call returns 403. The SDK recognises
-  that 403 and reports: "This app's Spotify access is in development mode, and this Spotify
+- **Development mode.** New Spotify apps started in development mode. The app owner needed Spotify
+  Premium, and at most five users, allowlisted in the dashboard, could use the app. Users who were
+  not on the allowlist might be able to log in, but every API call returned 403. The SDK recognised
+  that 403 and reported: "This app's Spotify access is in development mode, and this Spotify
   account isn't on the app's allowlist, so Spotify refused the request. Ask the app's developer to
   add the account. You can import a Spotify account data export or a playlist file instead."
 - **Extended quota.** Unlimited users and a higher rate limit. According to the notes in the
-  source, since 15 May 2025 Spotify accepts applications only from organizations (registered
+  source, since 15 May 2025 Spotify accepted applications only from organizations (registered
   business, launched service, at least 250 000 monthly active users, key markets), through the
   developer dashboard.
-- **Playlist items only for owners and collaborators.** The Web API serves a playlist's tracks
-  only to a signed-in user who owns or collaborates on it. For other playlists it returns
-  metadata only, or 403. The SDK reports a 403 that is not about the allowlist as
+- **Playlist items only for owners and collaborators.** The Web API served a playlist's tracks
+  only to a signed-in user who owned or collaborated on it. For other playlists it returned
+  metadata only, or 403. The SDK reported a 403 that was not about the allowlist as
   `OpenShareError.privateOrInaccessible` ("This Spotify playlist is private or not available to
   this account.").
-- **Playlists made by Spotify.** Spotify answers 404 for some editorial and algorithmic playlists,
-  which the Web API no longer serves to third-party apps. The SDK reports: "This Spotify playlist
+- **Playlists made by Spotify.** Spotify answered 404 for some editorial and algorithmic playlists,
+  which the Web API no longer served to third-party apps. The SDK reported: "This Spotify playlist
   (playlists made by Spotify may not be available to third-party apps; you can import a Spotify
   account data export or a playlist file instead) couldn't be found."
-- **A public URL does not guarantee API access.** A link that opens in Spotify can still be
+- **A public URL did not guarantee API access.** A link that opened in Spotify could still be
   refused or "not found" through the API.
-- **Rate limits and quotas.** Spotify uses a rolling 30-second window; a 429 normally carries
-  `Retry-After`. The SDK waits out a `Retry-After` of up to 30 seconds (up to four retries, at
-  most two concurrent requests) and otherwise throws
+- **Rate limits and quotas.** Spotify used a rolling 30-second window; a 429 normally carried
+  `Retry-After`. The SDK waited out a `Retry-After` of up to 30 seconds (up to four retries, at
+  most two concurrent requests) and otherwise threw
   `OpenShareError.rateLimited(retryAfterSeconds:)`. The source notes that development-mode quota
-  is counted per developer account and that exceeding it also yields 429.
-- **Endpoints.** The provider uses `GET /playlists/{id}` for metadata and
-  `GET /playlists/{id}/items` (50 per page) for tracks, requesting only the fields it reads.
-- **Not transferable.** Liked Songs has no link the API can open ("Add the songs to a playlist in
+  was counted per developer account and that exceeding it also yielded 429.
+- **Endpoints.** The provider used `GET /playlists/{id}` for metadata and
+  `GET /playlists/{id}/items` (50 per page) for tracks, requesting only the fields it read.
+- **Not transferable.** Liked Songs had no link the API could open ("Add the songs to a playlist in
   Spotify and share that instead."). Album, track, artist, show, episode, audiobook and chapter
-  links are rejected as not being playlists. `AppleMusicProvider` supports albums;
-  `SpotifyProvider` does not.
+  links were rejected as not being playlists. `AppleMusicProvider` supported albums;
+  `SpotifyProvider` did not.
 
-Nothing is scraped and no access control is worked around.
+Nothing was scraped and no access control was worked around. The practical consequence was the
+reason for removal: a developer client id plus user sign-in transferred only the signing-in user's
+own and collaborated playlists, and only for at most 5 allowlisted users per app in development
+mode. It did not transfer an arbitrary public Spotify link. The embed-page provider does, for
+public playlists, at the cost of the 100-track cap and no stated total.
 
-### What is read
+### What was read (old provider)
 
 Up to `OpenShareLimits.maxTracksPerPlaylist` (20 000) tracks, following pagination to the end.
-Podcast episodes and unavailable (null) entries are skipped and counted in the playlist's
-`metadata` (`skippedEpisodes`, `skippedUnavailable`). Local files are kept as tracks without
+Podcast episodes and unavailable (null) entries were skipped and counted in the playlist's
+`metadata` (`skippedEpisodes`, `skippedUnavailable`). Local files were kept as tracks without
 Spotify ids, URLs or ISRCs and counted in `localFiles`.
 
-### The fallback: files
+### The fallback: files (still current)
 
-When Spotify refuses API access, a user can still transfer the playlist from a file:
+When Spotify refuses access, a user can still transfer the playlist from a file:
 
 - **Spotify account data export** ("Download your data"): extract the zip and open
   `Playlist1.json` (or `YourLibrary.json` for Liked Songs). The SDK reads these with
@@ -181,35 +207,38 @@ When Spotify refuses API access, a user can still transfer the playlist from a f
 - **A playlist file** exported by another tool: CSV (including Exportify's and TuneMyMusic's
   column names), JSON, M3U, XSPF and the other formats in [File formats](FileFormats.md).
 
-Present the interface with `OpenShareTransferSource.file(url)`.
+Present the interface with `OpenShareTransferSource.file(url)`. The link screen also offers file
+import directly ("Import a Playlist File" under the URL field).
 
-### Supported Spotify links
+### Supported Spotify links (unchanged)
 
 `https://open.spotify.com/playlist/{id}` (also with an `intl-xx/` or `embed/` prefix, and on
 `play.spotify.com`), the legacy `/user/{user}/playlist/{id}`, `spotify:playlist:{id}`,
 `spotify:user:{user}:playlist:{id}`, and short links on `spotify.link` and `spotify.app.link`,
 which are expanded first.
 
-## Apple Music
+## Apple Music — the old MusicKit flow (removed 2026-11-30)
 
-`AppleMusicProvider` (in `OpenShareApple`) reads playlists and albums through MusicKit. It is
-read-only.
+`AppleMusicProvider` (in `OpenShareApple`) read playlists and albums through MusicKit. It was
+read-only. It was replaced by `AppleMusicPageProvider` in `OpenShareCore`, which reads the public
+playlist page; `OpenShareApple` is now an empty stub. This section records what the old flow
+required.
 
-### Developer setup
+### Developer setup (no longer needed)
 
 1. Add `NSAppleMusicUsageDescription` to Info.plist.
 2. Enable the MusicKit App Service for the app's bundle identifier in the Apple Developer account.
 3. Register the provider: `AppleMusicProvider()`.
 
-There are no tokens for the SDK to keep: MusicKit obtains its tokens itself, the system holds the
-permission, and the user changes it in Settings.
+There were no tokens for the SDK to keep: MusicKit obtained its tokens itself, the system held the
+permission, and the user changed it in Settings.
 
-### Permission prompt
+### Permission prompt (no longer shown)
 
-`MusicKitAuthenticator.authorize(using:)` shows the system's Apple Music permission prompt
-(`MusicAuthorization.request()`); the authorization context is not used. Before asking, it checks
-that `NSAppleMusicUsageDescription` exists, because the system terminates an app that asks without
-it; if the key is missing the error is "This app hasn't declared why it needs Apple Music access
+`MusicKitAuthenticator.authorize(using:)` showed the system's Apple Music permission prompt
+(`MusicAuthorization.request()`); the authorization context was not used. Before asking, it checked
+that `NSAppleMusicUsageDescription` existed, because the system terminates an app that asks without
+it; if the key was missing the error was "This app hasn't declared why it needs Apple Music access
 (NSAppleMusicUsageDescription), so it can't ask for it."
 
 | MusicKit status | Provider status |
@@ -219,12 +248,12 @@ it; if the key is missing the error is "This app hasn't declared why it needs Ap
 | Denied | `.unavailable`: "Apple Music access is turned off for this app. Turn it on in Settings." |
 | Restricted | `.unavailable`: "Apple Music access is restricted on this device, for example by Screen Time or a device management profile." |
 
-`signOut()` does nothing: the permission is managed by the user in Settings.
+`signOut()` did nothing: the permission was managed by the user in Settings.
 
-### MusicKit App Service
+### MusicKit App Service (no longer needed)
 
-When MusicKit cannot get a developer token for the app (the App Service is not enabled for the
-bundle identifier), requests fail and the SDK reports `AppleMusicProvider.musicKitServiceReason`:
+When MusicKit could not get a developer token for the app (the App Service was not enabled for the
+bundle identifier), requests failed and the SDK reported `AppleMusicProvider.musicKitServiceReason`:
 "Apple Music lookups need the MusicKit App Service enabled for this app's bundle identifier."
 
 ### Catalog and library playlists
@@ -233,35 +262,54 @@ bundle identifier), requests fail and the SDK reports `AppleMusicProvider.musicK
 | --- | --- | --- |
 | `https://music.apple.com/{storefront}/playlist/{slug}/pl.{id}` | Catalog playlist | Includes public user playlists (`pl.u-…`). |
 | `https://music.apple.com/{storefront}/album/{slug}/{id}` | Catalog album | A link to a single song on an album (`?i=`) is rejected. |
-| `https://music.apple.com/library/playlist/p.{id}` | Library playlist | A playlist in the signed-in user's own library. Only that user's library is ever read; a library link from another account reports "This playlist from a personal Apple Music library is private or not available to this account." Reading library playlists on macOS needs macOS 14 or later. |
+| `https://music.apple.com/library/playlist/p.{id}` | Library playlist | A playlist in the signed-in user's own library. Only that user's library was ever read; a library link from another account reported "This playlist from a personal Apple Music library is private or not available to this account." Reading library playlists on macOS needed macOS 14 or later. |
 
 Links on `embed.music.apple.com`, `geo.music.apple.com` and legacy `itunes.apple.com` are also
 recognised. Song, station, artist, music-video, curator, radio and similar links are rejected with
-a reason. Apple Music short links are not handled (`AppleMusicProvider` does not declare the
+a reason. Apple Music short links are not handled (`AppleMusicProvider` did not declare the
 `.shortLinks` capability).
 
-Apple Music reports a track count for albums only, so a playlist's preview shows no count.
+Apple Music reported a track count for albums only, so a playlist's preview showed no count. The
+page provider instead parses the page's "N Songs" total, so playlist previews now state a count
+when the page states one.
 
 ### Storefront differences
 
-Catalogs differ by region. When a catalog playlist or album is not found and the link's storefront
-differs from the user's, the error names it: "This Apple Music playlist (shared from the GB store,
+Catalogs differ by region. When a catalog playlist or album was not found and the link's storefront
+differed from the user's, the error named it: "This Apple Music playlist (shared from the GB store,
 whose catalog may differ from yours) couldn't be found."
 
-Other MusicKit conditions are mapped to messages: not signed in to Apple Music ("Sign in to Apple
+Other MusicKit conditions were mapped to messages: not signed in to Apple Music ("Sign in to Apple
 Music in Settings, then try again."), the privacy notice not yet accepted ("Open the Music app
 once and accept Apple Music's privacy notice, then try again."), and HTTP 429 as
 `OpenShareError.rateLimited`.
 
 Behaviour against the live Apple Music service was not verified for this documentation; the unit
-tests cover link parsing and metadata mapping without MusicKit.
+tests covered link parsing and metadata mapping without MusicKit.
+
+## Why the old flows were removed
+
+- **Spotify could not transfer an arbitrary public link.** Development mode allowed at most 5
+  allowlisted users, the app owner needed Premium, and the API served tracks only to owners and
+  collaborators. Extended quota was effectively unavailable to an individual developer. A user
+  pasting a friend's public playlist link got a 403.
+- **Apple Music needed developer-side setup and a user permission for public content.** The
+  MusicKit App Service, a usage description and a permission prompt gated even public catalog
+  playlists, and library playlists were owner-only in any case.
+- **The public pages serve the same public playlists to any browser** with no setup, no sign-in
+  and no credentials. The embed page caps Spotify at 100 tracks and states no total; the Apple
+  Music page states its total. Those limits are surfaced honestly (possibly-truncated flag,
+  completed-with-errors) instead of hidden. Private and library playlists are covered by file
+  import, which is offered in the link screen at the point of failure.
 
 ## Writing a custom provider
 
-A provider turns a link into an `OpenSharePlaylist`. Implementations must use the service's
-official, authorized API and must not scrape or bypass access controls. They own their pagination
-(returning the complete accessible tracklist), their error mapping (throwing `OpenShareError`) and
-their rate-limit handling.
+A provider turns a link into an `OpenSharePlaylist`. Implementations must not bypass access
+controls, extract tokens from page data, or impersonate a first-party client. The built-in
+providers read the services' public pages; a custom provider may do the same for a service that
+serves its playlists publicly, or use the service's official API where one exists. They own their
+pagination (returning the complete accessible tracklist), their error mapping (throwing
+`OpenShareError`) and their rate-limit handling.
 
 ```swift
 import OpenShare
@@ -368,7 +416,7 @@ Pass the provider in the configuration:
 ```swift
 let configuration = OpenShareConfiguration(
     destination: destination,
-    providers: [ExampleProvider(), AppleMusicProvider()]
+    providers: [ExampleProvider(), SpotifyEmbedProvider(), AppleMusicPageProvider()]
 )
 ```
 

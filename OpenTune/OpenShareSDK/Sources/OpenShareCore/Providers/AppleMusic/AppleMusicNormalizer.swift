@@ -6,11 +6,11 @@ package enum AppleMusicContentRating: String, Codable, Hashable, Sendable {
 }
 
 /**
- * One playlist or album track as MusicKit reported it: a MusicKit-independent mirror, so the
- * mapping into `OpenShareTrack` can be tested without MusicKit (and on Linux).
+ * One playlist or album track as read from the public Apple Music page: a plain mirror, so the
+ * mapping into `OpenShareTrack` can be tested without a network fetch (and on Linux).
  */
 package struct AppleMusicTrackRecord: Sendable, Hashable {
-    /** The MusicKit item id: a catalog id ("1440857781") or a library id ("i.ABCD…"). */
+    /** The page item id: a catalog id ("1440857781") or a library id ("i.ABCD…"). */
     package var id: String
     package var title: String
     /** The combined artist credit, e.g. "A, B & C". */
@@ -24,7 +24,7 @@ package struct AppleMusicTrackRecord: Sendable, Hashable {
     package var discNumber: Int?
     package var trackNumber: Int?
     package var artwork: OpenShareArtwork?
-    /** The catalog id of a library item, when MusicKit exposed one. */
+    /** The catalog id of a library item, when the page exposed one. */
     package var catalogID: String?
 
     package init(
