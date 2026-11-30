@@ -181,7 +181,7 @@ package enum OpenShareDocumentValidator {
             c.error("Schema version \(document.schemaVersion) isn't valid; the first version is 1.", "schemaVersion")
         } else if document.schemaVersion > OpenShareDocumentMigrator.supportedVersions.upperBound {
             c.warning(
-                "Schema version \(document.schemaVersion) is newer than this version of OpenShare understands (\(OpenShareDocument.currentSchemaVersion)); newer fields are ignored.",
+                "Schema version \(document.schemaVersion) is newer than this version of Open Share understands (\(OpenShareDocument.currentSchemaVersion)); newer fields are ignored.",
                 "schemaVersion"
             )
         }

@@ -524,13 +524,13 @@ final class OSTransferCoordinator: ObservableObject {
         rowsByID[id]?.item
     }
 
-    /** Encodes the transfer's playlist for "Export OpenShare File". */
+    /** Encodes the transfer's playlist for "Export Open Share File". */
     func exportDocument(as format: OpenShareFileFormat) async throws -> OpenShareEncodedFile {
         guard let session else { throw OpenShareError.invalidState("There is nothing to export yet.") }
         if let url = await client.documentURL(forTransfer: session.id) {
             return try await client.export(try await client.read(url), format: format)
         }
-        throw OpenShareError.storage("The OpenShare file for this transfer is no longer stored.")
+        throw OpenShareError.storage("The Open Share file for this transfer is no longer stored.")
     }
 
     /** Whether the generated document may be exported (it is kept, and the provider allows retaining it). */
@@ -561,7 +561,7 @@ enum OSTransferReport {
     static func text(for result: OpenShareTransferResult, source: String, destination: String) -> String {
         var lines: [String] = []
         let name = result.destinationPlaylistName ?? "Playlist"
-        lines.append("OpenShare transfer report")
+        lines.append("Open Share transfer report")
         lines.append("Playlist: \(name)")
         lines.append("From: \(source)  To: \(destination)")
         lines.append("Outcome: \(outcomeTitle(result.outcome))")

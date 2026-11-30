@@ -30,7 +30,7 @@ struct OSExportDocument: FileDocument {
     }
 }
 
-/** The formats "Export OpenShare File" offers, in menu order. */
+/** The formats "Export Open Share File" offers, in menu order. */
 enum OSExportFormat: String, CaseIterable, Identifiable {
     case openShare, xml, csv, json, propertyList
 
@@ -38,7 +38,7 @@ enum OSExportFormat: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .openShare: return "OpenShare"
+        case .openShare: return "Open Share"
         case .xml: return "XML"
         case .csv: return "CSV"
         case .json: return "JSON"

@@ -1,6 +1,6 @@
 # File formats
 
-OpenShare's own format is the `.openshare` document. The SDK also reads and writes common playlist
+Open Share's own format is the `.openshare` document. The SDK also reads and writes common playlist
 formats, detects a file's format from its content, converts between formats and reports what a
 conversion cannot preserve.
 
@@ -138,7 +138,7 @@ hand-written and older documents load (`OpenShareTrack.init(from:)`,
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `id` | string | written always | Stable OpenShare identifier of the playlist (not the provider's). When reading, a missing `id` gets a fresh one. |
+| `id` | string | written always | Stable Open Share identifier of the playlist (not the provider's). When reading, a missing `id` gets a fresh one. |
 | `title` | string | yes | The playlist's title. An empty title is a validation warning. |
 | `description` | string | no | Description. |
 | `source` | object | yes | Where the playlist came from. |
@@ -221,7 +221,7 @@ karaoke 1024, spedUp 2048, slowed 4096, demo 8192.
 - `schemaVersion` is an integer. This SDK writes version 1 and fully understands version 1.
 - **Forward compatibility.** Readers ignore keys they do not know, and fields added in later
   schema versions are optional. A document with a newer `schemaVersion` is decoded best-effort and
-  a warning is reported: "This document uses schema version N; this version of OpenShare
+  a warning is reported: "This document uses schema version N; this version of Open Share
   understands up to 1. Newer fields were ignored."
 - **Backward compatibility.** Older documents are migrated step by step before decoding.
 
@@ -304,10 +304,10 @@ directions each one supports.
 
 | Format | `OpenShareFileFormat` (raw value) | Extensions | MIME type | Read | Write |
 | --- | --- | --- | --- | --- | --- |
-| OpenShare | `.openShare` (`openshare`) | `openshare` | `application/vnd.openshare+json` | Yes | Yes |
+| Open Share | `.openShare` (`openshare`) | `openshare` | `application/vnd.openshare+json` | Yes | Yes |
 | JSON | `.json` (`json`) | `json` | `application/json` | Yes | Yes |
 | CSV | `.csv` (`csv`) | `csv`, `tsv` | `text/csv` | Yes | Yes |
-| OpenShare XML | `.xml` (`xml`) | `xml` | `application/xml` | Yes | Yes |
+| Open Share XML | `.xml` (`xml`) | `xml` | `application/xml` | Yes | Yes |
 | Property List (XML) | `.propertyListXML` (`plist`) | `plist` | `application/x-plist` | Yes | Yes |
 | Property List (binary) | `.propertyListBinary` (`bplist`) | `bplist` | `application/x-bplist` | Yes | Yes |
 | M3U | `.m3u` (`m3u`) | `m3u` | `audio/x-mpegurl` | Yes | Yes |
@@ -326,7 +326,7 @@ written.").
 Each codec declares `supportedFields`, a set of `OpenShareField`. A field a document uses that the
 target format does not support is reported as lost.
 
-| `OpenShareField` | OpenShare, Property List | OpenShare XML | JSON | CSV | XSPF | M3U / M3U8 | PLS | Plain Text | Apple Music XML (read) | Spotify export (read) |
+| `OpenShareField` | Open Share, Property List | Open Share XML | JSON | CSV | XSPF | M3U / M3U8 | PLS | Plain Text | Apple Music XML (read) | Spotify export (read) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `playlistTitle` | Yes | Yes | Yes | No | Yes | Yes | Yes | No | Yes | Yes |
 | `playlistDescription` | Yes | Yes | Yes | No | Yes | No | No | No | Yes | Yes |
@@ -352,7 +352,7 @@ target format does not support is reported as lost.
 | `transferRecord` | Yes | No | No | No | No | No | No | No | No | No |
 
 A "Yes" can still be partial; the loss report's `notes` say so. Examples from the codecs: JSON
-writes only the source's provider name; OpenShare XML keeps artist names and the album's title,
+writes only the source's provider name; Open Share XML keeps artist names and the album's title,
 date and UPC but not artist or album identifiers; XSPF keeps artwork links without pixel sizes;
 M3U and PLS store durations in whole seconds and several artists as one credit; XML property lists
 store dates to the second.
@@ -362,8 +362,8 @@ store dates to the second.
 When a file is read (`client.readAll`), its format is detected from content and file name:
 every readable format is scored from 0 to 100 based on the content and the file name, and the
 best wins; the detected format is `decoded.format`. On equal scores, a format whose extensions
-include the file's extension wins. Content signatures beat extensions: an OpenShare document
-saved as `.json` is read as OpenShare (it declares `"format": "OpenShare"`), and an Apple
+include the file's extension wins. Content signatures beat extensions: an Open Share document
+saved as `.json` is read as Open Share (it declares `"format": "OpenShare"`), and an Apple
 Music library saved as `.xml` is read as an Apple Music library. A file no format recognises
 is refused with `OpenShareError.unsupportedFormat`.
 
@@ -417,18 +417,18 @@ quoted cells, CRLF or LF records, an optional UTF-8 byte-order mark.
   without a title are skipped with a warning.
 - **Formula-injection guard.** Cells that a spreadsheet would run as a formula (starting with `=`,
   `+`, `-`, `@`, tab or CR, optionally after apostrophes) are written with one apostrophe in
-  front. Reading removes exactly that apostrophe, so OpenShare's own files round-trip. A foreign
+  front. Reading removes exactly that apostrophe, so Open Share's own files round-trip. A foreign
   file whose cell really starts with `'=` loses that apostrophe.
 - CSV has no place for the playlist's title; it is kept in the file name only.
 - Line breaks inside a cell are read back as "\n", and surrounding whitespace of a cell is not
   kept.
 
-**OpenShare XML**. OpenShare's own vocabulary: an `<openshare>` root with
+**Open Share XML**. Open Share's own vocabulary: an `<openshare>` root with
 `schemaVersion`, `generator` and `exportedAt` attributes, `<playlist>` elements, and `<track>`
 elements inside `<tracks>`. A file may hold several `<playlist>` elements. It carries everything
 except free-form metadata, the transfer record, and identifiers of artists and albums.
 
-**XML entity safety** (OpenShare XML and XSPF). Reading uses `XMLParser` with external entity
+**XML entity safety** (Open Share XML and XSPF). Reading uses `XMLParser` with external entity
 resolution off, and refuses any document that declares entities (`<!ENTITY`), so neither external
 entities (XXE) nor expanding ones ("billion laughs") are processed. Text is written escaped
 (`& < > " '`), and characters XML 1.0 cannot represent are dropped.

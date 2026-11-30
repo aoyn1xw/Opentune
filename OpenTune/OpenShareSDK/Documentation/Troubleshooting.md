@@ -236,7 +236,7 @@ creates a new playlist.
 
 ## Files and export
 
-### "Export OpenShare File" is not shown
+### "Export Open Share File" is not shown
 
 **Causes.**
 
@@ -246,9 +246,9 @@ creates a new playlist.
   (**Delete Generated File**, `deleteDocument(forTransfer:)`).
 
 **Fix.** Use `.keep` and a provider that allows retention. If the action was shown and the file
-disappeared meanwhile, the user sees "The OpenShare file for this transfer is no longer stored."
+disappeared meanwhile, the user sees "The Open Share file for this transfer is no longer stored."
 
-### "This file isn't a playlist format OpenShare can read."
+### "This file isn't a playlist format Open Share can read."
 
 **Cause.** `OpenShareError.unsupportedFormat`: no codec recognised the content.
 

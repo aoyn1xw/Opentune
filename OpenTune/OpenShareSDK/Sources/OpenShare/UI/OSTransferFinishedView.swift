@@ -59,13 +59,21 @@ struct OSTransferFinishedView: View {
             if case let .failure(error) = outcome { exportError = error.localizedDescription }
             exportFile = nil
         }
-        .alert("Something Went Wrong", isPresented: Binding(
-            get: { exportError != nil || coordinator.actionError != nil },
-            set: { if !$0 { exportError = nil; coordinator.actionError = nil } }
+        .alert("Couldn't Export", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(exportError ?? coordinator.actionError ?? "")
+            Text(exportError ?? "")
+        }
+        .alert("Couldn't Update Transfer", isPresented: Binding(
+            get: { coordinator.actionError != nil },
+            set: { if !$0 { coordinator.actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(coordinator.actionError ?? "")
         }
     }
 
@@ -77,19 +85,18 @@ struct OSTransferFinishedView: View {
 
     private var header: some View {
         VStack(spacing: OSMetrics.spacingM) {
-            ZStack(alignment: .bottomTrailing) {
-                OSArtworkView(
-                    imageData: coordinator.customArtworkData,
-                    url: coordinator.customArtworkData == nil ? coordinator.session?.playlistArtwork?.url : nil,
-                    size: OSMetrics.coverArtwork, symbol: "music.note.list"
-                )
-                .shadow(color: .primary.opacity(0.18), radius: 14, y: 6)
+            OSArtworkView(
+                imageData: coordinator.customArtworkData,
+                url: coordinator.customArtworkData == nil ? coordinator.session?.playlistArtwork?.url : nil,
+                size: OSMetrics.coverArtwork, symbol: "music.note.list"
+            )
+            .shadow(color: .primary.opacity(0.18), radius: 14, y: 6)
+            .overlay(alignment: .bottomTrailing) {
                 Image(systemName: result.outcome.symbolName)
                     .font(.largeTitle.bold())
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, result.outcome.color)
                     .background(Circle().fill(OSColor.groupedBackground).padding(-3))
-                    .offset(x: 10, y: 10)
                     .accessibilityHidden(true)
             }
             Text(result.outcome.title)
@@ -133,41 +140,37 @@ struct OSTransferFinishedView: View {
 
     // MARK: Summary
 
+    /** The counts as plain text, not a dashboard of stat cards: the outcome sentence above already says what happened. */
     private var summary: some View {
-        VStack(alignment: .leading, spacing: OSMetrics.spacingM) {
+        VStack(alignment: .leading, spacing: OSMetrics.spacingS) {
             OSSectionHeader(title: "Transfer Summary")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: OSMetrics.spacingM)], spacing: OSMetrics.spacingM) {
-                stat("Source songs", "\(result.totalTracks)", "music.note.list", .primary)
-                stat("Transferred", "\(result.transferredTracks.count)", OpenShareTrackTransferState.done.symbolName, OSColor.done)
-                stat("Failed", "\(result.failedTracks.count)", OpenShareTrackTransferState.error.symbolName, result.failedTracks.isEmpty ? .secondary : OSColor.error)
-                if result.skippedTrackCount > 0 {
-                    stat("Not processed", "\(result.skippedTrackCount)", "slash.circle", .secondary)
-                }
-                stat("Duration", Self.durationText(result.duration), "timer", .primary)
-                stat(
-                    "Playlist", result.destinationPlaylistID == nil ? "Not created" : "Created",
-                    result.destinationPlaylistID == nil ? "xmark.circle" : "checkmark.circle",
-                    result.destinationPlaylistID == nil ? .secondary : OSColor.done
-                )
+            summaryRow("Source songs", "\(result.totalTracks)")
+            summaryRow("Transferred", "\(result.transferredTracks.count)")
+            if !result.failedTracks.isEmpty {
+                summaryRow("Failed", "\(result.failedTracks.count)")
             }
+            if result.skippedTrackCount > 0 {
+                summaryRow("Not processed", "\(result.skippedTrackCount)")
+            }
+            summaryRow("Duration", Self.durationText(result.duration))
+            summaryRow(
+                "Playlist",
+                result.destinationPlaylistID == nil ? "Not created" : "Created"
+            )
         }
     }
 
-    private func stat(_ title: String, _ value: String, _ symbol: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
-            Label(title, systemImage: symbol)
-                .font(.caption)
+    private func summaryRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .labelStyle(.titleAndIcon)
+            Spacer(minLength: 0)
             Text(value)
-                .font(.title3.weight(.semibold).monospacedDigit())
-                .foregroundStyle(color)
+                .font(.subheadline.monospacedDigit())
+                .accessibilityLabel("\(title): \(value)")
         }
-        .padding(OSMetrics.spacingM)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .osGlassCard(cornerRadius: OSMetrics.radiusM)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title): \(value)")
+        .accessibilityElement(children: .combine)
     }
 
     static func durationText(_ seconds: TimeInterval) -> String {
@@ -189,56 +192,54 @@ struct OSTransferFinishedView: View {
         return result.failedTracks.filter { !$0.candidates.isEmpty }.count
     }
 
-    /** Only the actions that apply to this result are shown. */
+    /** Only the actions that apply to this result are shown: Open Playlist and Retry/Review as buttons; export and the report live in a menu. */
     private func actions(_ proxy: ScrollViewProxy) -> some View {
-        OSGlassContainer {
-            VStack(spacing: OSMetrics.spacingM) {
-                if let playlistID = result.destinationPlaylistID, coordinator.configuration.onOpenPlaylist != nil {
-                    Button {
-                        onOpenPlaylist(playlistID)
-                    } label: {
-                        Label("Open Playlist", systemImage: "music.note.list")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                    }
-                    .osGlassButton(prominent: true)
-                    .controlSize(.large)
+        VStack(spacing: OSMetrics.spacingM) {
+            if let playlistID = result.destinationPlaylistID, coordinator.configuration.onOpenPlaylist != nil {
+                Button {
+                    onOpenPlaylist(playlistID)
+                } label: {
+                    Label("Open Playlist", systemImage: "music.note.list")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: OSMetrics.spacingM)], spacing: OSMetrics.spacingM) {
-                    if canRetry {
-                        actionButton(result.failedTracks.isEmpty ? "Retry Transfer" : "Retry Failed Songs", "arrow.clockwise") {
-                            Task { await coordinator.retryFailed() }
-                        }
+                .osGlassButton(prominent: true)
+                .controlSize(.large)
+            }
+            if canRetry {
+                actionButton(result.failedTracks.isEmpty ? "Retry Transfer" : "Retry Failed Songs", "arrow.clockwise") {
+                    Task { await coordinator.retryFailed() }
+                }
+            }
+            if !result.failedTracks.isEmpty {
+                actionButton("Review Failed Songs", "list.bullet.rectangle") {
+                    if let first = result.failedTracks.first(where: { !$0.candidates.isEmpty }), reviewableCount > 0 {
+                        reviewing = first
+                    } else {
+                        proxy.scrollTo(Anchor.failed, anchor: .top)
                     }
-                    if !result.failedTracks.isEmpty {
-                        actionButton("Review Failed Songs", "list.bullet.rectangle") {
-                            if let first = result.failedTracks.first(where: { !$0.candidates.isEmpty }), reviewableCount > 0 {
-                                reviewing = first
-                            } else {
-                                proxy.scrollTo(Anchor.failed, anchor: .top)
-                            }
-                        }
-                    }
+                }
+            }
+            if coordinator.canExportDocument || coordinator.configuration.capabilities.contains(.transferReport) {
+                Menu {
                     if coordinator.canExportDocument {
-                        Menu {
+                        Menu("Export Open Share File") {
                             ForEach(OSExportFormat.allCases) { format in
                                 Button(format.title) { export(format) }
                             }
-                        } label: {
-                            Label("Export OpenShare File", systemImage: "square.and.arrow.up.on.square")
-                                .frame(maxWidth: .infinity)
                         }
-                        .osGlassButton()
                     }
                     if coordinator.configuration.capabilities.contains(.transferReport) {
-                        ShareLink(item: coordinator.transferReport, subject: Text("OpenShare transfer report")) {
+                        ShareLink(item: coordinator.transferReport, subject: Text("Open Share transfer report")) {
                             Label("Share Transfer Report", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
                         }
-                        .osGlassButton()
                     }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                        .frame(maxWidth: .infinity)
                 }
+                .osGlassButton()
             }
         }
         .disabled(!coordinator.busyItemIDs.isEmpty)
@@ -274,7 +275,7 @@ struct OSTransferFinishedView: View {
                 }
             }
             .padding(.horizontal, OSMetrics.spacingM)
-            .osGlassCard()
+            .osCardBackground()
         }
     }
 
@@ -420,7 +421,7 @@ struct OSTransferFinishedView: View {
                 }
             }
             .padding(.horizontal, OSMetrics.spacingM)
-            .osGlassCard()
+            .osCardBackground()
         }
     }
 
@@ -433,7 +434,7 @@ struct OSTransferFinishedView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(transferred.source.title)
                         .font(.body)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     if !transferred.source.artistText.isEmpty {
                         Text(transferred.source.artistText)
                             .font(.caption)

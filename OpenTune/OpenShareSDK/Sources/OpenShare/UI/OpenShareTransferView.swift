@@ -22,7 +22,6 @@ public struct OpenShareTransferView: View {
     @StateObject private var coordinator: OSTransferCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var didOpen = false
-    @State private var confirmsClose = false
 
     /**
      * - Parameters:
@@ -56,12 +55,6 @@ public struct OpenShareTransferView: View {
             await coordinator.open(source)
         }
         .onDisappear { coordinator.interfaceDismissed() }
-        .confirmationDialog("Cancel this transfer?", isPresented: $confirmsClose, titleVisibility: .visible) {
-            Button("Cancel Transfer", role: .destructive) { coordinator.cancelTransfer() }
-            Button("Keep Transferring", role: .cancel) {}
-        } message: {
-            Text("Songs already added stay in the playlist. The rest won't be transferred.")
-        }
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 620, minHeight: 620, idealHeight: 760)
         #endif
@@ -108,8 +101,9 @@ public struct OpenShareTransferView: View {
             case .link:
                 Button("Close") { dismiss() }
             case .progress:
-                Button("Cancel") { confirmsClose = true }
-                    .disabled(!coordinator.isRunning)
+                // No toolbar Cancel here: the progress screen's own bottom bar carries
+                // the one Cancel action, so there is exactly one Cancel path.
+                EmptyView()
             case .finished:
                 EmptyView()
             }
@@ -118,7 +112,7 @@ public struct OpenShareTransferView: View {
 
     private var title: String {
         switch coordinator.screen {
-        case .link: return "OpenShare"
+        case .link: return "Open Share"
         case .progress: return "Transferring"
         case .finished: return "Transfer Results"
         }

@@ -58,7 +58,7 @@ OpenTune registers both built-in providers.
 Besides links, a transfer can start from a playlist file (`OpenShareTransferSource.file`). The SDK
 reads and writes these formats:
 
-- Read and write: `.openshare`, JSON, CSV/TSV, OpenShare XML, property list (XML and binary), M3U,
+- Read and write: `.openshare`, JSON, CSV/TSV, Open Share XML, property list (XML and binary), M3U,
   M3U8, PLS, XSPF, plain text.
 - Read only: Apple Music / iTunes library XML, Spotify "Download your data" account export JSON.
 

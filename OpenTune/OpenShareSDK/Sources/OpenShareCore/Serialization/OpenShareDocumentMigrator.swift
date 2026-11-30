@@ -40,10 +40,10 @@ package enum OpenShareDocumentMigrator {
             throw OpenShareError.malformedFile("it isn't valid JSON (it may be truncated or damaged).")
         }
         guard var object = parsed as? [String: Any] else {
-            throw OpenShareError.malformedFile("an OpenShare document must be a JSON object.")
+            throw OpenShareError.malformedFile("an Open Share document must be a JSON object.")
         }
         guard let format = object["format"] as? String else {
-            throw OpenShareError.malformedFile("it has no “format” key, so it isn't an OpenShare document.")
+            throw OpenShareError.malformedFile("it has no “format” key, so it isn't an Open Share document.")
         }
         guard format == OpenShareDocument.formatName else {
             throw OpenShareError.malformedFile("its format is “\(String(format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
@@ -53,7 +53,7 @@ package enum OpenShareDocumentMigrator {
         let current = OpenShareDocument.currentSchemaVersion
         if version > current {
             warnings.append(
-                "This document uses schema version \(version); this version of OpenShare understands up to \(current). Newer fields were ignored."
+                "This document uses schema version \(version); this version of Open Share understands up to \(current). Newer fields were ignored."
             )
         } else if version < current || object["schemaVersion"] == nil {
             try migrate(&object, from: version)

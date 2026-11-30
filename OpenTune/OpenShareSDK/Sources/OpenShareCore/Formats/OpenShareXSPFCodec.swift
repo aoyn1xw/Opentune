@@ -87,7 +87,7 @@ package struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewing
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         let collector = Collector()
         let parser = XMLParser(data: data)
@@ -96,7 +96,7 @@ package struct OpenShareXSPFCodec: OpenShareFormatCodec, OpenShareLossPreviewing
         parser.delegate = collector
         let parsed = parser.parse()
         if collector.sawEntityDeclaration {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         guard parsed, collector.sawPlaylist else {
             throw OpenShareError.malformedFile(collector.sawPlaylist || collector.rootName == nil ? "the XML is malformed." : "it isn't an XSPF playlist.")

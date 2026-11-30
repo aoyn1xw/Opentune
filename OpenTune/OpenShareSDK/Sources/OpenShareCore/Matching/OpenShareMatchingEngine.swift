@@ -24,10 +24,14 @@ package actor OpenShareMatchingEngine {
     /** The policy every match is decided with. */
     package nonisolated let policy: OpenShareMatchingPolicy
 
+    /**
+     * The catalog. Immutable and `Sendable`, so scoring — which runs off the actor — can ask it
+     * for an external verification verdict per candidate without hopping back onto the actor.
+     */
+    private nonisolated let catalog: any OpenShareCatalogSearchProvider
+
     /** Most pages fetched for one query plan before giving up on that plan. */
     static let maxSearchPages = 3
-
-    private let catalog: any OpenShareCatalogSearchProvider
     private let retry: OpenShareRetryPolicy
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let limiter: OpenShareSearchLimiter
@@ -122,7 +126,10 @@ package actor OpenShareMatchingEngine {
                 try Task.checkCancellation()
                 progress.scoring()
                 for candidate in page.tracks where seen.insert(candidate.id).inserted {
-                    scored.append(OpenShareMatchScorer.score(source, candidate: candidate, policy: policy))
+                    scored.append(OpenShareMatchScorer.score(
+                        source, candidate: candidate, policy: policy,
+                        externalVerification: catalog.verifyRecording(source: track, candidate: candidate)
+                    ))
                 }
                 result = OpenShareMatchScorer.result(OpenShareMatchScorer.rank(scored), policy: policy)
                 // A continuation that repeats the one just used means the provider is
@@ -142,7 +149,9 @@ package actor OpenShareMatchingEngine {
      */
     package nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate] {
         let source = OpenShareMatchScorer.SourceAnalysis(track)
-        return OpenShareMatchScorer.rank(candidates, for: source, policy: policy).map(\.candidate)
+        return OpenShareMatchScorer.rank(candidates, for: source, policy: policy, verify: { candidate in
+            catalog.verifyRecording(source: track, candidate: candidate)
+        }).map(\.candidate)
     }
 
     /** Drops cached search results. Searches already in flight are unaffected. */

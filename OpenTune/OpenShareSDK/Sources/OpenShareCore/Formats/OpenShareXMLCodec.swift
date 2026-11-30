@@ -39,7 +39,7 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
     package init() {}
 
     package var format: OpenShareFileFormat { .xml }
-    package var displayName: String { "OpenShare XML" }
+    package var displayName: String { "Open Share XML" }
     package var fileExtensions: [String] { ["xml"] }
     package var mimeType: String { "application/xml" }
     package var typeIdentifier: String { "public.xml" }
@@ -132,7 +132,7 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
             track.artists.contains { $0.identifiers?.isEmpty == false }
                 || track.album?.identifiers?.isEmpty == false || track.album?.artists?.isEmpty == false
         }) {
-            notes.append("OpenShare XML keeps artist names and the album's title, date and UPC, but not artist or album identifiers or album artists.")
+            notes.append("Open Share XML keeps artist names and the album's title, date and UPC, but not artist or album identifiers or album artists.")
         }
         return (0, notes)
     }
@@ -141,7 +141,7 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         let collector = Collector()
         let parser = XMLParser(data: data)
@@ -150,11 +150,11 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         parser.delegate = collector
         let parsed = parser.parse()
         if collector.sawEntityDeclaration {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         guard collector.sawRoot else {
             throw OpenShareError.malformedFile(
-                collector.rootName != nil ? "it isn't an OpenShare XML playlist (its root element isn't <openshare>)." : "the XML is malformed."
+                collector.rootName != nil ? "it isn't an Open Share XML playlist (its root element isn't <openshare>)." : "the XML is malformed."
             )
         }
         guard parsed else {
@@ -167,7 +167,7 @@ package struct OpenShareXMLCodec: OpenShareFormatCodec, OpenShareLossPreviewingC
         var warnings: [String] = []
         if let version = collector.schemaVersion, version > OpenShareDocument.currentSchemaVersion {
             warnings.append(
-                "This document uses schema version \(version); this version of OpenShare understands up to \(OpenShareDocument.currentSchemaVersion). Newer fields were ignored."
+                "This document uses schema version \(version); this version of Open Share understands up to \(OpenShareDocument.currentSchemaVersion). Newer fields were ignored."
             )
         }
         if collector.untitledTracks > 0 {

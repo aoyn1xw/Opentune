@@ -363,7 +363,7 @@ final class TransferEngineTests: XCTestCase {
             ["clock", "arrow.triangle.2.circlepath", "checkmark.circle.fill", "exclamationmark.circle.fill"]
         )
         XCTAssertEqual(OpenShareTrackTransferState.allCases.filter(\.isTerminal), [.done, .error])
-        XCTAssertEqual(OpenShareTransferStage.generatingDocument.label, "Generating OpenShare file")
+        XCTAssertEqual(OpenShareTransferStage.generatingDocument.label, "Generating Open Share file")
         XCTAssertTrue(OpenShareTransferStatus.completedWithErrors.isTerminal)
         XCTAssertFalse(OpenShareTransferStatus.interrupted.isTerminal)
     }

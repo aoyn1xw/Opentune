@@ -10,7 +10,7 @@ package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPr
     package init() {}
 
     package var format: OpenShareFileFormat { .openShare }
-    package var displayName: String { "OpenShare" }
+    package var displayName: String { "Open Share" }
     package var fileExtensions: [String] { [OpenShareDocument.fileExtension] }
     package var mimeType: String { OpenShareDocument.mimeType }
     package var typeIdentifier: String { OpenShareDocument.typeIdentifier }
@@ -44,7 +44,7 @@ package struct OpenShareJSONDocumentCodec: OpenShareFormatCodec, OpenShareLossPr
         do {
             return (try encoder.encode(prepared), 0, [])
         } catch {
-            throw OpenShareError.unsupportedFormat("The playlist couldn't be written as an OpenShare document.")
+            throw OpenShareError.unsupportedFormat("The playlist couldn't be written as an Open Share document.")
         }
     }
 

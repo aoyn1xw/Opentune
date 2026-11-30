@@ -39,7 +39,7 @@ public struct OpenShareTransferView: View {
 
 Responsibilities:
 
-- Hosts its own `NavigationStack` with an inline title ("OpenShare", "Transferring" or "Transfer
+- Hosts its own `NavigationStack` with an inline title ("Open Share", "Transferring" or "Transfer
   Results") and a leading toolbar button: **Close** on the link screen, **Cancel** on the progress
   screen (asks for confirmation), nothing on the results screen.
 - Shows exactly one of three screens. Which screen is visible is derived from the transfer's real
@@ -87,7 +87,7 @@ The view provides its own navigation container; do not wrap it in another `Navig
 
 Sections, top to bottom:
 
-1. **Header.** The OpenShare mark, the title "Transfer Playlist" and one sentence that names the
+1. **Header.** The Open Share mark, the title "Transfer Playlist" and one sentence that names the
    destination application.
 2. **Cover.** The cover the new playlist will get: the picked image, else the source playlist's
    cover once known, else a placeholder symbol. When custom artwork is available (the
@@ -191,7 +191,7 @@ into the live queue of the same run. If the run is already finishing, the reques
      were never processed, or the transfer failed before the tracklist was read).
    - **Review Failed Songs** — opens the match review sheet for the first failed song with
      candidates when manual review is enabled; otherwise scrolls to the failed list.
-   - **Export OpenShare File** — a menu of formats (OpenShare, XML, CSV, JSON, Property List);
+   - **Export Open Share File** — a menu of formats (Open Share, XML, CSV, JSON, Property List);
      shown when `.documentExport` is enabled and the generated document is still stored. The file
      is saved through the system export sheet.
    - **Share Transfer Report** — when `.transferReport` is enabled; shares a plain-text report.
@@ -221,7 +221,7 @@ playlist. The result then updates in place, without leaving the results screen, 
 ### Export
 
 Export encodes the stored `.openshare` document in the chosen format. If the document is no longer
-stored, the user sees "The OpenShare file for this transfer is no longer stored."
+stored, the user sees "The Open Share file for this transfer is no longer stored."
 
 ### Share report
 
@@ -237,7 +237,7 @@ public struct OpenShareHistoryView: View {
 }
 ```
 
-A `List` titled "OpenShare History". Present it inside a `NavigationStack` or push it from a
+A `List` titled "Open Share History". Present it inside a `NavigationStack` or push it from a
 settings screen:
 
 ```swift
@@ -249,7 +249,7 @@ NavigationLink("OpenShare History") {
 - **Interrupted**: transfers for this destination that stopped before finishing. Tapping one
   presents `OpenShareTransferView` with `.transfer(id:)`, which resumes it. Swipe to remove.
 - **Finished**: one row per finished transfer with outcome, provider, date and counts. Tapping one
-  opens its results (with retry and review). The context menu offers **Export OpenShare File** and
+  opens its results (with retry and review). The context menu offers **Export Open Share File** and
   **Delete Generated File** while the document is stored and `.documentExport` is enabled, and
   **Remove from History**. Swipe to remove.
 - **Clear** in the toolbar removes all history and generated files after confirmation. Playlists
@@ -273,7 +273,7 @@ the host application's styling.
   Transparency; 0.4 instead of 0.08 with the material fallback).
 - **Tokens.** Spacing on a 4-point grid (4, 8, 12, 16, 24, 32), corner radii 8 / 14 / 22, artwork
   sizes 44 / 72 / 148 points, and a maximum content width of 640 points on wide screens.
-- **Colors.** Semantic system colors: indigo for the OpenShare tint, secondary for Queued, blue for
+- **Colors.** Semantic system colors: indigo for the Open Share tint, secondary for Queued, blue for
   In Progress, green for Done, red for Error; system grouped backgrounds. All adapt to light and
   dark appearance.
 

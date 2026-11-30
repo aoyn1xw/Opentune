@@ -1,6 +1,6 @@
 # Integration policy
 
-OpenShare has one user experience. This page states the policy that every supported user-facing
+Open Share has one user experience. This page states the policy that every supported user-facing
 integration follows, the division of responsibilities between the application and the SDK, and
 how the API surface enforces it.
 
@@ -19,7 +19,7 @@ An application must not:
   interface;
 - replace or wrap the SDK's navigation between those screens, or decide which screen is shown;
 - override, edit or fabricate transfer state (stages, track states, counts, results);
-- rebrand the experience, hide the OpenShare identity, or present the SDK's screens as the
+- rebrand the experience, hide the Open Share identity, or present the SDK's screens as the
   application's own feature under another name.
 
 An application's entry point may be worded and placed as the application sees fit (OpenTune uses a
@@ -127,6 +127,6 @@ Access control is an API boundary, not a technical lock. It prevents code that l
 SDK as published from reaching the engine, the view models and the internal screens. It cannot
 prevent someone who has the source from modifying the SDK: changing `package` to `public`,
 copying the internal views, or forking the package. Such a build is not a supported integration
-and is not OpenShare's official experience. The policy is a condition of supported use; the access
+and is not Open Share's official experience. The policy is a condition of supported use; the access
 levels make following it the path of least resistance and make departures from it deliberate and
 visible.

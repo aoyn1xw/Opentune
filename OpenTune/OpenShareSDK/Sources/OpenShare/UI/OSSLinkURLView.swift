@@ -30,11 +30,9 @@ struct OSSLinkURLView: View {
             VStack(spacing: OSMetrics.spacingXL) {
                 header
                 coverSection
-                OSGlassContainer {
-                    VStack(spacing: OSMetrics.spacingL) {
-                        nameSection
-                        sourceSection
-                    }
+                VStack(spacing: OSMetrics.spacingL) {
+                    nameSection
+                    sourceSection
                 }
                 previewSection
                 if !coordinator.resumable.isEmpty { resumableSection }
@@ -77,8 +75,8 @@ struct OSSLinkURLView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
             Text(coordinator.fileDocument == nil
-                ? "Paste a playlist link. OpenShare reads the playlist, finds each song in \(coordinator.destinationName) and builds the playlist for you."
-                : "OpenShare finds each song from this file in \(coordinator.destinationName) and builds the playlist for you.")
+                ? "Paste a playlist link. Open Share reads the playlist, finds each song in \(coordinator.destinationName) and builds the playlist for you."
+                : "Open Share finds each song from this file in \(coordinator.destinationName) and builds the playlist for you.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -193,7 +191,7 @@ struct OSSLinkURLView: View {
     private func applyArtwork(_ data: Data) async {
         let cover = await Task.detached(priority: .userInitiated) { OSImageProcessing.playlistCover(from: data) }.value
         guard let cover else {
-            artworkError = "That file isn't an image OpenShare can use."
+            artworkError = "That file isn't an image Open Share can use."
             return
         }
         coordinator.artwork = .custom(cover)
@@ -227,7 +225,7 @@ struct OSSLinkURLView: View {
                 }
             }
             .padding(OSMetrics.spacingM)
-            .osGlassCard(cornerRadius: OSMetrics.radiusM)
+            .osCardBackground(cornerRadius: OSMetrics.radiusM)
             Text(nameCaption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -307,7 +305,7 @@ struct OSSLinkURLView: View {
                 }
             }
             .padding(OSMetrics.spacingM)
-            .osGlassCard(cornerRadius: OSMetrics.radiusM)
+            .osCardBackground(cornerRadius: OSMetrics.radiusM)
 
             if let error = coordinator.urlError {
                 Label(error, systemImage: "exclamationmark.circle.fill")
@@ -369,7 +367,7 @@ struct OSSLinkURLView: View {
                 OSProviderChip(provider: document.playlist.source.provider, name: coordinator.providerName(document.playlist.source.provider))
             }
             .padding(OSMetrics.spacingM)
-            .osGlassCard(cornerRadius: OSMetrics.radiusM)
+            .osCardBackground(cornerRadius: OSMetrics.radiusM)
             .accessibilityElement(children: .combine)
             ForEach(coordinator.fileWarnings, id: \.self) { warning in
                 Label(warning, systemImage: "info.circle")
@@ -393,7 +391,7 @@ struct OSSLinkURLView: View {
             VStack(alignment: .leading, spacing: OSMetrics.spacingM) {
                 Label("Connect \(coordinator.providerName(provider))", systemImage: "person.badge.key")
                     .font(.headline)
-                Text("\(coordinator.providerName(provider)) asks you to sign in before OpenShare can read this playlist. OpenShare only reads playlists; it never changes your \(coordinator.providerName(provider)) library.")
+                Text("\(coordinator.providerName(provider)) asks you to sign in before Open Share can read this playlist. Open Share only reads playlists; it never changes your \(coordinator.providerName(provider)) library.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -406,7 +404,7 @@ struct OSSLinkURLView: View {
             }
             .padding(OSMetrics.spacingL)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .osGlassCard()
+            .osCardBackground()
         case let .unavailable(message, blocks):
             VStack(alignment: .leading, spacing: OSMetrics.spacingM) {
                 Label(message, systemImage: blocks ? "exclamationmark.triangle.fill" : "info.circle")
@@ -418,7 +416,7 @@ struct OSSLinkURLView: View {
             }
             .padding(OSMetrics.spacingL)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .osGlassCard()
+            .osCardBackground()
         }
     }
 
@@ -465,7 +463,7 @@ struct OSSLinkURLView: View {
         }
         .padding(OSMetrics.spacingL)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .osGlassCard()
+        .osCardBackground()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(previewAccessibilityLabel(summary))
     }
@@ -516,7 +514,7 @@ struct OSSLinkURLView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .osGlassCard(cornerRadius: OSMetrics.radiusM)
+                .osCardBackground(cornerRadius: OSMetrics.radiusM)
                 .accessibilityHint("Continues this transfer where it stopped")
             }
         }

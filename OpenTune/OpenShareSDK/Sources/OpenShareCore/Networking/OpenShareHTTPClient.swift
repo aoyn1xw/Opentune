@@ -121,7 +121,7 @@ public actor OpenShareHTTPClient {
             }
             guard let host = OpenShareLinkSyntax.normalizedHost(current),
                   allowedHostSuffixes.contains(where: { host == $0.lowercased() || host.hasSuffix("." + $0.lowercased()) }) else {
-                throw OpenShareError.invalidURL(reason: "The download was refused because its host isn't one OpenShare downloads artwork from.")
+                throw OpenShareError.invalidURL(reason: "The download was refused because its host isn't one Open Share downloads artwork from.")
             }
             guard seen.insert(current.absoluteString).inserted else { break }
             var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.maxRequestTimeout)

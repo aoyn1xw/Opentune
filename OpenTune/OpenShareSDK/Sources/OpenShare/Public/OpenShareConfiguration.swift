@@ -8,7 +8,7 @@ public struct OpenShareTransferCapabilities: OptionSet, Hashable, Sendable {
 
     /** Let the user pick a playlist cover from Photos or Files. Needs a destination that stores artwork. */
     public static let customArtwork = OpenShareTransferCapabilities(rawValue: 1 << 0)
-    /** Offer "Export OpenShare File" (OpenShare, XML, CSV, JSON, Property List) on the results screen. */
+    /** Offer "Export Open Share File" (Open Share, XML, CSV, JSON, Property List) on the results screen. */
     public static let documentExport = OpenShareTransferCapabilities(rawValue: 1 << 1)
     /** Let the user pick an alternative catalog track for songs that weren't matched automatically. */
     public static let manualReview = OpenShareTransferCapabilities(rawValue: 1 << 2)

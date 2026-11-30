@@ -146,10 +146,10 @@ package enum OpenShareSerialization {
         if data.isEmpty { throw OpenShareError.malformedFile("it's empty.") }
         try validateNestingDepth(data)
         guard let resolved = format ?? detectFormat(data: data, filename: filename) else {
-            throw OpenShareError.unsupportedFormat("This file isn't a playlist format OpenShare can read.")
+            throw OpenShareError.unsupportedFormat("This file isn't a playlist format Open Share can read.")
         }
         guard let codec = codec(for: resolved), codec.canDecode else {
-            throw OpenShareError.unsupportedFormat("OpenShare can't read “\(resolved.rawValue)” files.")
+            throw OpenShareError.unsupportedFormat("Open Share can't read “\(resolved.rawValue)” files.")
         }
         var decoded: OpenShareDecodedFile
         do {
@@ -276,7 +276,7 @@ package enum OpenShareSerialization {
         _ document: OpenShareDocument, format: OpenShareFileFormat, options: OpenShareEncodingOptions = .default
     ) throws -> OpenShareEncodedFile {
         guard let codec = codec(for: format) else {
-            throw OpenShareError.unsupportedFormat("OpenShare doesn't know the “\(format.rawValue)” format.")
+            throw OpenShareError.unsupportedFormat("Open Share doesn't know the “\(format.rawValue)” format.")
         }
         guard codec.canEncode else {
             throw OpenShareError.unsupportedFormat("\(codec.displayName) files can be read but not written.")

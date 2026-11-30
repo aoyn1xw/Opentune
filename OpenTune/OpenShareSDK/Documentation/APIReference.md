@@ -60,7 +60,7 @@ Guides: [Configuration](Configuration.md), [Destination adapters](DestinationAda
 public struct OpenShareHistoryView: View
 ```
 
-OpenShare's transfer history: finished transfers and interrupted ones, with the actions that apply to each (resume, view results and retry, export or delete the generated document, remove).
+Open Share's transfer history: finished transfers and interrupted ones, with the actions that apply to each (resume, view results and retry, export or delete the generated document, remove).
 
 | Declaration | Description |
 | --- | --- |
@@ -73,7 +73,7 @@ OpenShare's transfer history: finished transfers and interrupted ones, with the 
 public struct OpenShareTransferView: View
 ```
 
-The official OpenShare transfer interface.
+The official Open Share transfer interface.
 
 | Declaration | Description |
 | --- | --- |
@@ -93,7 +93,7 @@ Optional parts of the official transfer experience an application can switch off
 | `public let rawValue: Int` | The raw value. |
 | `public init(rawValue: Int)` | Creates a value from its raw value. |
 | `public static let customArtwork = OpenShareTransferCapabilities(rawValue: 1 << 0)` | Let the user pick a playlist cover from Photos or Files. |
-| `public static let documentExport = OpenShareTransferCapabilities(rawValue: 1 << 1)` | Offer "Export OpenShare File" (OpenShare, XML, CSV, JSON, Property List) on the results screen. |
+| `public static let documentExport = OpenShareTransferCapabilities(rawValue: 1 << 1)` | Offer "Export Open Share File" (Open Share, XML, CSV, JSON, Property List) on the results screen. |
 | `public static let manualReview = OpenShareTransferCapabilities(rawValue: 1 << 2)` | Let the user pick an alternative catalog track for songs that weren't matched automatically. |
 | `public static let transferReport = OpenShareTransferCapabilities(rawValue: 1 << 3)` | Offer "Share Transfer Report" on the results screen. |
 | `public static let resumeInterrupted = OpenShareTransferCapabilities(rawValue: 1 << 4)` | Show interrupted transfers on the first screen so they can be resumed. |
@@ -105,7 +105,7 @@ Optional parts of the official transfer experience an application can switch off
 public struct OpenShareConfiguration: Sendable
 ```
 
-Everything an application supplies to use OpenShare: its destination adapter, the source providers it is authorized to use, and callbacks for the result.
+Everything an application supplies to use Open Share: its destination adapter, the source providers it is authorized to use, and callbacks for the result.
 
 | Declaration | Description |
 | --- | --- |
@@ -851,7 +851,7 @@ The `.openshare` document.
 
 | Declaration | Description |
 | --- | --- |
-| `public static let formatName = "OpenShare"` | The value of `format` in every OpenShare document. |
+| `public static let formatName = "OpenShare"` | The value of `format` in every Open Share document. |
 | `public static let currentSchemaVersion = 1` | The schema version this SDK writes. |
 | `public static let fileExtension = "openshare"` | The file extension, `openshare`. |
 | `public static let typeIdentifier = "org.openshare.playlist"` | Uniform Type Identifier exported for `.openshare` files; conforms to `public.json`. |
@@ -1123,7 +1123,7 @@ A playlist with its ordered tracks.
 
 | Declaration | Description |
 | --- | --- |
-| `public var id: String` | Stable OpenShare identifier (not the provider's; see `source.playlistID`). |
+| `public var id: String` | Stable Open Share identifier (not the provider's; see `source.playlistID`). |
 | `public var title: String` | The playlist title. |
 | `public var description: String?` | The playlist description. |
 | `public var source: OpenShareSource` | Where the playlist came from. |
@@ -1503,7 +1503,7 @@ A playlist file format.
 | `public static let openShare = OpenShareFileFormat(rawValue: "openshare")` | The native `.openshare` document (versioned JSON). |
 | `public static let json = OpenShareFileFormat(rawValue: "json")` | A plain JSON playlist (title + tracks) for other tools. |
 | `public static let csv = OpenShareFileFormat(rawValue: "csv")` | CSV / TSV. |
-| `public static let xml = OpenShareFileFormat(rawValue: "xml")` | OpenShare's own XML playlist vocabulary. |
+| `public static let xml = OpenShareFileFormat(rawValue: "xml")` | Open Share's own XML playlist vocabulary. |
 | `public static let propertyListXML = OpenShareFileFormat(rawValue: "plist")` | An `OpenShareDocument` as an XML property list. |
 | `public static let propertyListBinary = OpenShareFileFormat(rawValue: "bplist")` | An `OpenShareDocument` as a binary property list. |
 | `public static let m3u = OpenShareFileFormat(rawValue: "m3u")` | M3U. |

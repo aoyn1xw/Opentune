@@ -98,7 +98,7 @@ struct OSProgressLoadingView: View {
             }
         }
         .padding(OSMetrics.spacingL)
-        .osGlassCard()
+        .osCardBackground()
     }
 
     /** Determinate once the number of songs is known; indeterminate before that. Never an invented percentage. */

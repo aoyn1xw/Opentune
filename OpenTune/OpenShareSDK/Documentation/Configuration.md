@@ -144,7 +144,7 @@ is `.all`.
 | Option | Effect when present |
 | --- | --- |
 | `.customArtwork` | The link screen offers **Choose Cover** (Photos or Files). Also requires the destination to declare `.playlistArtwork`. |
-| `.documentExport` | The results screen and the history context menu offer **Export OpenShare File** in the formats OpenShare, XML, CSV, JSON and Property List. Shown only while the generated document is still stored. |
+| `.documentExport` | The results screen and the history context menu offer **Export Open Share File** in the formats Open Share, XML, CSV, JSON and Property List. Shown only while the generated document is still stored. |
 | `.manualReview` | Failed songs that have candidates offer **Choose Match**. |
 | `.transferReport` | The results screen offers **Share Transfer Report** (plain text). |
 | `.resumeInterrupted` | The link screen lists interrupted transfers for this destination so they can be resumed. |

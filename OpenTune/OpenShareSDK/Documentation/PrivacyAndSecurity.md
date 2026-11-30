@@ -25,7 +25,7 @@ adapter sends them. Query text is built from track titles and artist names.
 ## What does not leave the device
 
 - **No analytics or telemetry.** The package contains no analytics, crash reporting or usage
-  tracking, and no request to any OpenShare-operated server. There is no such server.
+  tracking, and no request to any Open Share-operated server. There is no such server.
 - **No AI services.** Matching is done on the device with deterministic rules. No track data is
   sent to a machine-learning or language-model service.
 - **No logging.** The package writes no log output. `OpenShareLogRedactor` is provided for
@@ -127,7 +127,7 @@ syntactic: nothing is fetched while the user types.
 
 ## Safe XML parsing
 
-XML-based formats (OpenShare XML, XSPF) are read with `XMLParser` with external entity resolution
+XML-based formats (Open Share XML, XSPF) are read with `XMLParser` with external entity resolution
 off, and any document that declares entities (`<!ENTITY`) is refused before parsing. Neither
 external entities (XXE) nor entity-expansion attacks are processed. Apple Music library XML and
 property lists are read with `PropertyListSerialization`.

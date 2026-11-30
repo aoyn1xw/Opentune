@@ -35,45 +35,42 @@ public struct OpenShareHistoryView: View {
     }
 
     public var body: some View {
-        List {
+        Group {
             if isLoading {
-                ProgressView().frame(maxWidth: .infinity)
+                ProgressView("Loading transfer history")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entries.isEmpty && interrupted.isEmpty {
-                VStack(spacing: OSMetrics.spacingS) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text("No Transfers Yet").font(.headline)
-                    Text("Playlists you transfer with OpenShare are listed here.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                ContentUnavailableView {
+                    Label("No Transfers Yet", systemImage: "clock.arrow.circlepath")
+                } description: {
+                    Text("Playlists you transfer with Open Share are listed here.")
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, OSMetrics.spacingXL)
-                .listRowBackground(Color.clear)
-            }
-            if !interrupted.isEmpty {
-                Section {
-                    ForEach(interrupted) { session in
-                        interruptedRow(session)
+            } else {
+                List {
+                    if !interrupted.isEmpty {
+                        Section {
+                            ForEach(interrupted) { session in
+                                interruptedRow(session)
+                            }
+                        } header: {
+                            Text("Interrupted")
+                        } footer: {
+                            Text("These transfers stopped when the app was closed. Resuming continues with the songs that weren't transferred yet.")
+                        }
                     }
-                } header: {
-                    Text("Interrupted")
-                } footer: {
-                    Text("These transfers stopped when the app was closed. Resuming continues with the songs that weren't transferred yet.")
-                }
-            }
-            if !entries.isEmpty {
-                Section("Finished") {
-                    ForEach(entries) { entry in
-                        entryRow(entry)
+                    if !entries.isEmpty {
+                        Section("Finished") {
+                            ForEach(entries) { entry in
+                                entryRow(entry)
+                            }
+                        }
                     }
                 }
+                // The host app's mini-player floats over the bottom of this list; keep the last rows clear of it.
+                .contentMargins(.bottom, OSMetrics.bottomScrollClearance, for: .scrollContent)
             }
         }
-        .navigationTitle("OpenShare History")
+        .navigationTitle("Open Share History")
         .toolbar {
             if !entries.isEmpty || !interrupted.isEmpty {
                 ToolbarItem(placement: .destructiveAction) {
@@ -100,9 +97,9 @@ public struct OpenShareHistoryView: View {
                 }
             }
         } message: {
-            Text("Generated OpenShare files are deleted too. Playlists already in \(configuration.destination.identity.displayName) are not affected.")
+            Text("Generated Open Share files are deleted too. Playlists already in \(configuration.destination.identity.displayName) are not affected.")
         }
-        .alert("Something Went Wrong", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("Couldn't Export", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
@@ -171,7 +168,7 @@ public struct OpenShareHistoryView: View {
         .accessibilityHint("Shows the results, with retry and review")
         .contextMenu {
             if entry.hasDocument, configuration.capabilities.contains(.documentExport) {
-                Menu("Export OpenShare File") {
+                Menu("Export Open Share File") {
                     ForEach(OSExportFormat.allCases) { format in
                         Button(format.title) { export(entry.id, format) }
                     }
@@ -201,7 +198,7 @@ public struct OpenShareHistoryView: View {
         Task {
             do {
                 guard let url = await client.documentURL(forTransfer: id) else {
-                    throw OpenShareError.storage("The OpenShare file for this transfer is no longer stored.")
+                    throw OpenShareError.storage("The Open Share file for this transfer is no longer stored.")
                 }
                 exportFile = OSExportDocument(file: try await client.export(try await client.read(url), format: format.format))
                 showsExporter = true

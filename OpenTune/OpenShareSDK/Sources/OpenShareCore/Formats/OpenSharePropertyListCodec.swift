@@ -51,7 +51,7 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         let isBinary = Self.isBinaryPropertyList(data)
         if !isBinary, OpenShareXMLSupport.declaresEntities(data) {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         let document: OpenShareDocument
         do {
@@ -60,7 +60,7 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
             if case .dataCorrupted = error, (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) == nil {
                 throw OpenShareError.malformedFile("it isn't a valid property list.")
             }
-            throw OpenShareError.malformedFile("it isn't an OpenShare property list: \(OpenShareCodecSupport.describe(error))")
+            throw OpenShareError.malformedFile("it isn't an Open Share property list: \(OpenShareCodecSupport.describe(error))")
         } catch {
             throw OpenShareError.malformedFile("it isn't a valid property list.")
         }
@@ -70,7 +70,7 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
         var warnings: [String] = []
         if document.schemaVersion > OpenShareDocument.currentSchemaVersion {
             warnings.append(
-                "This document uses schema version \(document.schemaVersion); this version of OpenShare understands up to \(OpenShareDocument.currentSchemaVersion). Newer fields were ignored."
+                "This document uses schema version \(document.schemaVersion); this version of Open Share understands up to \(OpenShareDocument.currentSchemaVersion). Newer fields were ignored."
             )
         }
         let finished = try OpenShareNativeDocument.finish(document, options: options)

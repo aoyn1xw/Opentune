@@ -375,12 +375,12 @@ package actor TransferEngine {
         do {
             try encoded.data.write(to: url, options: .atomic)
         } catch {
-            throw OpenShareError.storage("The OpenShare file couldn't be written.")
+            throw OpenShareError.storage("The Open Share file couldn't be written.")
         }
         session.documentFileName = fileName
         // The file on disk, not the provider response, is the canonical input from here on.
         guard let canonical = loadDocument() else {
-            throw OpenShareError.storage("The OpenShare file couldn't be read back.")
+            throw OpenShareError.storage("The Open Share file couldn't be read back.")
         }
         return canonical
     }

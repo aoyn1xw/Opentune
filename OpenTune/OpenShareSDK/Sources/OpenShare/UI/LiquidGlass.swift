@@ -25,6 +25,8 @@ enum OSMetrics {
     static let rowArtwork: CGFloat = 44
     static let headerArtwork: CGFloat = 72
     static let coverArtwork: CGFloat = 148
+    /** Bottom scroll clearance, matching the host app's mini-player clearance (24 pt). */
+    static let bottomScrollClearance: CGFloat = 24
     /** Content never grows wider than this on iPad and Mac. */
     static let readableWidth: CGFloat = 640
 }
@@ -123,6 +125,11 @@ private struct OSGlassButtonModifier: ViewModifier {
 }
 
 extension View {
+    /** A plain card background for content surfaces: glass belongs on navigation and interactive controls, not on content. */
+    func osCardBackground(cornerRadius: CGFloat = OSMetrics.radiusM) -> some View {
+        background(OSColor.cardBackground, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
     /** A glass card with the standard corner radius. */
     func osGlassCard(cornerRadius: CGFloat = OSMetrics.radiusL, tint: Color? = nil) -> some View {
         modifier(OSGlassSurface(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: tint))
@@ -204,11 +211,11 @@ struct OSSectionHeader: View {
     }
 }
 
-/** The OpenShare mark: symbol plus wordmark. */
+/** The Open Share mark: symbol plus wordmark. A plain card capsule, not glass: it is brand chrome, not a control. */
 struct OSIdentityMark: View {
     var body: some View {
         Label {
-            Text("OpenShare").font(.subheadline.weight(.semibold))
+            Text("Open Share").font(.subheadline.weight(.semibold))
         } icon: {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.subheadline.weight(.bold))
@@ -216,9 +223,9 @@ struct OSIdentityMark: View {
         }
         .padding(.horizontal, OSMetrics.spacingM)
         .padding(.vertical, 6)
-        .osGlassCapsule()
+        .background(OSColor.cardBackground, in: Capsule())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("OpenShare")
+        .accessibilityLabel("Open Share")
     }
 }
 #endif

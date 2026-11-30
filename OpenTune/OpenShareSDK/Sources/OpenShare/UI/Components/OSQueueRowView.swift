@@ -25,34 +25,37 @@ struct OSQueueRowView: View {
                     .accessibilityHidden(true)
                 OSArtworkView(url: item.destinationTrack?.artworkURL ?? item.track.artwork?.url, size: OSMetrics.rowArtwork)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.track.title)
-                        .font(.body)
-                        .lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    // Only the header text is one VoiceOver element: the expanded details below
+                    // (including its Retry button) stay separate so they remain reachable.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.track.title)
+                            .font(.body)
+                            .lineLimit(2)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let detail {
+                            Text(detail)
+                                .font(.caption2)
+                                .foregroundStyle(item.state == .error ? OSColor.error : .secondary)
+                                .lineLimit(isExpanded ? nil : 1)
+                        }
                     }
-                    if let detail {
-                        Text(detail)
-                            .font(.caption2)
-                            .foregroundStyle(item.state == .error ? OSColor.error : .secondary)
-                            .lineLimit(isExpanded ? nil : 1)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(accessibilityLabel)
+                    .accessibilityHint(expansionHint)
+                    .accessibilityAddTraits(isExpandable ? .isButton : [])
+                    // Expanded details live inside the text column, so they align with the
+                    // title by construction instead of a hand-computed leading inset.
+                    if isExpanded, isExpandable {
+                        expandedDetails
                     }
                 }
                 Spacer(minLength: OSMetrics.spacingS)
                 OSStatusBadge(state: item.state)
-            }
-            // Only the header is one VoiceOver element: the expanded details below
-            // (including its Retry button) stay separate so they remain reachable.
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint(expansionHint)
-            .accessibilityAddTraits(isExpandable ? .isButton : [])
-            if isExpanded, isExpandable {
-                expandedDetails
-                    .padding(.leading, 26 + OSMetrics.spacingM + OSMetrics.rowArtwork + OSMetrics.spacingM)
             }
         }
         .padding(.vertical, OSMetrics.spacingS)
@@ -79,7 +82,7 @@ struct OSQueueRowView: View {
         case .done:
             guard let matched = item.destinationTrack else { return nil }
             let artist = matched.artistText
-            return "Added: \(matched.title)\(artist.isEmpty ? "" : " – \(artist)")"
+            return "Added as: \(matched.title)\(artist.isEmpty ? "" : " – \(artist)")"
         case .error:
             return item.failure?.message
         }

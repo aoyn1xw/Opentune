@@ -49,7 +49,7 @@ package struct OpenShareAppleMusicXMLCodec: OpenShareFormatCodec, OpenShareLossP
 
     package func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
         if OpenShareXMLSupport.declaresEntities(data) {
-            throw OpenShareError.malformedFile("it declares XML entities, which OpenShare doesn't read.")
+            throw OpenShareError.malformedFile("it declares XML entities, which Open Share doesn't read.")
         }
         let root: Any
         do {

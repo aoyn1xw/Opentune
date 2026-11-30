@@ -219,7 +219,7 @@ public enum OpenShareTransferStage: String, Codable, Hashable, Sendable, CaseIte
         case .connectingToProvider: return "Connecting to provider"
         case .retrievingPlaylist: return "Retrieving playlist"
         case .retrievingTracks: return "Retrieving tracks"
-        case .generatingDocument: return "Generating OpenShare file"
+        case .generatingDocument: return "Generating Open Share file"
         case .preparingTransfer: return "Preparing transfer"
         case .searchingCatalog: return "Searching music catalog"
         case .matchingTracks: return "Matching tracks"

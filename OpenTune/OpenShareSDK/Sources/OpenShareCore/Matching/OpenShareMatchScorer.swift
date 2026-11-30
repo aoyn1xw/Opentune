@@ -105,7 +105,7 @@ enum OpenShareMatchScorer {
 
     // MARK: - Scoring
 
-    static func score(_ source: SourceAnalysis, candidate track: OpenShareCatalogTrack, policy: OpenShareMatchingPolicy) -> Scored {
+    static func score(_ source: SourceAnalysis, candidate track: OpenShareCatalogTrack, policy: OpenShareMatchingPolicy, externalVerification: OpenShareRecordingVerification? = nil) -> Scored {
         let target = CandidateAnalysis(track, sourceArtistKeys: source.allArtistKeys)
         let bands = Bands(policy)
         var reasons: [String] = []
@@ -326,6 +326,24 @@ enum OpenShareMatchScorer {
             tier = .high
         }
 
+        // An external verifier's verdict corroborates the rules above. A proven different
+        // recording is rejected outright — it is never offered for review — and a proven
+        // same recording orders above equal unverified candidates. It never raises a tier
+        // on its own: the matcher's own rules still decide acceptance.
+        var externalSupport = 0
+        if let external = externalVerification {
+            reasons.append(contentsOf: external.reasons)
+            switch external.verdict {
+            case .differentRecording:
+                rejected = true
+                tier = .none
+            case .sameRecording:
+                externalSupport = 1
+            case .unverifiable, .unsupported:
+                break
+            }
+        }
+
         // Composite quality: title, artist and duration, nudged by the supporting signals.
         var quality = 0.5 * titleSimilarity + 0.3 * artistSimilarity + 0.2 * durationScore
         quality += (albumMatch ? 0.02 : 0) + (explicitAgrees ? 0.02 : 0)
@@ -389,18 +407,18 @@ enum OpenShareMatchScorer {
             tier: effective,
             support: (sameISRC && metadataAgrees ? 4 : 0) + (albumMatch ? 1 : 0) + (explicitAgrees ? 1 : 0)
                 + (discSignal == .match ? 1 : 0) + (trackNumberSignal == .match ? 1 : 0)
-                + (releaseYearSignal == .match ? 1 : 0),
+                + (releaseYearSignal == .match ? 1 : 0) + externalSupport,
             analysis: target, evidence: evidence, isRejected: rejected
         )
     }
 
     /** Scores [tracks] (the first occurrence of each id) and orders them best first. */
-    static func rank(_ tracks: [OpenShareCatalogTrack], for source: SourceAnalysis, policy: OpenShareMatchingPolicy) -> [Scored] {
+    static func rank(_ tracks: [OpenShareCatalogTrack], for source: SourceAnalysis, policy: OpenShareMatchingPolicy, verify: ((OpenShareCatalogTrack) -> OpenShareRecordingVerification?)? = nil) -> [Scored] {
         var seen = Set<String>()
         var scored: [Scored] = []
         scored.reserveCapacity(tracks.count)
         for track in tracks where seen.insert(track.id).inserted {
-            scored.append(score(source, candidate: track, policy: policy))
+            scored.append(score(source, candidate: track, policy: policy, externalVerification: verify?(track)))
         }
         return rank(scored)
     }

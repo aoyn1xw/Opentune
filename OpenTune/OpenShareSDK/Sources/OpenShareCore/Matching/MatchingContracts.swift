@@ -118,6 +118,45 @@ public protocol OpenShareCatalogSearchProvider: Sendable {
 }
 
 /**
+ * What an external recording verifier concluded about one candidate. The SDK never imports
+ * the verifier: the destination supplies the verdict through `verifyRecording`, and the
+ * matcher treats it as corroboration of its own rules — the same procedure Library
+ * Intelligence, playlist creation and the rest of the host app already decide versions with.
+ */
+public struct OpenShareRecordingVerification: Hashable, Sendable {
+    /** The external verifier's verdict for this source/candidate pair. */
+    public enum Verdict: String, Hashable, Sendable, CaseIterable {
+        /** The candidate is the same recording as the source. */
+        case sameRecording
+        /** The candidate is provably a different recording (version, duration, or identifier contradiction). */
+        case differentRecording
+        /** Identity is plausible but the metadata doesn't confirm it — the matcher's own rules decide. */
+        case unverifiable
+        /** There is no usable title on one side, so nothing could be verified at all. */
+        case unsupported
+    }
+
+    public var verdict: Verdict
+    /** Human-readable reasons, in the verifier's own words. */
+    public var reasons: [String]
+
+    public init(verdict: Verdict, reasons: [String] = []) {
+        self.verdict = verdict
+        self.reasons = reasons
+    }
+}
+
+public extension OpenShareCatalogSearchProvider {
+    /**
+     * An external verifier's verdict for [candidate] against [source], when the destination has one.
+     * The default is no opinion: the matcher's own rules decide. The matching engine calls it once
+     * per scored candidate; it must be synchronous and cheap — a pure metadata comparison, never a
+     * network call — because it runs on the matching path for every candidate.
+     */
+    func verifyRecording(source: OpenShareTrack, candidate: OpenShareCatalogTrack) -> OpenShareRecordingVerification? { nil }
+}
+
+/**
  * How sure the matcher is. These are tiers from deterministic rules, not statistical
  * probabilities, and must not be presented as percentages.
  */

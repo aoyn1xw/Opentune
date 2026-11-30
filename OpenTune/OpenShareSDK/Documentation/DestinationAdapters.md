@@ -1,6 +1,6 @@
 # Destination adapters
 
-A destination adapter connects OpenShare to the host application. It is the only code an
+A destination adapter connects Open Share to the host application. It is the only code an
 application writes to take part in a transfer: an implementation of `OpenShareDestination` over the
 application's own catalog search, library and persistence. The SDK decides when each operation
 happens; the adapter only performs it.

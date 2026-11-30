@@ -300,7 +300,7 @@ public final class OpenShareClient: Sendable {
         } catch let error as OpenShareError {
             throw error
         } catch {
-            throw OpenShareError.storage("The OpenShare file couldn't be written.")
+            throw OpenShareError.storage("The Open Share file couldn't be written.")
         }
         session.documentFileName = fileName
         return try await engine(for: session, destination: destination, authorization: nil)

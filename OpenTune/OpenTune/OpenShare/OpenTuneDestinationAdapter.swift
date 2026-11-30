@@ -101,6 +101,79 @@ final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCata
         return song
     }
 
+    // MARK: Recording verification
+
+    /**
+     * The shared `RecordingMetadataVerifier`'s verdict for a candidate, so transfer matching
+     * and Library Intelligence decide version questions with one procedure instead of two.
+     * Synchronous and pure: a field mapping plus the verifier's deterministic rules, never a
+     * network call. The candidate is mapped from its decoded `Song` when the payload carries
+     * one (the exact mapping the verifier defines); the source is mapped field-by-field from
+     * the transfer track. Version flags translate 1:1 — the two `RecordingVersion` option sets
+     * share raw values by design.
+     */
+    func verifyRecording(source: OpenShareTrack, candidate: OpenShareCatalogTrack) -> OpenShareRecordingVerification? {
+        let sourceMetadata = Self.recordingMetadata(from: source)
+        let candidateMetadata: RecordingMetadata
+        if let song = try? Self.song(from: candidate) {
+            candidateMetadata = RecordingMetadata(song: song)
+        } else {
+            candidateMetadata = Self.recordingMetadata(from: candidate)
+        }
+        let verification = RecordingMetadataVerifier.verify(sourceMetadata, candidate: candidateMetadata)
+        let verdict: OpenShareRecordingVerification.Verdict
+        switch verification.verdict {
+        case .sameRecording: verdict = .sameRecording
+        case .differentRecording: verdict = .differentRecording
+        case .unverifiable: verdict = .unverifiable
+        case .unsupported: verdict = .unsupported
+        }
+        return OpenShareRecordingVerification(verdict: verdict, reasons: verification.reasons)
+    }
+
+    /** A source track as recording metadata, field by field. The source has no video flag. */
+    private static func recordingMetadata(from track: OpenShareTrack) -> RecordingMetadata {
+        RecordingMetadata(
+            sourceId: track.id,
+            title: track.title,
+            artists: track.artists.map(\.name),
+            album: track.album?.title,
+            durationMs: track.durationMs,
+            isrc: track.isrc,
+            isExplicit: track.isExplicit,
+            isVideo: false,
+            isUnofficial: false,
+            discNumber: track.discNumber,
+            trackNumber: track.trackNumber,
+            releaseYear: releaseYear(from: track.releaseDate ?? track.album?.releaseDate),
+            recordingVersion: track.recordingVersion.flatMap { $0.isEmpty ? nil : RecordingVersion(rawValue: $0.rawValue) }
+        )
+    }
+
+    /** A catalog track as recording metadata, used when its `Song` payload is unavailable. */
+    private static func recordingMetadata(from track: OpenShareCatalogTrack) -> RecordingMetadata {
+        RecordingMetadata(
+            sourceId: track.id,
+            title: track.title,
+            artists: track.artists,
+            album: track.album,
+            durationMs: track.durationMs,
+            isrc: track.isrc,
+            isExplicit: track.isExplicit,
+            isVideo: false,
+            isUnofficial: track.isUnofficial,
+            discNumber: track.discNumber,
+            trackNumber: track.trackNumber,
+            releaseYear: releaseYear(from: track.releaseDate)
+        )
+    }
+
+    /** The release year in a "YYYY", "YYYY-MM" or "YYYY-MM-DD" date, or nil when it has none. */
+    private static func releaseYear(from releaseDate: String?) -> Int? {
+        guard let releaseDate, releaseDate.count >= 4, let year = Int(releaseDate.prefix(4)) else { return nil }
+        return year
+    }
+
     static func error(for failure: Innertube.Failure) -> OpenShareError {
         switch failure {
         case let .rateLimited(seconds): return .rateLimited(retryAfterSeconds: seconds)
