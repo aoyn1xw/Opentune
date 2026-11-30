@@ -10,7 +10,6 @@ enum SettingsDestination: Hashable {
     case playback
     case downloads
     case library
-    case intelligence
     case lyrics
     case sing
     case haptics
@@ -61,9 +60,6 @@ struct AppearanceView: View {
                 NavigationLink(value: SettingsDestination.library) {
                     Label("Library", systemImage: "music.note.list")
                 }
-                NavigationLink(value: SettingsDestination.intelligence) {
-                    Label("Library Intelligence", systemImage: "sparkles")
-                }
                 NavigationLink(value: SettingsDestination.lyrics) {
                     Label("Lyrics", systemImage: "text.quote")
                 }
@@ -105,7 +101,6 @@ struct AppearanceView: View {
             case .playback: PlaybackSettingsView()
             case .downloads: DownloadsSettingsView()
             case .library: LibrarySettingsView()
-            case .intelligence: IntelligenceSettingsView()
             case .lyrics: LyricsSettingsView()
             case .sing: SingContentView()
             case .haptics: HapticsSettingsView()

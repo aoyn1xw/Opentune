@@ -16,7 +16,6 @@ struct PlaybackSettingsView: View {
                 Picker("Player background", selection: $playerBackground) {
                     Text("Artwork blur").tag("artwork")
                     Text("Gradient").tag("gradient")
-                    Text("AMOLED black").tag("amoled")
                 }
 
                 Toggle("Autoplay similar songs", isOn: $player.autoplay)
@@ -130,6 +129,14 @@ struct PlaybackSettingsView: View {
         }
         .navigationTitle("Playback")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // The "AMOLED black" option was removed: the player follows the
+            // Theme now, so a stored black-player choice has no picker row
+            // anymore. Fall back to the artwork background once.
+            if playerBackground == "amoled" {
+                playerBackground = "artwork"
+            }
+        }
         .sheet(isPresented: $showAudioSettings) {
             AudioSettingsSheet()
         }

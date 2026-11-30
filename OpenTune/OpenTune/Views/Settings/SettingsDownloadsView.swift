@@ -41,21 +41,6 @@ struct DownloadsSettingsView: View {
                         .foregroundStyle(AppTheme.subtle)
                         .monospacedDigit()
                 }
-
-                if let counts {
-                    LabeledContent("Queued") {
-                        Text("\(counts.queued)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                    }
-                    LabeledContent("Downloading") {
-                        Text("\(counts.active)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                    }
-                    LabeledContent("Paused") {
-                        Text("\(counts.paused)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                    }
-                    LabeledContent("Failed") {
-                        Text("\(counts.failed)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                    }
-                }
             }
 
             if !activeJobs.isEmpty {

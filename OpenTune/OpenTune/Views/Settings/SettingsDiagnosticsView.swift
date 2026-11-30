@@ -40,15 +40,6 @@ struct DiagnosticsSettingsView: View {
             }
 
             Section("Library") {
-                LabeledContent("Liked songs") {
-                    Text("\(library.liked.count)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                }
-                LabeledContent("Playlists") {
-                    Text("\(library.playlists.count)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                }
-                LabeledContent("Saved collections") {
-                    Text("\(library.saved.count)").foregroundStyle(AppTheme.subtle).monospacedDigit()
-                }
                 LabeledContent("Downloads") {
                     Text("\(library.downloads.count)").foregroundStyle(AppTheme.subtle).monospacedDigit()
                 }

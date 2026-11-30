@@ -7,8 +7,15 @@ struct LibrarySettingsView: View {
     @EnvironmentObject private var library: Library
 
     @AppStorage("library.layoutGrid") private var libraryGrid = false
+    @AppStorage("discovery.personalizationEnabled") private var personalizationEnabled = true
 
     @State private var exportURL: URL?
+    @State private var confirmResetProfile = false
+
+    private var appleIntelligenceAvailable: Bool {
+        if case .available = SystemLanguageModel.default.availability { return true }
+        return false
+    }
 
     var body: some View {
         Form {
@@ -29,56 +36,9 @@ struct LibrarySettingsView: View {
                 }
             }
 
-            Section {
-                Button {
-                    exportLibraryBackup()
-                } label: {
-                    Label("Export library backup (JSON)", systemImage: "square.and.arrow.up")
-                }
-            } footer: {
-                Text("A backup holds your playlists, likes, history and settings. It stays on this device until you share it.")
-            }
-        }
-        .navigationTitle("Library")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: Binding(
-            get: { exportURL.map { SettingsExportFile(url: $0) } },
-            set: { if $0 == nil { exportURL = nil } }
-        )) { item in
-            ShareSheet(items: [item.url])
-        }
-    }
-
-    private func exportLibraryBackup() {
-        let data = library.exportBackup()
-        let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try? data.write(to: url, options: .atomic)
-        exportURL = url
-    }
-}
-
-private struct SettingsExportFile: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-/** Settings › Library Intelligence. Keys unchanged from the old single-page Settings. */
-struct IntelligenceSettingsView: View {
-    @EnvironmentObject private var library: Library
-
-    @AppStorage("discovery.personalizationEnabled") private var personalizationEnabled = true
-
-    @State private var confirmResetProfile = false
-
-    private var appleIntelligenceAvailable: Bool {
-        if case .available = SystemLanguageModel.default.availability { return true }
-        return false
-    }
-
-    var body: some View {
-        Form {
-            Section {
+            // Library Intelligence lives here now (it was a one-toggle top-level
+            // category); the Discover personalization card links to the hub.
+            Section("Library Intelligence") {
                 Toggle("Personalized mixes & collections", isOn: $personalizationEnabled)
 
                 LabeledContent("Apple Intelligence") {
@@ -98,9 +58,25 @@ struct IntelligenceSettingsView: View {
             } footer: {
                 Text("This clears your listening history — including the statistics computed from it — and the signals used for personalized mixes and recommendations.")
             }
+
+            Section {
+                Button {
+                    exportLibraryBackup()
+                } label: {
+                    Label("Export library backup (JSON)", systemImage: "square.and.arrow.up")
+                }
+            } footer: {
+                Text("A backup holds your playlists, likes, history and settings. It stays on this device until you share it.")
+            }
         }
-        .navigationTitle("Library Intelligence")
+        .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: Binding(
+            get: { exportURL.map { SettingsExportFile(url: $0) } },
+            set: { if $0 == nil { exportURL = nil } }
+        )) { item in
+            ShareSheet(items: [item.url])
+        }
         .confirmationDialog("Clear listening history & reset recommendations?", isPresented: $confirmResetProfile, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) {
                 library.clearHistory()
@@ -109,4 +85,17 @@ struct IntelligenceSettingsView: View {
             Text("This deletes all listening history and resets your statistics, personalized mixes and recommendations.")
         }
     }
+
+    private func exportLibraryBackup() {
+        let data = library.exportBackup()
+        let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? data.write(to: url, options: .atomic)
+        exportURL = url
+    }
+}
+
+private struct SettingsExportFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }

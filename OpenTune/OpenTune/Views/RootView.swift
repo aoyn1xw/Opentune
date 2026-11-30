@@ -115,6 +115,7 @@ struct RootView: View {
                                 }
                             }
                     }
+                    .presentationDragIndicator(.visible)
                 case .transfer(let presentation):
                     // The whole transfer experience is the SDK's; OpenTune only presents it.
                     OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
@@ -124,6 +125,7 @@ struct RootView: View {
                         activeSheet = nil
                         openShare.present()
                     }
+                    .presentationDragIndicator(.visible)
                 case .search:
                     RoutedStack {
                         SearchView()
@@ -133,6 +135,7 @@ struct RootView: View {
                                 }
                             }
                     }
+                    .presentationDragIndicator(.visible)
                     .bottomScrollClearance()
                 }
             }

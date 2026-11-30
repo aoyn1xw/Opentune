@@ -69,6 +69,36 @@ enum WidgetStyle {
         guard let rgb = snapshot.accentRGB else { return accent }
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
+
+    /// Accent for widget *text* (headers, status labels, counts, small
+    /// informational glyphs): the preset darkened 40% in light mode,
+    /// mirroring `AppTheme.textAccent` — the vivid preset fails WCAG AA
+    /// 4.5:1 as text in light mode for 4 of 6 presets. In dark mode this
+    /// is the vivid preset. Fills, progress, and the artwork placeholder
+    /// keep the vivid `accent(for:)`.
+    static func textAccent(for entry: OpenTuneWidgetEntry) -> Color {
+        textAccent(for: entry.snapshot)
+    }
+
+    static func textAccent(for snapshot: WidgetSnapshot) -> Color {
+        textAccent(for: snapshot.accentRGB)
+    }
+
+    /// The default text accent (Crimson, darkened in light mode).
+    static var textAccent: Color {
+        textAccent(for: WidgetAccentRGB(red: 1.0, green: 0.353, blue: 0.396))
+    }
+
+    private static func textAccent(for rgb: WidgetAccentRGB?) -> Color {
+        let rgb = rgb ?? WidgetAccentRGB(red: 1.0, green: 0.353, blue: 0.396)
+        return Color(uiColor: UIColor { traits in
+            guard traits.userInterfaceStyle != .dark else {
+                return UIColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+            }
+            let k: CGFloat = 0.6
+            return UIColor(red: rgb.red * k, green: rgb.green * k, blue: rgb.blue * k, alpha: 1)
+        })
+    }
 }
 
 private struct WidgetContainer: ViewModifier {
@@ -146,8 +176,9 @@ struct WidgetArtwork: View {
 struct WidgetHeader: View {
     let title: String
     let systemImage: String
-    /// The entry's accent; defaults to the fallback crimson for previews.
-    var accent: Color = WidgetStyle.accent
+    /// The entry's text accent; defaults to the fallback crimson text accent
+    /// for previews. Headers are caption-bold text, so they use textAccent.
+    var accent: Color = WidgetStyle.textAccent
 
     var body: some View {
         HStack(spacing: 4) {
@@ -205,8 +236,9 @@ struct WidgetSongList: View {
     let systemImage: String
     let songs: [WidgetSongSummary]
     let emptyMessage: String
-    /// The entry's accent; defaults to the fallback crimson for previews.
-    var accent: Color = WidgetStyle.accent
+    /// The entry's text accent, passed through to the header; defaults to
+    /// the fallback crimson text accent for previews.
+    var accent: Color = WidgetStyle.textAccent
 
     var body: some View {
         let rows = Array(songs.prefix(family == .systemMedium ? 3 : 2))
@@ -302,7 +334,7 @@ struct NowPlayingWidgetView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(status)
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(WidgetStyle.accent(for: snapshot))
+                        .foregroundStyle(WidgetStyle.textAccent(for: snapshot))
                     Text(song?.title ?? "Nothing Playing")
                         .font(.headline)
                         .lineLimit(2)
@@ -325,7 +357,7 @@ struct NowPlayingWidgetView: View {
                     Spacer()
                     Image(systemName: snapshot.isPlaying ? "waveform" : "pause.fill")
                         .font(.headline)
-                        .foregroundStyle(WidgetStyle.accent(for: snapshot))
+                        .foregroundStyle(WidgetStyle.textAccent(for: snapshot))
                         .opacity(song == nil ? 0 : 1)
                 }
                 Spacer(minLength: 0)
@@ -461,7 +493,7 @@ struct RecentlyPlayedWidgetView: View {
                 systemImage: "clock.arrow.circlepath",
                 songs: entry.snapshot.recentSongs,
                 emptyMessage: "No recent tracks yet",
-                accent: WidgetStyle.accent(for: entry.snapshot)
+                accent: WidgetStyle.textAccent(for: entry.snapshot)
             )
         }
     }
@@ -477,7 +509,7 @@ struct RecentlyAddedWidget: Widget {
                 systemImage: "plus.circle",
                 songs: entry.snapshot.recentlyAdded,
                 emptyMessage: "Songs you add to your library show up here",
-                accent: WidgetStyle.accent(for: entry.snapshot)
+                accent: WidgetStyle.textAccent(for: entry.snapshot)
             )
             .openTuneWidgetContainer(entry)
             .widgetURL(Self.url(for: entry))
@@ -522,7 +554,7 @@ struct DailyMixWidgetView: View {
             if family == .systemMedium {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
-                        WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.accent(for: entry.snapshot))
+                        WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.textAccent(for: entry.snapshot))
                         Text(mix.title)
                             .font(.headline)
                             .lineLimit(2)
@@ -533,7 +565,7 @@ struct DailyMixWidgetView: View {
                         Spacer(minLength: 0)
                         Label("Play", systemImage: "play.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(WidgetStyle.accent(for: entry.snapshot))
+                            .foregroundStyle(WidgetStyle.textAccent(for: entry.snapshot))
                     }
                     .frame(maxWidth: 120, alignment: .leading)
                     VStack(alignment: .leading, spacing: 6) {
@@ -546,7 +578,7 @@ struct DailyMixWidgetView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.accent(for: entry.snapshot))
+                    WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.textAccent(for: entry.snapshot))
                     Spacer(minLength: 0)
                     Text(mix.title)
                         .font(.headline)
@@ -562,7 +594,7 @@ struct DailyMixWidgetView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.accent(for: entry.snapshot))
+                WidgetHeader(title: "Daily Mix", systemImage: "sparkles", accent: WidgetStyle.textAccent(for: entry.snapshot))
                 WidgetEmptyState(message: "Listen to more music in OpenTune to build your Daily Mix")
             }
         }
@@ -596,7 +628,7 @@ struct FavoritePlaylistsWidgetView: View {
     var body: some View {
         let playlists = entry.snapshot.favoritePlaylists
         VStack(alignment: .leading, spacing: 8) {
-            WidgetHeader(title: "Playlists", systemImage: "music.note.list", accent: WidgetStyle.accent(for: entry.snapshot))
+            WidgetHeader(title: "Playlists", systemImage: "music.note.list", accent: WidgetStyle.textAccent(for: entry.snapshot))
             if playlists.isEmpty {
                 WidgetEmptyState(message: "Create a playlist in OpenTune to see it here")
             } else if family == .systemMedium {
@@ -633,7 +665,7 @@ struct FavoritePlaylistsWidgetView: View {
                 .overlay {
                     Image(systemName: "music.note.list")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(WidgetStyle.accent(for: entry.snapshot))
+                        .foregroundStyle(WidgetStyle.textAccent(for: entry.snapshot))
                 }
             VStack(alignment: .leading, spacing: 1) {
                 Text(playlist.name)
@@ -695,7 +727,7 @@ struct ListeningStatsWidgetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .systemMedium:
             VStack(alignment: .leading, spacing: 10) {
-                WidgetHeader(title: "Listening Stats", systemImage: "chart.bar.fill", accent: WidgetStyle.accent(for: entry.snapshot))
+                WidgetHeader(title: "Listening Stats", systemImage: "chart.bar.fill", accent: WidgetStyle.textAccent(for: entry.snapshot))
                 HStack(spacing: 12) {
                     statBlock(icon: "headphones", value: Self.minutesText(stats.totalMinutes), label: "Listened")
                     statBlock(icon: "flame.fill", value: "\(stats.currentStreakDays)d", label: "Streak")
@@ -712,7 +744,7 @@ struct ListeningStatsWidgetView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         default:
             VStack(alignment: .leading, spacing: 6) {
-                WidgetHeader(title: "Stats", systemImage: "chart.bar.fill", accent: WidgetStyle.accent(for: entry.snapshot))
+                WidgetHeader(title: "Stats", systemImage: "chart.bar.fill", accent: WidgetStyle.textAccent(for: entry.snapshot))
                 Spacer(minLength: 0)
                 Text(Self.minutesText(stats.totalMinutes))
                     .font(.title3.weight(.bold))
@@ -738,7 +770,7 @@ struct ListeningStatsWidgetView: View {
         VStack(alignment: .leading, spacing: 3) {
             Image(systemName: icon)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(WidgetStyle.accent(for: entry.snapshot))
+                .foregroundStyle(WidgetStyle.textAccent(for: entry.snapshot))
             Text(value)
                 .font(.headline.weight(.bold))
                 .lineLimit(1)

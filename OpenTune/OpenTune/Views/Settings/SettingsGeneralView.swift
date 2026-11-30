@@ -121,7 +121,7 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                Toggle("Haptic feedback", isOn: $hapticsEnabled)
+                Toggle("Tap & selection feedback", isOn: $hapticsEnabled)
             } footer: {
                 Text("Tap and selection feedback. Music Haptics — feeling the music while it plays — has its own section.")
             }

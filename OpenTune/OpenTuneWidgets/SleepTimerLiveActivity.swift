@@ -17,12 +17,12 @@ struct SleepTimerLiveActivity: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    WidgetArtwork(fileName: state.artworkFile, size: 44, cornerRadius: 10)
+                    WidgetArtwork(fileName: state.artworkFile, size: 44, cornerRadius: 10, accent: state.accent)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     SleepCountdownLabel(state: state)
                         .font(.title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(state.accent)
+                        .foregroundStyle(.primary)
                         .frame(maxWidth: 80, alignment: .trailing)
                 }
                 DynamicIslandExpandedRegion(.center) {
@@ -96,7 +96,7 @@ struct SleepTimerLockScreenView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            WidgetArtwork(fileName: state.artworkFile, size: 56, cornerRadius: 12)
+            WidgetArtwork(fileName: state.artworkFile, size: 56, cornerRadius: 12, accent: state.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(state.title ?? "OpenTune")
                     .font(.headline)
@@ -105,9 +105,16 @@ struct SleepTimerLockScreenView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Label(state.sleepAtSongEnd ? "Stops after this song" : "Music stops in", systemImage: "moon.zzz.fill")
-                    .font(.caption)
-                    .foregroundStyle(state.accent)
+                // The text reads in the primary color on the dark translucent
+                // canvas; only the moon glyph keeps the accent.
+                Label {
+                    Text(state.sleepAtSongEnd ? "Stops after this song" : "Music stops in")
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "moon.zzz.fill")
+                        .foregroundStyle(state.accent)
+                }
+                .font(.caption)
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 8) {

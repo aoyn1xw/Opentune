@@ -17,7 +17,11 @@ struct OpenShareSettingsView: View {
 
                 NavigationLink(value: SettingsDestination.openShareHistory) {
                     Label("Open Share History", systemImage: "clock.arrow.circlepath")
-                        .badge(openShare.interruptedCount)
+                        .badge {
+                            if openShare.interruptedCount > 0 {
+                                Text("\(openShare.interruptedCount)")
+                            }
+                        }
                 }
 
                 LabeledContent("Playlist services") {
