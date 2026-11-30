@@ -79,53 +79,18 @@ enum AppTheme {
         currentPreset.color
     }
 
-    // MARK: Adaptive Light / Dark Colors
+    // MARK: Semantic Colors
 
-    static let background = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.043, green: 0.043, blue: 0.055, alpha: 1.0)
-            : UIColor.systemGroupedBackground
-    })
-
-    static let secondaryBackground = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.075, green: 0.075, blue: 0.094, alpha: 1.0)
-            : UIColor.secondarySystemGroupedBackground
-    })
-
-    static let card = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(white: 0.11, alpha: 1.0)
-            : UIColor.secondarySystemGroupedBackground
-    })
-
-    static let elevatedSurface = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(white: 0.16, alpha: 1.0)
-            : UIColor.tertiarySystemGroupedBackground
-    })
-
-    static let primaryText = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? .white : .label
-    })
-
-    static let subtle = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.6)
-            : UIColor.secondaryLabel
-    })
-
-    static let tertiaryText = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.38)
-            : UIColor.tertiaryLabel
-    })
-
-    static let separator = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.12)
-            : UIColor.separator
-    })
+    /// All colors are semantic system colors: they track light/dark appearance and
+    /// system background changes instead of pinning the app to a hardcoded dark palette.
+    static let background = Color(.systemGroupedBackground)
+    static let secondaryBackground = Color(.secondarySystemGroupedBackground)
+    static let card = Color(.secondarySystemGroupedBackground)
+    static let elevatedSurface = Color(.tertiarySystemGroupedBackground)
+    static let primaryText = Color(.label)
+    static let subtle = Color(.secondaryLabel)
+    static let tertiaryText = Color(.tertiaryLabel)
+    static let separator = Color(.separator)
 
     static let destructive = Color.red
     static let success = Color.green
@@ -134,6 +99,24 @@ enum AppTheme {
     static func adaptiveTint(from artworkColor: Color?, fallback: Color? = nil) -> Color {
         artworkColor ?? fallback ?? accent
     }
+}
+
+// MARK: - Type Scale
+
+/// Semantic type scale for music content. Use these instead of ad-hoc weights and sizes
+/// so song rows, shelves, and headers share one hierarchy. Navigation titles stay
+/// system-managed and are intentionally not part of this scale.
+enum AppType {
+    /// Large page titles (e.g. a playlist header rendered in content, not the nav bar).
+    static let pageTitle = Font.largeTitle.weight(.bold)
+    /// Section headings over shelves and lists.
+    static let sectionHeading = Font.headline
+    /// A song title in a row or the mini-player.
+    static let songTitle = Font.subheadline.weight(.semibold)
+    /// An artist line under a song title.
+    static let artist = Font.caption
+    /// Secondary metadata (counts, durations, dates).
+    static let metadata = Font.caption2
 }
 
 // MARK: - Haptics
@@ -199,31 +182,27 @@ private struct AccessibilityContextReader<Content: View>: View {
     }
 }
 
-// MARK: - Native Liquid Glass (iOS 26+) with Material Fallback (iOS 16–25)
+// MARK: - Native Liquid Glass (iOS 26+)
 
-/// Applies native Liquid Glass on iOS 26+ and clean system materials on iOS 16–25,
-/// automatically falling back to an opaque surface when Reduce Transparency is enabled.
+/// Applies genuine native Liquid Glass, falling back to an opaque surface only when
+/// Reduce Transparency is enabled. Glass belongs on navigation and interactive controls,
+/// never on content surfaces (cards, rows, result tiles) — those stay clean.
 struct LiquidGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     var tint: Color?
     var interactive: Bool
-    var prominentFallback: Bool
 
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
                 .background(AppTheme.elevatedSurface, in: shape)
-        } else if #available(iOS 26.0, *) {
-            content
-                .glassEffect(resolvedGlass, in: shape)
         } else {
             content
-                .background(prominentFallback ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.ultraThinMaterial), in: shape)
+                .glassEffect(resolvedGlass, in: shape)
         }
     }
 
-    @available(iOS 26.0, *)
     private var resolvedGlass: Glass {
         var glass = Glass.regular
         if let tint {
@@ -236,68 +215,50 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// Groups multiple Liquid Glass elements on iOS 26+ so they share sampling and morphing transitions.
+/// Groups multiple Liquid Glass elements so they share sampling and morphing transitions.
 struct LiquidGlassContainer<Content: View>: View {
     var spacing: CGFloat = AppSpacing.sm
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content()
-            }
-        } else {
+        GlassEffectContainer(spacing: spacing) {
             content()
         }
     }
 }
 
 extension View {
-    /// Applies native Liquid Glass (`glassEffect`) on iOS 26+ or `.ultraThinMaterial` / `.regularMaterial` on iOS 16–25.
+    /// Applies native Liquid Glass (`glassEffect`).
+    /// - Parameter prominentFallback: retained for source compatibility with existing call
+    ///   sites; it has no effect on iOS 26 and will be removed with those call sites.
     func liquidGlass<S: Shape>(
         in shape: S = Capsule(),
         tint: Color? = nil,
         interactive: Bool = false,
         prominentFallback: Bool = false
     ) -> some View {
-        modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive, prominentFallback: prominentFallback))
+        _ = prominentFallback
+        return modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive))
     }
 
-    /// Applies native `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` on iOS 26+,
-    /// with `.bordered` / `.borderedProminent` fallbacks on iOS 16–25.
+    /// Applies the native `.glass` / `.glassProminent` button styles.
+    /// The tint defaults to the app's accent via the environment (see `OpenTuneApp`).
     @ViewBuilder
     func liquidGlassButton(prominent: Bool = false, tint: Color? = nil) -> some View {
-        if #available(iOS 26.0, *) {
-            if prominent {
-                self.buttonStyle(.glassProminent)
-                    .tint(tint)
-            } else {
-                self.buttonStyle(.glass)
-                    .tint(tint)
-            }
+        if prominent {
+            self.buttonStyle(.glassProminent)
+                .tint(tint)
         } else {
-            if prominent {
-                self.buttonStyle(.borderedProminent)
-                    .tint(tint ?? AppTheme.accent)
-            } else {
-                self.buttonStyle(.bordered)
-                    .tint(tint ?? AppTheme.accent)
-            }
+            self.buttonStyle(.glass)
+                .tint(tint)
         }
     }
 
-    /// Adds clean bottom breathing room for scrollable `Form`/`List` content above floating chrome.
-    @ViewBuilder
+    /// Adds clean bottom breathing room for scrollable `Form`/`List` content above floating
+    /// chrome (the mini-player in the tab bar accessory). Applied once per tab in `RootView`;
+    /// views that also call it themselves keep their own (identical) value.
     func bottomScrollClearance(_ amount: CGFloat = AppSpacing.lg) -> some View {
-        if #available(iOS 17.0, *) {
-            self.contentMargins(.bottom, amount, for: .scrollContent)
-        } else {
-            self.safeAreaInset(edge: .bottom, spacing: 0) {
-                Color.clear
-                    .frame(height: amount)
-                    .allowsHitTesting(false)
-            }
-        }
+        self.contentMargins(.bottom, amount, for: .scrollContent)
     }
 }
 

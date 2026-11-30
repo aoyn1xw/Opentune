@@ -3,11 +3,12 @@ import OpenShare
 import SwiftUI
 import UIKit
 
-/// Primary top-level tabs in OpenTune.
+/// Primary top-level tabs in OpenTune: exactly three (spec part 2 §6).
+/// Search is not a tab; it opens from Discover's toolbar, the keyboard shortcut,
+/// Shortcuts, or a deep link.
 enum AppTab: String, CaseIterable, Identifiable {
     case home
     case discover
-    case search
     case library
     case recentlyPlayed
     case downloads
@@ -17,7 +18,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /** Destinations in the tab bar; the rest live in the iPad sidebar and in Library / toolbar links. */
-    static let primary: [AppTab] = [.home, .discover, .search, .library]
+    static let primary: [AppTab] = [.home, .discover, .library]
     static let secondary: [AppTab] = [.recentlyPlayed, .downloads, .statistics, .settings]
 
     /** The Library section a secondary destination opens, if it is one. */
@@ -34,7 +35,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "Home"
         case .discover: return "Discover"
-        case .search: return "Search"
         case .library: return "Library"
         case .recentlyPlayed: return "Recently Played"
         case .downloads: return "Downloads"
@@ -47,7 +47,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "house.fill"
         case .discover: return "sparkles"
-        case .search: return "magnifyingglass"
         case .library: return "square.stack.fill"
         case .recentlyPlayed: return "clock.arrow.circlepath"
         case .downloads: return "arrow.down.circle.fill"
@@ -62,16 +61,40 @@ struct RootView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var openShare: OpenShareCenter
     @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
-    @State private var showTransferOnboarding = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("general.restoreSession") private var restoreSession = true
-    @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "dark"
+    @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "system"
     @State private var selectedTab: AppTab
-    @State private var showPlayer = false
-    @State private var openPlayerToLyrics = false
     @State private var didRestoreSession = false
-    @State private var linkedPlaylist: LinkedPlaylist?
+    /** The single sheet router: one sheet at a time, last request wins, no races
+        between competing `.sheet` modifiers (the old code stacked four). */
+    @State private var activeSheet: RootSheet?
+    /** Last sidebar destination that wrote `library.tab`, so a re-appearance (e.g. coming
+        back from a pushed detail) does not overwrite a section picked inside Library. */
+    @State private var lastSidebarSection: AppTab?
+
+    /// Every sheet RootView can present. The player id is constant on purpose: the lyrics
+    /// flag only matters at presentation time, matching the old behavior where asking for
+    /// lyrics while the player was already up changed nothing.
+    private enum RootSheet: Identifiable {
+        case player(lyrics: Bool)
+        case playlist(id: String)
+        case transfer(OpenShareCenter.Presentation)
+        case onboarding
+        case search
+
+        var id: String {
+            switch self {
+            case .player: return "player"
+            case .playlist(let id): return "playlist-\(id)"
+            case .transfer(let presentation): return "transfer-\(presentation.id.uuidString)"
+            case .onboarding: return "onboarding"
+            case .search: return "search"
+            }
+        }
+    }
+
+    private var activeSheetID: String? { activeSheet?.id }
 
     init() {
         let raw = UserDefaults.standard.string(forKey: "general.startupTab") ?? AppTab.home.rawValue
@@ -81,11 +104,51 @@ struct RootView: View {
 
     var body: some View {
         rootTabView
-            .sheet(isPresented: $showPlayer, onDismiss: {
-                openPlayerToLyrics = false
-            }) {
-                PlayerView(initialPane: openPlayerToLyrics ? .lyrics : .cover)
-                    .presentationDragIndicator(.visible)
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .player(let lyrics):
+                    PlayerView(initialPane: lyrics ? .lyrics : .cover)
+                        .presentationDragIndicator(.visible)
+                case .playlist(let id):
+                    RoutedStack {
+                        LocalPlaylistView(id: id)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Done") { activeSheet = nil }
+                                }
+                            }
+                    }
+                case .transfer(let presentation):
+                    // The whole transfer experience is the SDK's; OpenTune only presents it.
+                    OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
+                case .onboarding:
+                    TransferOnboardingSheet {
+                        activeSheet = nil
+                        openShare.present()
+                    }
+                case .search:
+                    RoutedStack {
+                        SearchView()
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Done") { activeSheet = nil }
+                                }
+                            }
+                    }
+                    .bottomScrollClearance()
+                }
+            }
+            .onChange(of: openShare.presentation?.id) { _, newID in
+                if newID != nil, let presentation = openShare.presentation {
+                    activeSheet = .transfer(presentation)
+                }
+            }
+            .onChange(of: activeSheetID) { oldID, _ in
+                // Leaving the transfer sheet (dismissed or replaced): release the SDK
+                // presentation so it does not linger and re-present later.
+                if oldID?.hasPrefix("transfer-") == true {
+                    openShare.presentation = nil
+                }
             }
             .background(AppTheme.background.ignoresSafeArea())
             .background {
@@ -93,7 +156,7 @@ struct RootView: View {
                     onTogglePlay: { player.toggle() },
                     onNextTrack: { player.next() },
                     onPreviousTrack: { player.previous() },
-                    onFocusSearch: { selectedTab = .search }
+                    onFocusSearch: { activeSheet = .search }
                 )
                 .frame(width: 0, height: 0)
             }
@@ -110,59 +173,33 @@ struct RootView: View {
                 activity.webpageURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneShowNowPlaying)) { _ in
-                openPlayerToLyrics = false
-                showPlayer = true
+                activeSheet = .player(lyrics: false)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneShowLyrics)) { _ in
-                openPlayerToLyrics = true
-                showPlayer = true
+                activeSheet = .player(lyrics: true)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenPlaylist)) { note in
                 guard let id = note.userInfo?["playlistId"] as? String else { return }
-                showPlayer = false
-                linkedPlaylist = LinkedPlaylist(id: id)
-            }
-            .sheet(item: $linkedPlaylist) { link in
-                RoutedStack {
-                    LocalPlaylistView(id: link.id)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { linkedPlaylist = nil }
-                            }
-                        }
-                }
+                activeSheet = .playlist(id: id)
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { _ in
                 // Every transfer deep link opens OpenShare now; the old hub/center/unmatched
                 // destinations no longer exist (retired with the old transfer stack).
-                showPlayer = false
+                // The presentation's onChange above routes it to the sheet router.
                 openShare.present()
-            }
-            .onChange(of: openShare.presentation?.id) { value in
-                if value != nil { showPlayer = false }
-            }
-            .sheet(item: $openShare.presentation) { presentation in
-                // The whole transfer experience is the SDK's; OpenTune only presents it.
-                OpenShareTransferView(configuration: openShare.configuration, source: presentation.source)
-            }
-            .sheet(isPresented: $showTransferOnboarding) {
-                TransferOnboardingSheet {
-                    showTransferOnboarding = false
-                    openShare.present()
-                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
                 PendingSearchQuery.set(note.userInfo?["query"] as? String)
-                showPlayer = false
-                selectedTab = .search
+                activeSheet = .search
             }
             .task {
                 await NetworkMonitor.shared.start()
                 // First launch with an empty library: offer to bring music from another service, once.
+                // A pending transfer takes priority over onboarding — never replace it.
                 if !transferOnboardingShown {
                     transferOnboardingShown = true
-                    if library.playlists.isEmpty && library.liked.isEmpty {
-                        showTransferOnboarding = true
+                    if library.playlists.isEmpty && library.liked.isEmpty && openShare.presentation == nil {
+                        activeSheet = .onboarding
                     }
                 }
                 if !didRestoreSession {
@@ -176,59 +213,49 @@ struct RootView: View {
 
     @ViewBuilder
     private var rootTabView: some View {
-        if #available(iOS 26.0, *) {
-            TabView(selection: $selectedTab) {
-                Tab(AppTab.home.title, systemImage: AppTab.home.systemImage, value: .home) {
-                    RoutedStack { HomeView() }
-                }
-                Tab(AppTab.discover.title, systemImage: AppTab.discover.systemImage, value: .discover) {
-                    RoutedStack { DiscoverView() }
-                }
-                Tab(AppTab.search.title, systemImage: AppTab.search.systemImage, value: .search, role: .search) {
-                    RoutedStack { SearchView() }
-                }
-                Tab(AppTab.library.title, systemImage: AppTab.library.systemImage, value: .library) {
-                    RoutedStack { LibraryView() }
-                }
-                if horizontalSizeClass == .regular {
-                    TabSection("Your Music") {
-                        ForEach(AppTab.secondary) { tab in
-                            Tab(tab.title, systemImage: tab.systemImage, value: tab) {
-                                secondaryDestination(tab)
-                            }
-                            .defaultVisibility(.hidden, for: .tabBar)
-                        }
-                    }
-                    .defaultVisibility(.hidden, for: .tabBar)
-                }
-            }
-            .tabViewStyle(.sidebarAdaptable)
-            .tabViewBottomAccessory {
-                if player.current != nil {
-                    MiniPlayer(inNativeAccessory: true) { showPlayer = true }
-                }
-            }
-        } else {
-            TabView(selection: $selectedTab) {
+        TabView(selection: $selectedTab) {
+            Tab(AppTab.home.title, systemImage: AppTab.home.systemImage, value: .home) {
                 RoutedStack { HomeView() }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
-                    .tabItem { Label(AppTab.home.title, systemImage: AppTab.home.systemImage) }
-                    .tag(AppTab.home)
-
-                RoutedStack { DiscoverView() }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
-                    .tabItem { Label(AppTab.discover.title, systemImage: AppTab.discover.systemImage) }
-                    .tag(AppTab.discover)
-
-                RoutedStack { SearchView() }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
-                    .tabItem { Label(AppTab.search.title, systemImage: AppTab.search.systemImage) }
-                    .tag(AppTab.search)
-
+                    .bottomScrollClearance()
+            }
+            Tab(AppTab.discover.title, systemImage: AppTab.discover.systemImage, value: .discover) {
+                RoutedStack {
+                    DiscoverView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    Haptics.selection()
+                                    activeSheet = .search
+                                } label: {
+                                    Label("Search", systemImage: "magnifyingglass")
+                                }
+                                .accessibilityLabel("Search")
+                            }
+                        }
+                }
+                .bottomScrollClearance()
+            }
+            Tab(AppTab.library.title, systemImage: AppTab.library.systemImage, value: .library) {
                 RoutedStack { LibraryView() }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { fallbackMiniPlayer }
-                    .tabItem { Label(AppTab.library.title, systemImage: AppTab.library.systemImage) }
-                    .tag(AppTab.library)
+                    .bottomScrollClearance()
+            }
+            if horizontalSizeClass == .regular {
+                TabSection("Your Music") {
+                    ForEach(AppTab.secondary) { tab in
+                        Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                            secondaryDestination(tab)
+                        }
+                        .defaultVisibility(.hidden, for: .tabBar)
+                    }
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory {
+            if player.current != nil {
+                MiniPlayer { activeSheet = .player(lyrics: false) }
             }
         }
     }
@@ -246,175 +273,132 @@ struct RootView: View {
     private func secondaryDestination(_ tab: AppTab) -> some View {
         if tab == .settings {
             RoutedStack { AppearanceView() }
+                .bottomScrollClearance()
         } else {
             RoutedStack {
                 LibraryView()
                     .onAppear {
-                        if let section = tab.librarySection {
+                        // LibraryView only reads its section from the `library.tab`
+                        // default, so the section still goes through UserDefaults —
+                        // but only once per sidebar selection, never on re-appearance.
+                        // Proper fix (Library slice): give LibraryView an initial-section
+                        // parameter instead of persisted state.
+                        if lastSidebarSection != tab, let section = tab.librarySection {
+                            lastSidebarSection = tab
                             UserDefaults.standard.set(section.rawValue, forKey: "library.tab")
                         }
                     }
             }
-        }
-    }
-
-    /** Floating mini player inset cleanly above the tab bar on iOS 16–25. */
-    @ViewBuilder private var fallbackMiniPlayer: some View {
-        if player.current != nil {
-            MiniPlayer(inNativeAccessory: false) { showPlayer = true }
-                .padding(.horizontal, AppSpacing.xs)
-                .padding(.top, AppSpacing.xxs)
-                .padding(.bottom, AppSpacing.xs)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .adaptiveAnimation(.spring(response: 0.35, dampingFraction: 0.85), value: player.current?.videoId, reduceMotion: reduceMotion)
+            .bottomScrollClearance()
         }
     }
 }
 
-/** A playlist opened from a widget, Spotlight or a deep link. */
-private struct LinkedPlaylist: Identifiable {
-    let id: String
-}
-
-/** The playing song above the tab bar; tap or swipe up for the full player. */
+/** The playing song above the tab bar; tap or swipe up for the full player.
+    Rendered only inside `tabViewBottomAccessory` (iOS 26): the system owns the
+    background and the safe area, so there is no glass wrapper, no overlay stroke,
+    and no progress bar — the play button's ring is the only progress indicator. */
 struct MiniPlayer: View {
     @EnvironmentObject private var player: Player
     @AppStorage("appearance.artworkColors") private var artworkColors = true
-    var inNativeAccessory = false
     let open: () -> Void
 
     @State private var artworkTint: Color?
 
     var body: some View {
         if let song = player.current {
-            content(for: song)
-                .task(id: song.thumbnailUrl) {
-                    await refreshTint(for: song)
-                }
-        }
-    }
+            HStack(spacing: AppSpacing.sm) {
+                Artwork(url: song.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
+                    .frame(width: 36, height: 36)
 
-    @ViewBuilder
-    private func content(for song: Song) -> some View {
-        let artSize: CGFloat = inNativeAccessory ? 36 : 42
-        let controlSize: CGFloat = inNativeAccessory ? 34 : 38
-        let base = HStack(spacing: AppSpacing.sm) {
-            Artwork(url: song.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
-                .frame(width: artSize, height: artSize)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .lineLimit(1)
-                SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .caption)
-            }
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: AppSpacing.xxs) {
-                Button {
-                    Haptics.impact(.light)
-                    player.toggle()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(AppTheme.separator, lineWidth: 2.5)
-                        ProgressReader { progress in
-                            Circle()
-                                .trim(from: 0, to: progress.fraction)
-                                .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                        }
-                        if player.isBuffering && !player.isPlaying {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                        } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: inNativeAccessory ? 13 : 15, weight: .bold))
-                                .foregroundStyle(AppTheme.primaryText)
-                        }
-                    }
-                    .frame(width: controlSize, height: controlSize)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-
-                Button {
-                    Haptics.impact(.light)
-                    player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: inNativeAccessory ? 13 : 15, weight: .semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title)
+                        .font(AppType.songTitle)
                         .foregroundStyle(AppTheme.primaryText)
-                        .frame(width: 32, height: controlSize)
+                        .lineLimit(1)
+                    SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: AppType.artist)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next track")
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: AppSpacing.xxs) {
+                    Button {
+                        Haptics.impact(.light)
+                        player.toggle()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .stroke(AppTheme.separator, lineWidth: 2.5)
+                            ProgressReader { progress in
+                                Circle()
+                                    .trim(from: 0, to: progress.fraction)
+                                    .stroke(AppTheme.adaptiveTint(from: artworkTint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                            }
+                            if player.isBuffering && !player.isPlaying {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                            } else {
+                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(AppTheme.primaryText)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
+                    Button {
+                        Haptics.impact(.light)
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AppTheme.primaryText)
+                            .frame(width: 32, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Next track")
+                }
             }
-        }
-        .padding(.horizontal, AppSpacing.sm)
-        .padding(.vertical, inNativeAccessory ? 6 : 0)
-        .frame(minHeight: inNativeAccessory ? 44 : 60)
-        .overlay(alignment: .bottom) {
-            if !inNativeAccessory {
-                ProgressReader { progress in
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(AppTheme.adaptiveTint(from: artworkTint).opacity(0.85))
-                            .frame(width: proxy.size.width * progress.fraction, height: 2)
+            .padding(.horizontal, AppSpacing.sm)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.selection()
+                open()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 20).onEnded { value in
+                    if value.translation.height < -30 {
+                        Haptics.selection()
+                        open()
+                    } else if value.translation.width < -60 {
+                        Haptics.impact(.light)
+                        player.next()
+                    } else if value.translation.width > 60 {
+                        Haptics.impact(.light)
+                        player.previous()
                     }
                 }
-                .frame(height: 2)
-                .padding(.horizontal, AppSpacing.md)
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Now playing: \(song.title) by \(song.artist)")
+            .accessibilityHint("Double-tap to open full player, or swipe left or right to change track")
+            .accessibilityAction(named: player.isPlaying ? "Pause" : "Play") {
+                player.toggle()
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Haptics.selection()
-            open()
-        }
-        .gesture(
-            DragGesture(minimumDistance: 20).onEnded { value in
-                if value.translation.height < -30 {
-                    Haptics.selection()
-                    open()
-                } else if value.translation.width < -60 {
-                    Haptics.impact(.light)
-                    player.next()
-                } else if value.translation.width > 60 {
-                    Haptics.impact(.light)
-                    player.previous()
-                }
+            .accessibilityAction(named: "Next track") {
+                player.next()
             }
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Now playing: \(song.title) by \(song.artist)")
-        .accessibilityHint("Double-tap to open full player, or swipe left or right to change track")
-        .accessibilityAction(named: player.isPlaying ? "Pause" : "Play") {
-            player.toggle()
-        }
-        .accessibilityAction(named: "Next track") {
-            player.next()
-        }
-        .accessibilityAction(named: "Previous track") {
-            player.previous()
-        }
-
-        if inNativeAccessory {
-            base
-        } else {
-            base
-                .liquidGlass(
-                    in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous),
-                    tint: artworkColors ? artworkTint?.opacity(0.25) : nil,
-                    interactive: true,
-                    prominentFallback: true
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous)
-                        .stroke(AppTheme.separator.opacity(0.6), lineWidth: 0.5)
-                )
+            .accessibilityAction(named: "Previous track") {
+                player.previous()
+            }
+            .task(id: song.thumbnailUrl) {
+                await refreshTint(for: song)
+            }
         }
     }
 

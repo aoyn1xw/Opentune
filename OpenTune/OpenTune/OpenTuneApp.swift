@@ -12,6 +12,14 @@ struct OpenTuneApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // App-wide defaults for appearance preferences. Registered defaults win over the
+        // @AppStorage fallback values declared in the views, so every reader — RootView,
+        // AppReadability, and the Settings pickers — sees the same default: follow the
+        // system appearance, and use the regular font weight instead of medium.
+        UserDefaults.standard.register(defaults: [
+            "appearance.colorScheme": "system",
+            "appearance.weight": "regular",
+        ])
         let library = Library()
         let player = Player(library: library)
         _library = StateObject(wrappedValue: library)
