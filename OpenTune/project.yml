@@ -70,6 +70,7 @@ targets:
         MusicHapticsSupported: true
         BGTaskSchedulerPermittedIdentifiers:
           - com.opentune.downloads.refresh
+          - com.opentune.lyrics.refresh
         ITSAppUsesNonExemptEncryption: false
         NSSupportsLiveActivities: true
         NSUserActivityTypes:

@@ -4,11 +4,16 @@ import OpenTuneCore
 import SwiftUI
 import UIKit
 
+#if canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
+
 @main
 struct OpenTuneApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
     @StateObject private var openShare: OpenShareCenter
+    @StateObject private var haptics: MusicHapticsManager
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -28,6 +33,15 @@ struct OpenTuneApp: App {
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: player)
         _openShare = StateObject(wrappedValue: OpenShareCenter(library: library))
+        // Music Haptics (W3b): constructed here with the Player and Library
+        // and kept alive for the app's lifetime, as the manager's own docs
+        // instruct; Settings reads its published state.
+        _haptics = StateObject(wrappedValue: MusicHapticsManager(player: player, library: library))
+        // Lyrics translation refresh (W2c): register the BGProcessingTask so
+        // translations for downloaded and recently played songs can be
+        // prepared in the background. The identifier must also be listed in
+        // BGTaskSchedulerPermittedIdentifiers in project.yml.
+        registerLyricsBackgroundRefresh(library: library)
         AppPlaybackBridge.shared.register(player: player, library: library)
         SpotlightIndexer.shared.indexLibrary(library)
         LiveActivityController.shared.attach(player: player)
@@ -52,6 +66,7 @@ struct OpenTuneApp: App {
                 .environmentObject(player)
                 .environmentObject(player.progress)
                 .environmentObject(openShare)
+                .environmentObject(haptics)
                 .tint(Theme.accent)
                 .onOpenURL { url in
                     // opentune:// links go to the bridge (which routes opentune://transfer… to OpenShare);
@@ -101,4 +116,66 @@ private func removeIfInInbox(_ url: URL) {
     guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
     let inbox = documents.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
     if url.standardizedFileURL.path.hasPrefix(inbox + "/") { try? FileManager.default.removeItem(at: url) }
+}
+
+/** A `BGProcessingTask` handed to a `Task`. The task object is only ever touched from the one background task that owns it; the box just carries it across the Sendable boundary. */
+private final class LyricsBackgroundTaskBox: @unchecked Sendable {
+    let task: BGProcessingTask
+    init(_ task: BGProcessingTask) { self.task = task }
+}
+
+/**
+ * Registers the lyrics-translation background refresh (W2c/W3d), mirroring
+ * `DownloadManager.registerBackgroundTasks()`: on a background launch the
+ * handler asks the translation manager to prepare translations for the
+ * listener's downloaded songs first (their lyrics are already local) and
+ * then recent plays, and re-schedules itself. The durable guarantee is
+ * still the persisted translation cache plus re-request on lyrics load —
+ * the background pass only warms it.
+ */
+private func registerLyricsBackgroundRefresh(library: Library) {
+    #if canImport(BackgroundTasks)
+    BGTaskScheduler.shared.register(forTaskWithIdentifier: LyricsTranslationManager.backgroundTaskIdentifier, using: nil) { task in
+        guard let processingTask = task as? BGProcessingTask else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+        let box = LyricsBackgroundTaskBox(processingTask)
+        processingTask.expirationHandler = {
+            LyricsTranslationManager.shared.cancelAllTranslations()
+        }
+        // Library is @MainActor, so the whole pass runs as a @MainActor
+        // task: the snapshot reads library state, and the translation
+        // manager's enqueue calls are cheap and non-blocking.
+        Task { @MainActor in
+            var seen: Set<String> = []
+            var songs: [(Song, LyricsTranslationPriority)] = []
+            for downloaded in library.downloads.prefix(10) {
+                seen.insert(downloaded.song.videoId)
+                songs.append((downloaded.song, .downloaded))
+            }
+            for record in library.history.prefix(10) where !seen.contains(record.song.videoId) {
+                songs.append((record.song, .recent))
+            }
+            let manager = LyricsTranslationManager.shared
+            let target = manager.effectiveTargetLanguage()
+            for (song, priority) in songs {
+                await manager.requestTranslation(for: song, target: target, priority: priority)
+            }
+            box.task.setTaskCompleted(success: true)
+            scheduleLyricsBackgroundRefresh()
+        }
+    }
+    scheduleLyricsBackgroundRefresh()
+    #endif
+}
+
+/** Asks the system to run the lyrics refresh later; best-effort, may be refused. */
+private func scheduleLyricsBackgroundRefresh() {
+    #if canImport(BackgroundTasks)
+    let request = BGProcessingTaskRequest(identifier: LyricsTranslationManager.backgroundTaskIdentifier)
+    request.requiresNetworkConnectivity = true
+    request.requiresExternalPower = false
+    try? BGTaskScheduler.shared.submit(request)
+    #endif
 }

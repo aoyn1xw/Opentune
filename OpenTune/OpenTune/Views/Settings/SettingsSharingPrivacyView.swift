@@ -1,0 +1,112 @@
+import OpenShare
+import OpenTuneCore
+import SwiftUI
+
+/** Settings › Open Share. The one in-app entry point for transfers. */
+struct OpenShareSettingsView: View {
+    @EnvironmentObject private var openShare: OpenShareCenter
+
+    var body: some View {
+        Form {
+            Section {
+                Button {
+                    openShare.present()
+                } label: {
+                    Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
+                }
+
+                NavigationLink(value: SettingsDestination.openShareHistory) {
+                    Label("Open Share History", systemImage: "clock.arrow.circlepath")
+                        .badge(openShare.interruptedCount)
+                }
+
+                LabeledContent("Playlist services") {
+                    Text(openShare.configuration.providers.map(\.displayName).formatted(.list(type: .and)))
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            } footer: {
+                Text("Open Share rebuilds a playlist from its link: it reads the playlist, finds each song in OpenTune's catalog and creates the playlist for you.")
+            }
+        }
+        .navigationTitle("Open Share")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/**
+ * Settings › Privacy. Keys unchanged from the old single-page Settings.
+ * The reset row's label now matches its dialog ("Reset all OpenTune
+ * data") — the old label described a narrower scope than the dialog.
+ */
+struct PrivacySettingsView: View {
+    @EnvironmentObject private var library: Library
+
+    @AppStorage(Library.recordHistoryKey) private var recordHistory = true
+
+    @State private var confirmClearHistory = false
+    @State private var confirmClearSearches = false
+    @State private var confirmResetAll = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Record listening history", isOn: $recordHistory)
+            } footer: {
+                Text("Listening history powers statistics, recommendations, smart playlists and collections. It stays on this device.")
+            }
+
+            Section("Clear Data") {
+                Button(role: .destructive) {
+                    confirmClearHistory = true
+                } label: {
+                    Label("Clear listening history", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(library.historyCount == 0)
+
+                Button(role: .destructive) {
+                    confirmClearSearches = true
+                } label: {
+                    Label("Clear recent searches", systemImage: "magnifyingglass")
+                }
+                .disabled(library.searches.isEmpty)
+
+                Button(role: .destructive) {
+                    confirmResetAll = true
+                } label: {
+                    Label("Reset all OpenTune data", systemImage: "exclamationmark.triangle")
+                }
+            }
+        }
+        .navigationTitle("Privacy")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Clear listening history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) {
+                library.clearHistory()
+            }
+        }
+        .confirmationDialog("Clear recent searches?", isPresented: $confirmClearSearches, titleVisibility: .visible) {
+            Button("Clear Searches", role: .destructive) {
+                library.clearSearches()
+            }
+        }
+        .confirmationDialog("Reset all OpenTune data?", isPresented: $confirmResetAll, titleVisibility: .visible) {
+            Button("Reset Everything", role: .destructive) {
+                resetAllData()
+            }
+        } message: {
+            Text("This deletes your listening history, recent searches, downloads, and resets preferences to defaults.")
+        }
+    }
+
+    private func resetAllData() {
+        library.clearHistory()
+        library.clearSearches()
+        for download in library.downloads {
+            library.removeDownload(download.song.videoId)
+        }
+        if let bundleId = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bundleId)
+        }
+        Haptics.notification(.warning)
+    }
+}
