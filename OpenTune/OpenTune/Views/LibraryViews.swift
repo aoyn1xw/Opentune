@@ -261,37 +261,7 @@ struct LibraryView: View {
         }
         // Confirmation feedback is a transient toast over the content, not a
         // banner pinned under the chips that occupies permanent chrome.
-        .overlay(alignment: .top) {
-            if let statusBanner {
-                HStack(spacing: AppSpacing.xs) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(AppTheme.accent)
-                    Text(statusBanner)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.primaryText)
-                    Button {
-                        self.statusBanner = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.subtle)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.md)
-                .padding(.vertical, AppSpacing.xs)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-                .padding(.top, AppSpacing.sm)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: statusBanner)
-        .task(id: statusBanner) {
-            guard statusBanner != nil else { return }
-            try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled else { return }
-            withAnimation { statusBanner = nil }
-        }
+        .transientToast(message: $statusBanner)
         .alert("Rename Folder", isPresented: Binding(
             get: { renamingFolder != nil },
             set: { if !$0 { renamingFolder = nil } }
@@ -332,26 +302,7 @@ struct LibraryView: View {
             // Playlists, Albums, Artists and the rest it silently did nothing.
             if sortAppliesToCurrentTab {
             Menu {
-                Section("Sort By") {
-                    ForEach(SortField.allCases) { field in
-                        Button {
-                            Haptics.selection()
-                            if sortField == field {
-                                sortAscending.toggle()
-                            } else {
-                                sortFieldRaw = field.rawValue
-                                sortAscending = true
-                            }
-                        } label: {
-                            HStack {
-                                Text(LocalizedStringKey(field.rawValue))
-                                if sortField == field {
-                                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
-                                }
-                            }
-                        }
-                    }
-                }
+                SortBySection(sortFieldRaw: $sortFieldRaw, sortAscending: $sortAscending)
 
                 Section("Layout") {
                     Button {
@@ -421,12 +372,10 @@ struct LibraryView: View {
                 } label: {
                     Label("Storage Usage", systemImage: "internaldrive")
                 }
-                Button {
-                    library.cleanupStorage()
-                    statusBanner = String(localized: "Storage cleaned up (\(ByteCountFormatter.string(fromByteCount: library.storageUsageBytes, countStyle: .file)) used).")
-                } label: {
-                    Label("Clean Up Storage", systemImage: "sparkles")
-                }
+                // Clean Up used to live here too, deleting immediately with
+                // only a toast afterwards. It now lives in the Storage sheet
+                // alone, behind a confirmation, so the menu stays a set of
+                // non-destructive destinations.
 
                 Divider()
 
@@ -524,15 +473,10 @@ struct LibraryView: View {
                     emptyMessage: "Songs you add or download will appear here."
                 )
             case .played:
-                if isSelecting {
-                    songSectionView(
-                        songs: filteredSongs(library.recent),
-                        emptyTitle: "Nothing played recently",
-                        emptyMessage: "Your recent listening activity appears here."
-                    )
-                } else {
-                    recentlyPlayedView
-                }
+                // The grouped album view stays put in select mode too —
+                // selection happens on its entries; it never flattens into
+                // a different list just because selection is on.
+                recentlyPlayedView
             case .mostPlayed:
                 let mostPlayed = library.allLibrarySongs
                     .filter { library.playCount(for: $0.videoId) > 0 }
@@ -572,7 +516,7 @@ struct LibraryView: View {
                         } label: {
                             HStack(spacing: AppSpacing.sm) {
                                 Image(systemName: "folder.fill")
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.textAccent)
                                 Text(folder.name)
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryText)
@@ -782,35 +726,55 @@ struct LibraryView: View {
                                 switch entry {
                                 case .song(let song):
                                     Button {
-                                        Haptics.selection()
-                                        if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
-                                            player.play(songs, from: index)
+                                        if isSelecting {
+                                            toggleSelection(song.videoId)
                                         } else {
-                                            player.play([song])
+                                            Haptics.selection()
+                                            if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
+                                                player.play(songs, from: index)
+                                            } else {
+                                                player.play([song])
+                                            }
                                         }
                                     } label: {
-                                        MediaCard(
-                                            title: song.title,
-                                            subtitle: song.artist,
-                                            thumbnailUrl: song.thumbnailUrl,
-                                            explicit: song.isExplicit == true,
-                                            width: nil
-                                        )
-                                        .padding(.top, 6)
+                                        ZStack(alignment: .topTrailing) {
+                                            MediaCard(
+                                                title: song.title,
+                                                subtitle: song.artist,
+                                                thumbnailUrl: song.thumbnailUrl,
+                                                explicit: song.isExplicit == true,
+                                                width: nil
+                                            )
+                                            .padding(.top, 6)
+                                            if isSelecting {
+                                                SelectionCheckmark(isSelected: selectedIds.contains(song.videoId))
+                                            }
+                                        }
                                     }
+                                    .modifier(SelectedAccessibility(selected: isSelecting && selectedIds.contains(song.videoId), title: song.title))
                                     .buttonStyle(.plain)
 
                                 case .album(let collection):
                                     Button {
-                                        Haptics.selection()
-                                        if let albumId = collection.albumId {
-                                            openRoute?(.collection(browseId: albumId, title: collection.title))
+                                        if isSelecting {
+                                            toggleAlbumSelection(collection)
                                         } else {
-                                            activeSheet = .recentCollection(collection)
+                                            Haptics.selection()
+                                            if let albumId = collection.albumId {
+                                                openRoute?(.collection(browseId: albumId, title: collection.title))
+                                            } else {
+                                                activeSheet = .recentCollection(collection)
+                                            }
                                         }
                                     } label: {
-                                        RecentCollectionCard(collection: collection, width: nil)
+                                        ZStack(alignment: .topTrailing) {
+                                            RecentCollectionCard(collection: collection, width: nil)
+                                            if isSelecting {
+                                                SelectionCheckmark(isSelected: albumSongsSelected(collection))
+                                            }
+                                        }
                                     }
+                                    .modifier(SelectedAccessibility(selected: isSelecting && albumSongsSelected(collection), title: collection.title))
                                     .buttonStyle(.plain)
                                     .contextMenu {
                                         if let albumId = collection.albumId {
@@ -853,8 +817,10 @@ struct LibraryView: View {
                     ForEach(entries) { entry in
                         switch entry {
                         case .song(let song):
-                            SongRow(song: song) {
-                                if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
+                            SongRow(song: song, isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil) {
+                                if isSelecting {
+                                    toggleSelection(song.videoId)
+                                } else if let index = songs.firstIndex(where: { $0.videoId == song.videoId }) {
                                     player.play(songs, from: index)
                                 } else {
                                     player.play([song])
@@ -865,8 +831,12 @@ struct LibraryView: View {
                         case .album(let collection):
                             DisclosureGroup {
                                 ForEach(Array(collection.songs.enumerated()), id: \.element.videoId) { index, song in
-                                    SongRow(song: song) {
-                                        player.play(collection.songs, from: index)
+                                    SongRow(song: song, isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil) {
+                                        if isSelecting {
+                                            toggleSelection(song.videoId)
+                                        } else {
+                                            player.play(collection.songs, from: index)
+                                        }
                                     }
                                     .listRowBackground(Color.clear)
                                 }
@@ -881,7 +851,11 @@ struct LibraryView: View {
                                             .foregroundStyle(.white)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2)
-                                            .background(.ultraThinMaterial, in: Capsule())
+                                            // Same black scrim as the grid
+                                            // checkmark: white-on-material
+                                            // washes out over bright art in
+                                            // light mode.
+                                            .background(.black.opacity(0.45), in: Capsule())
                                             .padding(3)
                                     }
 
@@ -905,7 +879,7 @@ struct LibraryView: View {
                                         } label: {
                                             Image(systemName: "arrow.up.forward.square")
                                                 .font(.body)
-                                                .foregroundStyle(AppTheme.accent)
+                                                .foregroundStyle(AppTheme.textAccent)
                                         }
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("Open \(collection.title)")
@@ -958,14 +932,7 @@ struct LibraryView: View {
                                         width: nil
                                     )
                                     if isSelecting {
-                                        // A scrim behind the ring so the
-                                        // unselected state reads on light art.
-                                        Image(systemName: selectedIds.contains(song.videoId) ? "checkmark.circle.fill" : "circle")
-                                            .font(.title3)
-                                            .foregroundStyle(selectedIds.contains(song.videoId) ? AppTheme.accent : .white)
-                                            .background(Circle().fill(.black.opacity(0.45)))
-                                            .padding(AppSpacing.xs)
-                                            .accessibilityHidden(true)
+                                        SelectionCheckmark(isSelected: selectedIds.contains(song.videoId))
                                     }
                                 }
                             }
@@ -1135,7 +1102,15 @@ struct LibraryView: View {
                                     .frame(width: 52, height: 52)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(artist.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryText).lineLimit(1)
-                                    Text("Artist").font(.subheadline).foregroundStyle(AppTheme.subtle)
+                                    // SavedArtist carries no count; count the
+                                    // library's tracks by this artist, and
+                                    // drop the subtitle when there are none
+                                    // rather than printing the literal word
+                                    // "Artist" under every name.
+                                    let trackCount = library.allLibrarySongs.filter { $0.artistId == artist.browseId }.count
+                                    if trackCount > 0 {
+                                        Text(songCount(trackCount)).font(.subheadline).foregroundStyle(AppTheme.subtle)
+                                    }
                                 }
                             }
                         }
@@ -1236,34 +1211,35 @@ struct LibraryView: View {
                 }
 
                 if !songs.isEmpty {
-                    playShuffleHeader(songs)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    // The "N songs • X on device" line is metadata about the
+                    // list, not a row in it — it lives in the section footer.
+                    Section {
+                        playShuffleHeader(songs)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
 
-                    Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on device")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.subtle)
-                        .listRowBackground(Color.clear)
-                }
-
-                ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
-                    SongRow(
-                        song: song,
-                        isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil
-                    ) {
-                        if isSelecting {
-                            toggleSelection(song.videoId)
-                        } else {
-                            player.play(songs, from: index)
+                        ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                            SongRow(
+                                song: song,
+                                isSelected: isSelecting ? selectedIds.contains(song.videoId) : nil
+                            ) {
+                                if isSelecting {
+                                    toggleSelection(song.videoId)
+                                } else {
+                                    player.play(songs, from: index)
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    library.removeDownload(song.videoId)
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
                         }
-                    }
-                    .listRowBackground(Color.clear)
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            library.removeDownload(song.videoId)
-                        } label: {
-                            Label("Remove", systemImage: "trash")
-                        }
+                    } footer: {
+                        Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on device")
                     }
                 }
             }
@@ -1307,6 +1283,8 @@ struct LibraryView: View {
                 }
             }
             Spacer(minLength: 0)
+            // One treatment for the row's actions: Retry, Resume and Cancel
+            // are all small bordered buttons (Cancel used to be a lone icon).
             if job.state == .failed {
                 Button("Retry") {
                     // A failed job re-enqueues as a fresh attempt.
@@ -1321,14 +1299,11 @@ struct LibraryView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             } else {
-                Button {
+                Button("Cancel") {
                     library.cancelDownload(job.videoId)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(AppTheme.subtle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .accessibilityLabel("Cancel download of \(job.song.title)")
             }
         }
@@ -1482,7 +1457,7 @@ struct SmartPlaylistsListView: View {
                                 RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
                                     .fill(AppTheme.accent.opacity(0.2))
                                 Image(systemName: "wand.and.stars")
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.textAccent)
                             }
                             .frame(width: 52, height: 52)
 
@@ -1703,26 +1678,7 @@ struct ImportedListView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Section("Sort By") {
-                        ForEach(["Title", "Artist", "Album", "Date Added", "Play Count"], id: \.self) { field in
-                            Button {
-                                Haptics.selection()
-                                if sortFieldRaw == field {
-                                    sortAscending.toggle()
-                                } else {
-                                    sortFieldRaw = field
-                                    sortAscending = true
-                                }
-                            } label: {
-                                HStack {
-                                    Text(LocalizedStringKey(field))
-                                    if sortFieldRaw == field {
-                                        Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    SortBySection(sortFieldRaw: $sortFieldRaw, sortAscending: $sortAscending)
                 } label: {
                     Image(systemName: "arrow.up.arrow.down.circle")
                         .accessibilityLabel("Sort")
@@ -1731,36 +1687,15 @@ struct ImportedListView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if isSelecting {
-                LiquidGlassContainer {
-                    HStack(spacing: AppSpacing.sm) {
-                        Text("\(selectedIds.count) selected")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.primaryText)
-                        Spacer()
-                        Button {
-                            activeSheet = .bulkPicker
-                        } label: {
-                            Label("Add to Playlist", systemImage: "text.badge.plus")
-                        }
-                        .liquidGlassButton(prominent: true)
-                        .disabled(selectedIds.isEmpty)
-                        Button(role: .destructive) {
-                            for id in selectedIds {
-                                library.removeImportedTrack(id)
-                            }
-                            selectedIds.removeAll()
-                            isSelecting = false
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        .liquidGlassButton(prominent: false)
-                        .disabled(selectedIds.isEmpty)
+                BulkActionBar(selectedCount: selectedIds.count) {
+                    activeSheet = .bulkPicker
+                } onRemove: {
+                    for id in selectedIds {
+                        library.removeImportedTrack(id)
                     }
-                    .padding(.horizontal, AppSpacing.md)
-                    .padding(.vertical, AppSpacing.sm)
+                    selectedIds.removeAll()
+                    isSelecting = false
                 }
-                .padding(.horizontal, AppSpacing.md)
-                .padding(.bottom, AppSpacing.sm)
             }
         }
         .fileImporter(isPresented: $showAudioImporter, allowedContentTypes: supportedAudioTypes, allowsMultipleSelection: true) { result in
@@ -1787,37 +1722,7 @@ struct ImportedListView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .overlay(alignment: .top) {
-            if let statusMessage {
-                HStack(spacing: AppSpacing.xs) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(AppTheme.accent)
-                    Text(statusMessage)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.primaryText)
-                    Button {
-                        self.statusMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.subtle)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.md)
-                .padding(.vertical, AppSpacing.xs)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-                .padding(.top, AppSpacing.sm)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: statusMessage)
-        .task(id: statusMessage) {
-            guard statusMessage != nil else { return }
-            try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled else { return }
-            withAnimation { statusMessage = nil }
-        }
+        .transientToast(message: $statusMessage)
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .bulkPicker:
@@ -1835,37 +1740,14 @@ struct ImportedListView: View {
     // MARK: - Bulk Action Bar
 
     private var bulkActionBar: some View {
-        LiquidGlassContainer {
-            HStack(spacing: AppSpacing.sm) {
-                Text("\(selectedIds.count) selected")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-
-                Spacer()
-
-                Button {
-                    activeSheet = .bulkPlaylistPicker
-                } label: {
-                    Label("Add to Playlist", systemImage: "text.badge.plus")
-                }
-                .liquidGlassButton(prominent: true)
-                .disabled(selectedIds.isEmpty)
-
-                if currentTab == .favorites || currentTab == .downloads {
-                    Button(role: .destructive) {
-                        bulkRemoveSelected()
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                    }
-                    .liquidGlassButton(prominent: false, tint: AppTheme.destructive)
-                    .disabled(selectedIds.isEmpty)
-                }
-            }
-            .padding(.horizontal, AppSpacing.md)
-            .padding(.vertical, AppSpacing.sm)
+        BulkActionBar(
+            selectedCount: selectedIds.count,
+            showsRemove: currentTab == .favorites || currentTab == .downloads
+        ) {
+            activeSheet = .bulkPlaylistPicker
+        } onRemove: {
+            bulkRemoveSelected()
         }
-        .padding(.horizontal, AppSpacing.md)
-        .padding(.bottom, AppSpacing.xs)
     }
 
     private func bulkRemoveSelected() {
@@ -1918,6 +1800,22 @@ struct ImportedListView: View {
             selectedIds.remove(id)
         } else {
             selectedIds.insert(id)
+        }
+    }
+
+    /** An album entry counts as selected when every one of its songs is. */
+    private func albumSongsSelected(_ collection: RecentAlbumCollection) -> Bool {
+        !collection.songs.isEmpty && collection.songs.allSatisfy { selectedIds.contains($0.videoId) }
+    }
+
+    /** Tapping an album entry in select mode toggles all of its songs. */
+    private func toggleAlbumSelection(_ collection: RecentAlbumCollection) {
+        Haptics.selection()
+        let ids = collection.songs.map(\.videoId)
+        if albumSongsSelected(collection) {
+            selectedIds.subtract(ids)
+        } else {
+            selectedIds.formUnion(ids)
         }
     }
 
@@ -2013,6 +1911,155 @@ struct ImportedListView: View {
     }
 }
 
+// MARK: - Shared Library Components
+
+/**
+ * One bulk-action bar for every multi-select surface: count, Add to
+ * Playlist, and a destructive-tinted Remove. LibraryView, ImportedListView
+ * and LocalPlaylistView used to carry three near-identical copies whose
+ * Remove label ("Remove" vs "Delete") and tint drifted per screen.
+ */
+struct BulkActionBar: View {
+    var selectedCount: Int
+    var showsRemove: Bool = true
+    var onAddToPlaylist: () -> Void
+    var onRemove: (() -> Void)? = nil
+
+    var body: some View {
+        LiquidGlassContainer {
+            HStack(spacing: AppSpacing.sm) {
+                Text("\(selectedCount) selected")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryText)
+
+                Spacer()
+
+                Button(action: onAddToPlaylist) {
+                    Label("Add to Playlist", systemImage: "text.badge.plus")
+                }
+                .liquidGlassButton(prominent: true)
+                .disabled(selectedCount == 0)
+
+                if showsRemove, let onRemove {
+                    Button(role: .destructive, action: onRemove) {
+                        Label("Remove", systemImage: "trash")
+                    }
+                    .liquidGlassButton(prominent: false, tint: AppTheme.destructive)
+                    .disabled(selectedCount == 0)
+                }
+            }
+            .padding(.horizontal, AppSpacing.md)
+            .padding(.vertical, AppSpacing.sm)
+        }
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.bottom, AppSpacing.xs)
+    }
+}
+
+/**
+ * One transient toast for confirmation feedback: a capsule over the content
+ * that dismisses itself after 3.5s. LibraryView and ImportedListView used
+ * to carry verbatim copies of the same ~40 lines.
+ */
+struct TransientToast: ViewModifier {
+    @Binding var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if let message {
+                    HStack(spacing: AppSpacing.xs) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(AppTheme.textAccent)
+                        Text(message)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.primaryText)
+                        Button {
+                            self.message = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.subtle)
+                        }
+                    }
+                    .padding(.horizontal, AppSpacing.md)
+                    .padding(.vertical, AppSpacing.xs)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+                    .padding(.top, AppSpacing.sm)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: message)
+            .task(id: message) {
+                guard message != nil else { return }
+                try? await Task.sleep(for: .seconds(3.5))
+                guard !Task.isCancelled else { return }
+                withAnimation { message = nil }
+            }
+    }
+}
+
+extension View {
+    /** Confirmation feedback as a transient toast over the content. */
+    func transientToast(message: Binding<String?>) -> some View {
+        modifier(TransientToast(message: message))
+    }
+}
+
+/**
+ * The shared "Sort By" section: the same five fields and direction toggle
+ * LibraryView and ImportedListView used to duplicate. Both write the same
+ * AppStorage keys, so the choice carries across the two surfaces.
+ */
+struct SortBySection: View {
+    @Binding var sortFieldRaw: String
+    @Binding var sortAscending: Bool
+
+    var body: some View {
+        Section("Sort By") {
+            ForEach(LibraryView.SortField.allCases) { field in
+                Button {
+                    Haptics.selection()
+                    if sortFieldRaw == field.rawValue {
+                        sortAscending.toggle()
+                    } else {
+                        sortFieldRaw = field.rawValue
+                        sortAscending = true
+                    }
+                } label: {
+                    HStack {
+                        Text(LocalizedStringKey(field.rawValue))
+                        if sortFieldRaw == field.rawValue {
+                            Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                                .foregroundStyle(AppTheme.textAccent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The scrimmed selection checkmark on grid cards in select mode: a black
+ * 0.45 scrim behind the ring so the state reads on light art. The accent
+ * stays vivid here on purpose — the checkmark sits on a dark scrim, where
+ * the darkened textAccent would read worse.
+ */
+private struct SelectionCheckmark: View {
+    var isSelected: Bool
+
+    var body: some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.title3)
+            .foregroundStyle(isSelected ? AppTheme.accent : .white)
+            .background(Circle().fill(.black.opacity(0.45)))
+            .padding(AppSpacing.xs)
+            .accessibilityHidden(true)
+    }
+}
+
 /** Applies `.searchable` only when [enabled] — Statistics never reads the query, so its field stays off. */
 private struct LibrarySearchModifier: ViewModifier {
     @Binding var text: String
@@ -2063,6 +2110,8 @@ struct DetailHeader<Cover: View>: View {
     var showsDownload: Bool = true
     var allDownloaded: Bool = false
     var isEmpty: Bool = false
+    /** Artwork-derived tint for the prominent Play button; nil keeps the app accent. CollectionView passes its dominant-color tint so the button matches the artwork. */
+    var playTint: Color? = nil
     var onPlay: () -> Void
     var onShuffle: () -> Void
     var onDownload: (() -> Void)? = nil
@@ -2096,7 +2145,7 @@ struct DetailHeader<Cover: View>: View {
                     Label("Play", systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .liquidGlassButton(prominent: true)
+                .liquidGlassButton(prominent: true, tint: playTint)
 
                 Button {
                     Haptics.impact(.light)
@@ -2338,7 +2387,12 @@ struct LocalPlaylistView: View {
                         library.reorder(id, songs)
                     }
 
-                    PlaylistExpansionSection(playlistId: id)
+                    // Recommendations only make sense once the playlist has
+                    // songs; on an empty playlist they rendered above the
+                    // "Playlist is empty" state.
+                    if !p.songs.isEmpty {
+                        PlaylistExpansionSection(playlistId: id)
+                    }
 
                     if p.songs.isEmpty {
                         EmptyState(
@@ -2353,6 +2407,10 @@ struct LocalPlaylistView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .bottomScrollClearance()
+                // Select mode IS edit mode here: reorder handles and delete
+                // controls come from the same toggle, so there is one
+                // selection mode instead of Select next to EditButton.
+                .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
                 .navigationTitle(p.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -2364,7 +2422,6 @@ struct LocalPlaylistView: View {
                             Text(isSelecting ? "Done" : "Select")
                                 .font(.subheadline.weight(.medium))
                         }
-                        EditButton()
                         Menu {
                             Button {
                                 activeSheet = .edit
@@ -2408,36 +2465,15 @@ struct LocalPlaylistView: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if isSelecting {
-                        LiquidGlassContainer {
-                            HStack(spacing: AppSpacing.sm) {
-                                Text("\(selectedIds.count) selected")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primaryText)
-                                Spacer()
-                                Button {
-                                    activeSheet = .bulkPicker
-                                } label: {
-                                    Label("Add to Playlist", systemImage: "text.badge.plus")
-                                }
-                                .liquidGlassButton(prominent: true)
-                                .disabled(selectedIds.isEmpty)
-                                Button(role: .destructive) {
-                                    for videoId in selectedIds {
-                                        library.remove(videoId, from: id)
-                                    }
-                                    selectedIds.removeAll()
-                                    isSelecting = false
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                                .liquidGlassButton(prominent: false)
-                                .disabled(selectedIds.isEmpty)
+                        BulkActionBar(selectedCount: selectedIds.count) {
+                            activeSheet = .bulkPicker
+                        } onRemove: {
+                            for videoId in selectedIds {
+                                library.remove(videoId, from: id)
                             }
-                            .padding(.horizontal, AppSpacing.md)
-                            .padding(.vertical, AppSpacing.sm)
+                            selectedIds.removeAll()
+                            isSelecting = false
                         }
-                        .padding(.horizontal, AppSpacing.md)
-                        .padding(.bottom, AppSpacing.xs)
                     }
                 }
             } else {
@@ -3155,6 +3191,7 @@ struct LibraryStorageSheet: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     @State private var cleaned = false
+    @State private var confirmCleanup = false
 
     var body: some View {
         NavigationStack {
@@ -3170,12 +3207,15 @@ struct LibraryStorageSheet: View {
                 }
 
                 Section {
+                    // The menu's "Clean Up Storage" lived here too, as the
+                    // only cleanup action — with a sparkles icon that reads
+                    // as AI/magic, not cleanup, and no confirmation. The
+                    // trash icon says what it does, and the dialog confirms
+                    // it before anything is deleted.
                     Button {
-                        library.cleanupStorage()
-                        Haptics.notification(.success)
-                        cleaned = true
+                        confirmCleanup = true
                     } label: {
-                        Label("Remove Orphaned Files", systemImage: "sparkles")
+                        Label("Remove Orphaned Files", systemImage: "trash")
                     }
                     if !library.downloads.isEmpty {
                         Button(role: .destructive) {
@@ -3196,6 +3236,15 @@ struct LibraryStorageSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .confirmationDialog("Remove orphaned files?", isPresented: $confirmCleanup, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) {
+                    library.cleanupStorage()
+                    Haptics.notification(.success)
+                    cleaned = true
+                }
+            } message: {
+                Text("Files no longer referenced by your library will be removed.")
             }
         }
         .presentationDetents([.medium, .large])

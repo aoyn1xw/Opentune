@@ -86,7 +86,7 @@ struct StatisticsView: View {
             HStack(spacing: AppSpacing.xxs) {
                 Image(systemName: icon)
                     .font(.caption)
-                    .foregroundStyle(AppTheme.accent)
+                    .foregroundStyle(AppTheme.textAccent)
                 Text(title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.subtle)
@@ -134,7 +134,7 @@ struct StatisticsView: View {
                     label: "Repeat Rate",
                     value: "\(Int((stats.repeatRate * 100).rounded()))%",
                     icon: "repeat",
-                    tint: AppTheme.accent
+                    tint: AppTheme.textAccent
                 )
             }
             .padding(AppSpacing.md)
@@ -171,7 +171,9 @@ struct StatisticsView: View {
 
     private var activityChartSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack {
+            // The title sits above the picker: side by side with a fixed
+            // 210pt picker the row overflows at 320pt.
+            VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 SectionTitle(title: "Listening Activity")
                 Picker("Period", selection: $activityPeriod) {
                     ForEach(ActivityPeriod.allCases) { period in
@@ -179,7 +181,6 @@ struct StatisticsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
             }
 
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
@@ -226,7 +227,8 @@ struct StatisticsView: View {
 
     private var topItemsSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack {
+            // Same as the activity picker above: stacked, no fixed width.
+            VStack(alignment: .leading, spacing: AppSpacing.xs) {
                 SectionTitle(title: "Most Played")
                 Picker("Category", selection: $topCategory) {
                     ForEach(TopCategory.allCases) { cat in
@@ -234,7 +236,6 @@ struct StatisticsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
             }
 
             if activeTopItems.isEmpty {

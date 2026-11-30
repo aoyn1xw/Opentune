@@ -23,10 +23,29 @@ struct CollectionView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                header
-
                 if let page {
-                    actionBar(for: page)
+                    // The same DetailHeader the local detail screens use —
+                    // the old blurred-artwork header and its glass bar are
+                    // gone, so the subtitle sits on solid background and
+                    // reads in light mode too. The Play button keeps the
+                    // artwork tint through DetailHeader's playTint.
+                    DetailHeader(
+                        cover: { Artwork(url: page.thumbnailUrl, size: Art.header, corner: 14) },
+                        subtitle: page.subtitle,
+                        countText: songCount(page.songs.count),
+                        durationText: collectionLengthText(page.songs),
+                        isExplicit: BrowseType.of(browseId) == .album && page.songs.contains { $0.isExplicit == true },
+                        showsDownload: true,
+                        allDownloaded: !page.songs.isEmpty && page.songs.allSatisfy { library.isDownloaded($0) },
+                        isEmpty: page.songs.isEmpty,
+                        playTint: artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent,
+                        onPlay: { player.play(page.songs) },
+                        onShuffle: { player.play(page.songs.shuffled()) },
+                        onDownload: {
+                            library.downloadAll(page.songs)
+                            downloadedAllBanner = true
+                        }
+                    )
 
                     if downloadedAllBanner {
                         Label("Queued \(page.songs.count) songs for download", systemImage: "arrow.down.circle.fill")
@@ -104,20 +123,13 @@ struct CollectionView: View {
                         )
                     } label: {
                         Image(systemName: saved ? "heart.fill" : "heart")
-                            .foregroundStyle(saved ? AppTheme.accent : AppTheme.primaryText)
+                            .foregroundStyle(saved ? AppTheme.textAccent : AppTheme.primaryText)
                     }
                     .accessibilityLabel(saved ? "Remove from library" : "Save to library")
 
                     Menu {
-                        let allDownloaded = !page.songs.isEmpty && page.songs.allSatisfy { library.isDownloaded($0) }
-                        Button {
-                            Haptics.impact(.light)
-                            library.downloadAll(page.songs)
-                            downloadedAllBanner = true
-                        } label: {
-                            Label(allDownloaded ? "Downloaded" : "Download all", systemImage: allDownloaded ? "checkmark.circle" : "arrow.down.circle")
-                        }
-                        .disabled(allDownloaded)
+                        // Download lives in the header action row now, not
+                        // duplicated here.
                         Button {
                             page.songs.forEach { player.addToQueue($0) }
                         } label: {
@@ -157,73 +169,11 @@ struct CollectionView: View {
         }
     }
 
-    private var header: some View {
-        let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
-        return ZStack {
-            // Backdrop fills whatever height the content needs — no fixed 360pt.
-            Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .blur(radius: 50)
-                .opacity(0.55)
-            LinearGradient(
-                colors: [tint.opacity(0.28), AppTheme.background.opacity(0.6), AppTheme.background],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            VStack(spacing: 10) {
-                // At most 220pt, shrinking on narrow screens; the header is
-                // content-sized, so a compact phone sees tracks sooner.
-                // The name lives in the navigation title only, not here too.
-                Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 14)
-                    .frame(maxWidth: 220)
-                    .aspectRatio(1, contentMode: .fit)
-                    .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
-
-                if let page {
-                    SubtitleLine(
-                        text: [page.subtitle, "\(page.songs.count) songs"].filter { !$0.isEmpty }.joined(separator: " • "),
-                        explicit: BrowseType.of(browseId) == .album && page.songs.contains { $0.isExplicit == true }
-                    )
-                }
-            }
-            .padding(.vertical, 12)
-            .padding(.horizontal)
-        }
-        .clipped()
-    }
-
-    private func actionBar(for page: CollectionPage) -> some View {
-        let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
-
-        // Play and Shuffle only: Save, Download and Share live in the toolbar
-        // menu, where they already were — they used to appear twice.
-        return VStack(spacing: AppSpacing.sm) {
-            LiquidGlassContainer(spacing: AppSpacing.sm) {
-                HStack(spacing: AppSpacing.sm) {
-                    Button {
-                        Haptics.impact(.light)
-                        player.play(page.songs)
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .liquidGlassButton(prominent: true, tint: tint)
-
-                    Button {
-                        Haptics.impact(.light)
-                        player.play(page.songs.shuffled())
-                    } label: {
-                        Label("Shuffle", systemImage: "shuffle")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .liquidGlassButton(prominent: false)
-                }
-                .controlSize(.large)
-            }
-        }
-        .padding()
-        .disabled(page.songs.isEmpty)
+    /** Precise total length ("42:37"), mirroring LibraryViews' totalLengthText, which is file-private there. */
+    private func collectionLengthText(_ songs: [Song]) -> String {
+        let totalMs = songs.reduce(Int64(0)) { $0 + $1.durationMs }
+        guard totalMs > 0 else { return "" }
+        return formatTime(Double(totalMs) / 1000)
     }
 
     /**
@@ -382,6 +332,12 @@ struct ArtistView: View {
         .bottomScrollClearance()
     }
 
+    /**
+     * Artist pages deliberately keep their own wide banner instead of
+     * DetailHeader: an artist page is a different screen type (identity
+     * banner + Top songs + shelves), the Apple Music pattern — not a
+     * playlist-style detail with a square cover and Play/Shuffle/Download.
+     */
     private func artistHeader(_ page: ArtistPage) -> some View {
         let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
         return ZStack(alignment: .bottomLeading) {
@@ -459,7 +415,7 @@ struct ArtistView: View {
                     ))
                 } label: {
                     Image(systemName: library.isSavedArtist(browseId) ? "heart.fill" : "heart")
-                        .foregroundStyle(library.isSavedArtist(browseId) ? AppTheme.accent : AppTheme.primaryText)
+                        .foregroundStyle(library.isSavedArtist(browseId) ? AppTheme.textAccent : AppTheme.primaryText)
                         .frame(width: 44)
                 }
                 .liquidGlassButton(prominent: false)
