@@ -229,16 +229,12 @@ struct LiquidGlassContainer<Content: View>: View {
 
 extension View {
     /// Applies native Liquid Glass (`glassEffect`).
-    /// - Parameter prominentFallback: retained for source compatibility with existing call
-    ///   sites; it has no effect on iOS 26 and will be removed with those call sites.
     func liquidGlass<S: Shape>(
         in shape: S = Capsule(),
         tint: Color? = nil,
-        interactive: Bool = false,
-        prominentFallback: Bool = false
+        interactive: Bool = false
     ) -> some View {
-        _ = prominentFallback
-        return modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive))
+        modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive))
     }
 
     /// Applies the native `.glass` / `.glassProminent` button styles.

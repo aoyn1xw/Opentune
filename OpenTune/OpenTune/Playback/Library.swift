@@ -25,8 +25,6 @@ final class Library: ObservableObject {
 
     /** Songs being saved now, with how far along each is, 0 to 1. */
     @Published private(set) var downloading: [String: Double] = [:]
-    /** The last download that failed, for a message. */
-    @Published var downloadError: String?
 
     private let store: LibraryStore
     private let importedDirectory: URL
@@ -54,7 +52,8 @@ final class Library: ObservableObject {
 
         downloadManager = DownloadManager.instance(for: store)
         // The manager owns the queue; this keeps the published download
-        // state (and the legacy single-error alert) in step with it.
+        // state in step with it. Failures surface through the job list
+        // (DownloadJob.lastError), not a single overwritten string.
         Task {
             for await job in downloadManager.events {
                 if job.state == .downloading || job.state == .resolving || job.state == .verifying {
@@ -63,9 +62,6 @@ final class Library: ObservableObject {
                     downloading[job.videoId] = nil
                     if job.state == .completed || job.state == .failed {
                         refresh()
-                    }
-                    if job.state == .failed, let error = job.lastError {
-                        downloadError = "Couldn't save “\(job.song.title)”. \(error)"
                     }
                 }
             }
