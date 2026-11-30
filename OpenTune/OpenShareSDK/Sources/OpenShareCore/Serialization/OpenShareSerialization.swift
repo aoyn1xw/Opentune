@@ -133,12 +133,18 @@ public enum OpenShareSerialization {
      * Decodes; format nil => detect. Enforces `OpenShareLimits` (maxFileBytes, maxTracksPerPlaylist, maxPlaylistsPerFile).
      * Throws `OpenShareError` (.unsupportedFormat / .malformedFile / .fileTooLarge / .validationFailed).
      * Nothing a file refers to (URLs, paths) is ever opened.
+     *
+     * Decode is validated, not trusted: nesting depth is checked before parsing, and every decoded
+     * document is run through `OpenShareDocumentValidator` (structure, URLs, credentials — including
+     * credential-looking values in free-text fields). Only `.openshare` documents carry an integrity
+     * digest, and that stays opt-in through `options.requiresValidIntegrity`.
      */
     public static func decode(
         _ data: Data, filename: String? = nil, format: OpenShareFileFormat? = nil, options: OpenShareDecodingOptions = .default
     ) throws -> OpenShareDecodedFile {
         if Int64(data.count) > OpenShareLimits.maxFileBytes { throw OpenShareError.fileTooLarge(limitBytes: OpenShareLimits.maxFileBytes) }
         if data.isEmpty { throw OpenShareError.malformedFile("it's empty.") }
+        try validateNestingDepth(data)
         guard let resolved = format ?? detectFormat(data: data, filename: filename) else {
             throw OpenShareError.unsupportedFormat("This file isn't a playlist format OpenShare can read.")
         }
@@ -169,8 +175,100 @@ public enum OpenShareSerialization {
             if tracks.indices.contains(where: { tracks[$0].position != $0 }) {
                 decoded.documents[index].playlist = decoded.documents[index].playlist.renumbered()
             }
+            let report = OpenShareDocumentValidator.validate(decoded.documents[index], checkingIntegrity: false)
+            if !report.isValid {
+                throw OpenShareError.validationFailed(report.errors.map(OpenShareDocumentValidator.describe))
+            }
         }
         return decoded
+    }
+
+    /**
+     * Refuses input nested deeper than `OpenShareLimits.maxNestingDepth` before any parser sees it:
+     * deeply nested JSON or XML can exhaust the stack in a recursive decoder. JSON is scanned
+     * string-aware; XML is scanned tag-aware (comments, CDATA and processing instructions don't
+     * nest). Binary property lists are not text-scanned — their depth is bounded by the file-size cap.
+     */
+    static func validateNestingDepth(_ data: Data) throws {
+        var index = data.startIndex
+        while index < data.endIndex, data[index] == 0x20 || data[index] == 0x09 || data[index] == 0x0A || data[index] == 0x0D {
+            index = data.index(after: index)
+        }
+        guard index < data.endIndex else { return }
+        switch data[index] {
+        case 0x7B, 0x5B:
+            try validateJSONNestingDepth(data)
+        case 0x3C:
+            if data.prefix(7) == Data("bplist0".utf8) { return }
+            try validateXMLNestingDepth(data)
+        default:
+            return
+        }
+    }
+
+    private static func validateJSONNestingDepth(_ data: Data) throws {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for byte in data {
+            if inString {
+                if escaped { escaped = false } else if byte == 0x5C { escaped = true } else if byte == 0x22 { inString = false }
+                continue
+            }
+            switch byte {
+            case 0x22: inString = true
+            case 0x7B, 0x5B:
+                depth += 1
+                if depth > OpenShareLimits.maxNestingDepth {
+                    throw OpenShareError.malformedFile("it's nested too deeply.")
+                }
+            case 0x7D, 0x5D:
+                depth = max(0, depth - 1)
+            default: break
+            }
+        }
+    }
+
+    private static func validateXMLNestingDepth(_ data: Data) throws {
+        var depth = 0
+        var index = data.startIndex
+        while index < data.endIndex {
+            guard data[index] == 0x3C else { index = data.index(after: index); continue }
+            // Find the end of this tag, honouring quotes (attribute values may contain ">").
+            var cursor = data.index(after: index)
+            var quote: UInt8?
+            var tagEnd = data.endIndex
+            while cursor < data.endIndex {
+                let byte = data[cursor]
+                if let q = quote {
+                    if byte == q { quote = nil }
+                } else if byte == 0x22 || byte == 0x27 {
+                    quote = byte
+                } else if byte == 0x3E {
+                    tagEnd = cursor
+                    break
+                }
+                cursor = data.index(after: cursor)
+            }
+            guard tagEnd < data.endIndex else { break }
+            let afterOpen = data.index(after: index)
+            guard afterOpen < data.endIndex else { break }
+            switch data[afterOpen] {
+            case 0x2F: // </close>
+                depth = max(0, depth - 1)
+            case 0x21, 0x3F: // <! …> (comment, CDATA, doctype) or <? …> (processing instruction): no nesting
+                break
+            default:
+                // <open> nests; <open/> doesn't.
+                if data[data.index(before: tagEnd)] != 0x2F {
+                    depth += 1
+                    if depth > OpenShareLimits.maxNestingDepth {
+                        throw OpenShareError.malformedFile("it's nested too deeply.")
+                    }
+                }
+            }
+            index = data.index(after: tagEnd)
+        }
     }
 
     /** Encodes one document. Throws `.unsupportedFormat` for unknown or read-only formats and `.validationFailed` when the document holds credentials. */

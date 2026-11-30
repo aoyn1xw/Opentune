@@ -52,8 +52,31 @@ public enum OpenShareDocumentValidator {
     /** Metadata keys that hold credentials, compared without case, "_" or "-". */
     public static let credentialKeys: Set<String> = [
         "token", "secret", "password", "passwd", "authorization", "refreshtoken", "accesstoken", "idtoken",
-        "clientsecret", "apikey", "bearer", "cookie", "sessionid",
+        "clientsecret", "apikey", "bearer", "cookie", "sessionid", "session", "auth",
     ]
+
+    /**
+     * Shapes a credential value takes in free text: a credential key carrying a value
+     * (`access_token=…`, `"password": "…"`), a bearer token, a JWT (three long base64url
+     * segments) or a known token prefix (`sk-…`, `ghp_…`, `xox…-…`, `AKIA…`). Matched text
+     * is never copied into an issue.
+     */
+    private static let credentialValuePatterns: [NSRegularExpression] = {
+        let patterns = [
+            #"(?i)(?:access_token|refresh_token|id_token|client_secret|code_verifier|api[_-]?key|password|passwd|authorization|bearer|cookie|session(?:_?id)?|secret|token)\s*[:=]\s*[^\s,;\"']{4,}"#,
+            #"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{20,}={0,2}"#,
+            #"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"#,
+            #"\b(?:sk-[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})\b"#,
+        ]
+        return patterns.compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
+
+    /** True when [text] contains a value shaped like a credential. */
+    public static func looksLikeCredentialValue(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return credentialValuePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
+    }
 
     /** Validates a document. */
     public static func validate(_ document: OpenShareDocument) -> OpenShareValidationReport {
@@ -93,7 +116,55 @@ public enum OpenShareDocumentValidator {
         for (index, track) in document.playlist.tracks.enumerated() where track.metadata != nil {
             checkCredentials(track.metadata, path: "playlist.tracks[\(index)].metadata", into: &collector)
         }
+        checkFreeTextCredentials(document, into: &collector)
         return collector.issues
+    }
+
+    /** Errors for credential-looking values in free-text fields and metadata values anywhere in the document. Metadata keys are covered by `credentialIssues(in:)`; this covers the values. */
+    private static func checkFreeTextCredentials(_ document: OpenShareDocument, into c: inout Collector) {
+        let playlist = document.playlist
+        checkCredentialValues(playlist.title, "playlist.title", &c)
+        checkCredentialValues(playlist.description, "playlist.description", &c)
+        checkCredentialValues(playlist.source.ownerName, "playlist.source.ownerName", &c)
+        checkCredentialValues(playlist.metadata, path: "playlist.metadata", into: &c)
+        for (index, track) in playlist.tracks.enumerated() {
+            let base = "playlist.tracks[\(index)]"
+            checkCredentialValues(track.title, "\(base).title", &c)
+            checkCredentialValues(track.album?.title, "\(base).album.title", &c)
+            for (artistIndex, artist) in track.artists.enumerated() {
+                checkCredentialValues(artist.name, "\(base).artists[\(artistIndex)].name", &c)
+            }
+            checkCredentialValues(track.metadata, path: "\(base).metadata", into: &c)
+        }
+    }
+
+    private static func checkCredentialValues(_ text: String?, _ path: String, _ c: inout Collector) {
+        guard let text, looksLikeCredentialValue(text) else { return }
+        c.error("This field looks like it contains a credential; remove it.", path)
+    }
+
+    private static func checkCredentialValues(_ metadata: OpenShareMetadata?, path: String, into c: inout Collector, depth: Int = 0) {
+        guard let metadata, depth < 32 else { return }
+        for key in metadata.keys.sorted() {
+            guard let value = metadata[key] else { continue }
+            checkCredentialValues(value, path: "\(path).\(String(key.prefix(60)))", into: &c, depth: depth + 1)
+        }
+    }
+
+    private static func checkCredentialValues(_ value: OpenShareJSONValue, path: String, into c: inout Collector, depth: Int) {
+        guard depth < 32 else { return }
+        switch value {
+        case let .string(text):
+            checkCredentialValues(text, path, &c)
+        case let .object(object):
+            checkCredentialValues(object, path: path, into: &c, depth: depth)
+        case let .array(items):
+            for (index, item) in items.enumerated() {
+                checkCredentialValues(item, path: "\(path)[\(index)]", into: &c, depth: depth + 1)
+            }
+        default:
+            break
+        }
     }
 
     /** "message (path)". */
@@ -125,6 +196,7 @@ public enum OpenShareDocumentValidator {
         checkURL(playlist.source.url, "playlist.source.url", &c)
         checkURL(playlist.artwork?.url, "playlist.artwork.url", &c)
         checkCredentials(playlist.metadata, path: "playlist.metadata", into: &c)
+        checkFreeTextCredentials(document, into: &c)
 
         var seen = Set<String>()
         seen.reserveCapacity(playlist.tracks.count)

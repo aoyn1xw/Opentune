@@ -3,7 +3,8 @@ import Foundation
 /**
  * Removes secrets from text destined for logs and diagnostics: bearer tokens, Authorization
  * headers, and the values of OAuth parameters (`access_token`, `refresh_token`, `code`,
- * `client_secret`, `code_verifier`, `state`…) in query strings, form bodies and JSON.
+ * `client_secret`, `code_verifier`, `state`…) in query strings, form bodies and JSON. It also
+ * covers API keys, cookies, sessions and bare `secret`/`password`/`auth` values.
  * It errs on the side of removing too much.
  */
 public enum OpenShareLogRedactor {
@@ -12,6 +13,7 @@ public enum OpenShareLogRedactor {
 
     private static let sensitiveKeys = [
         "access_token", "refresh_token", "id_token", "token", "code", "client_secret", "code_verifier", "state", "password",
+        "passwd", "secret", "api_key", "api-key", "apikey", "authorization", "cookie", "session", "sessionid", "auth",
     ]
 
     private struct Rule: @unchecked Sendable {

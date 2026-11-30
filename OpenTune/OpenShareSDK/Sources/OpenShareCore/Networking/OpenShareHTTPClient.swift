@@ -106,14 +106,22 @@ public actor OpenShareHTTPClient {
      * credentials or `Authorization` header are sent; redirects are followed by hand (https only,
      * at most `OpenShareLimits.maxRedirects`). Only a 2xx body of at most [maxBytes] is returned;
      * a longer one throws `OpenShareError.fileTooLarge`.
+     *
+     * Every hop — the first URL and each redirect target — must be on a host in
+     * [allowedHostSuffixes] (the host itself or a subdomain; defaults to the artwork hosts in
+     * `OpenShareArtworkHosts`). A hop anywhere else throws `.invalidURL` before it is requested.
      */
-    public func fetch(_ url: URL, maxBytes: Int) async throws -> Data {
+    public func fetch(_ url: URL, maxBytes: Int, allowedHostSuffixes: [String] = OpenShareArtworkHosts.allowedSuffixes) async throws -> Data {
         var current = url
         var seen: Set<String> = []
         for _ in 0...OpenShareLimits.maxRedirects {
             try Task.checkCancellation()
             if let problem = OpenShareLinkSyntax.hopProblem(current) {
                 throw OpenShareError.invalidURL(reason: "The download was refused because \(problem).")
+            }
+            guard let host = OpenShareLinkSyntax.normalizedHost(current),
+                  allowedHostSuffixes.contains(where: { host == $0.lowercased() || host.hasSuffix("." + $0.lowercased()) }) else {
+                throw OpenShareError.invalidURL(reason: "The download was refused because its host isn't one OpenShare downloads artwork from.")
             }
             guard seen.insert(current.absoluteString).inserted else { break }
             var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.maxRequestTimeout)

@@ -58,8 +58,18 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
 
     public var errorDescription: String? { userMessage }
 
-    /** Maps any error to an `OpenShareError`; cancellation stays cancellation. */
-    public static func wrap(_ error: any Error, fallback: (String) -> OpenShareError = { .network($0) }) -> OpenShareError {
+    /**
+     * Maps any error to an `OpenShareError`; cancellation stays cancellation.
+     *
+     * The underlying error's text is never echoed by default: it can contain a request URL
+     * or a callback carrying a code or token. `fallback` receives a generic message unless
+     * the call site opts in with `includeUnderlyingDetail`, in which case the detail is
+     * passed through `OpenShareLogRedactor` first. `OpenShareError`s and the `URLError`
+     * mapping below are unaffected by the flag.
+     */
+    public static func wrap(
+        _ error: any Error, fallback: (String) -> OpenShareError = { .network($0) }, includeUnderlyingDetail: Bool = false
+    ) -> OpenShareError {
         if let error = error as? OpenShareError { return error }
         if error is CancellationError { return .cancelled }
         if let urlError = error as? URLError {
@@ -71,7 +81,10 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
             default: return .network("Couldn't reach the service. Try again.")
             }
         }
-        return fallback((error as? LocalizedError)?.errorDescription ?? String(describing: error))
+        let detail = includeUnderlyingDetail
+            ? OpenShareLogRedactor.redact((error as? LocalizedError)?.errorDescription ?? String(describing: error))
+            : "The operation couldn't be completed."
+        return fallback(detail)
     }
 }
 
@@ -89,4 +102,12 @@ public enum OpenShareLimits {
     public static let maxRedirects = 5
     /** Longest edge, in pixels, of custom playlist artwork handed to a destination. */
     public static let maxArtworkDimension = 1_024
+    /** Largest custom artwork file accepted from the photo picker or Files, in bytes. */
+    public static let maxCustomArtworkBytes: Int64 = 60 * 1024 * 1024
+    /** Deepest nesting a decoded document may have (JSON objects/arrays, XML elements). Deeper input is refused before parsing. */
+    public static let maxNestingDepth = 64
+    /** Most finished transfers kept in history; older entries are pruned when a transfer finishes. */
+    public static let maxHistoryEntries = 200
+    /** Most finished (terminal) transfer sessions kept on disk; older ones are pruned when a transfer finishes. Sessions that can still resume are never pruned. */
+    public static let maxStoredTerminalSessions = 50
 }

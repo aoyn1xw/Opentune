@@ -187,7 +187,7 @@ final class OpenShareHTTPClientTests: XCTestCase {
     func testFetchReturnsSmallBodies() async throws {
         let body = Data(repeating: 7, count: 512)
         ProvidersStubURLProtocol.install { _ in ProvidersStubURLProtocol.Stub(status: 200, headers: ["Content-Type": "image/jpeg"], body: body) }
-        let data = try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 512)
+        let data = try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 512, allowedHostSuffixes: ["example.org"])
         XCTAssertEqual(data, body)
         let request = try XCTUnwrap(ProvidersStubURLProtocol.requests.first)
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
@@ -196,7 +196,7 @@ final class OpenShareHTTPClientTests: XCTestCase {
 
     func testFetchRejectsBodiesOverTheLimit() async {
         ProvidersStubURLProtocol.install { _ in ProvidersStubURLProtocol.Stub(status: 200, body: Data(repeating: 1, count: 2_000)) }
-        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000))
+        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000, allowedHostSuffixes: ["example.org"]))
         XCTAssertEqual(error, .fileTooLarge(limitBytes: 1_000))
     }
 
@@ -204,7 +204,7 @@ final class OpenShareHTTPClientTests: XCTestCase {
         ProvidersStubURLProtocol.install { _ in
             ProvidersStubURLProtocol.Stub(status: 200, headers: ["Content-Length": "5000"], body: Data(repeating: 1, count: 5_000))
         }
-        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 100))
+        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 100, allowedHostSuffixes: ["example.org"]))
         XCTAssertEqual(error, .fileTooLarge(limitBytes: 100))
     }
 
@@ -219,10 +219,10 @@ final class OpenShareHTTPClientTests: XCTestCase {
 
     func testFetchOnlyReturnsSuccessfulResponses() async {
         ProvidersStubURLProtocol.install { _ in .json("nope", status: 404) }
-        let missing = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000))
+        let missing = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000, allowedHostSuffixes: ["example.org"]))
         XCTAssertEqual(missing, .notFound("The file"))
         ProvidersStubURLProtocol.install { _ in .json("nope", status: 500) }
-        let failed = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000))
+        let failed = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000, allowedHostSuffixes: ["example.org"]))
         guard case .network? = failed else { return XCTFail("Expected .network") }
     }
 
@@ -235,10 +235,39 @@ final class OpenShareHTTPClientTests: XCTestCase {
             default: return .json("", status: 404)
             }
         }
-        let data = try await client().fetch(URL(string: "https://images.example.org/a.jpg")!, maxBytes: 100)
+        let data = try await client().fetch(URL(string: "https://images.example.org/a.jpg")!, maxBytes: 100, allowedHostSuffixes: ["example.org"])
         XCTAssertEqual(data, Data("img".utf8))
-        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/down.jpg")!, maxBytes: 100))
+        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/down.jpg")!, maxBytes: 100, allowedHostSuffixes: ["example.org"]))
         guard case .invalidURL? = error else { return XCTFail("Expected .invalidURL") }
         XCTAssertTrue(ProvidersStubURLProtocol.requests.allSatisfy { $0.url?.scheme == "https" })
+    }
+
+    func testFetchRefusesHostsOutsideTheArtworkAllowlist() async {
+        ProvidersStubURLProtocol.install { _ in .json("{}") }
+        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://images.example.org/cover.jpg")!, maxBytes: 1_000))
+        guard case .invalidURL? = error else { return XCTFail("Expected .invalidURL") }
+        XCTAssertEqual(ProvidersStubURLProtocol.requests.count, 0, "a refused host is never requested")
+    }
+
+    func testFetchAllowsArtworkHosts() async throws {
+        let body = Data(repeating: 7, count: 64)
+        ProvidersStubURLProtocol.install { _ in ProvidersStubURLProtocol.Stub(status: 200, body: body) }
+        for host in ["https://i.scdn.co/image/abc", "https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg"] {
+            let data = try await client().fetch(URL(string: host)!, maxBytes: 1_000)
+            XCTAssertEqual(data, body)
+        }
+    }
+
+    func testFetchRefusesRedirectToDisallowedHost() async {
+        ProvidersStubURLProtocol.install { request in
+            switch request.url?.absoluteString {
+            case "https://i.scdn.co/a.jpg": return .redirect("https://evil.example.org/b.jpg")
+            case "https://evil.example.org/b.jpg": return ProvidersStubURLProtocol.Stub(status: 200, body: Data("img".utf8))
+            default: return .json("", status: 404)
+            }
+        }
+        let error = await providersAssertThrows(try await client().fetch(URL(string: "https://i.scdn.co/a.jpg")!, maxBytes: 100))
+        guard case .invalidURL? = error else { return XCTFail("Expected .invalidURL") }
+        XCTAssertEqual(ProvidersStubURLProtocol.requests.count, 1, "the redirect target is never requested")
     }
 }

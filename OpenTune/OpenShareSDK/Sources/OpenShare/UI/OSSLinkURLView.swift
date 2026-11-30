@@ -160,6 +160,12 @@ struct OSSLinkURLView: View {
                 artworkError = "The photo couldn't be loaded."
                 return
             }
+            // The picker hands over the full asset: refuse anything implausibly large before
+            // it is decoded or written, matching the cap on files picked from Files.
+            guard Int64(data.count) <= OpenShareLimits.maxCustomArtworkBytes else {
+                artworkError = "That photo is too large to use as a cover."
+                return
+            }
             await applyArtwork(data)
         } catch {
             artworkError = "The photo couldn't be loaded."
@@ -173,7 +179,7 @@ struct OSSLinkURLView: View {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 // Covers are small; refuse anything implausibly large before reading it.
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                guard size <= 60 * 1024 * 1024 else { return nil }
+                guard Int64(size) <= OpenShareLimits.maxCustomArtworkBytes else { return nil }
                 return try? Data(contentsOf: url)
             }.value
             guard let data else {

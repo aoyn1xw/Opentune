@@ -138,6 +138,70 @@ package actor TransferSessionStore {
         guard let url = historyURL(entry.id), let data = try? encoder.encode(entry) else { return }
         try? storage.prepare()
         try? data.write(to: url, options: .atomic)
+        pruneStorage()
+    }
+
+    /**
+     * Keeps storage bounded: history to `OpenShareLimits.maxHistoryEntries`, finished sessions
+     * to `OpenShareLimits.maxStoredTerminalSessions`, and deletes generated documents and picked
+     * artwork with no session or history entry left. Sessions that can still resume are never
+     * pruned. Runs after every finished transfer and when a client starts.
+     */
+    package func pruneStorage() {
+        pruneHistory()
+        pruneTerminalSessions()
+        pruneOrphanedFiles()
+    }
+
+    private func pruneHistory() {
+        let manager = FileManager.default
+        guard let files = try? manager.contentsOfDirectory(at: storage.historyDirectory, includingPropertiesForKeys: nil) else { return }
+        let json = files.filter { $0.pathExtension == "json" }
+        guard json.count > OpenShareLimits.maxHistoryEntries else { return }
+        // Undecodable entries sort as oldest, so corruption doesn't protect a file from pruning.
+        let dated: [(url: URL, date: Date)] = json.map { url in
+            let date = (try? decoder.decode(OpenShareHistoryEntry.self, from: Data(contentsOf: url)))?.completedAt ?? .distantPast
+            return (url, date)
+        }.sorted { $0.date > $1.date }
+        for extra in dated.dropFirst(OpenShareLimits.maxHistoryEntries) {
+            try? manager.removeItem(at: extra.url)
+        }
+    }
+
+    private func pruneTerminalSessions() {
+        let terminal = allSessions().filter(\.status.isTerminal)
+        guard terminal.count > OpenShareLimits.maxStoredTerminalSessions else { return }
+        for old in terminal.dropFirst(OpenShareLimits.maxStoredTerminalSessions) {
+            delete(old.id)
+        }
+    }
+
+    private func pruneOrphanedFiles() {
+        let manager = FileManager.default
+        guard let checkpoints = try? manager.contentsOfDirectory(at: storage.sessionsDirectory, includingPropertiesForKeys: nil),
+              let history = try? manager.contentsOfDirectory(at: storage.historyDirectory, includingPropertiesForKeys: nil),
+              let documents = try? manager.contentsOfDirectory(at: storage.documentsDirectory, includingPropertiesForKeys: nil) else { return }
+        let live = Set(
+            checkpoints.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent }
+        ).union(
+            history.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent }
+        )
+        for document in documents where document.pathExtension == "openshare" {
+            if !live.contains(document.deletingPathExtension().lastPathComponent) {
+                try? manager.removeItem(at: document)
+            }
+        }
+        // Picked covers are "<id>-artwork"; one with no session left is abandoned. Only files
+        // older than an hour are removed: a cover is stored just before its session is created,
+        // so a fresh file may legitimately have no checkpoint yet.
+        let hourAgo = Date().addingTimeInterval(-3600)
+        for file in checkpoints where file.lastPathComponent.hasSuffix("-artwork") {
+            let name = file.lastPathComponent
+            let id = String(name.dropLast("-artwork".count))
+            guard !live.contains(id) else { continue }
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if modified < hourAgo { try? manager.removeItem(at: file) }
+        }
     }
 
     package func history() -> [OpenShareHistoryEntry] {
