@@ -315,7 +315,7 @@ struct LyricsPane: View {
                         Text(formattedOffset(player.lyricOffsetMs))
                             .font(.caption2.weight(.bold).monospacedDigit())
                     }
-                    .foregroundStyle(AppTheme.accent)
+                    .foregroundStyle(AppTheme.textAccent)
                     .padding(.horizontal, 10)
                     .frame(minHeight: 34)
                 }
@@ -405,14 +405,6 @@ struct LyricsPane: View {
                     isImportingLRC = true
                 } label: {
                     Label("Import .lrc File", systemImage: "doc.badge.plus")
-                }
-
-                Divider()
-
-                Button {
-                    showReportDialog = true
-                } label: {
-                    Label("Report a Problem", systemImage: "exclamationmark.bubble")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -533,7 +525,7 @@ struct LyricsPane: View {
                     .foregroundStyle(AppTheme.subtle)
                 Text(formattedOffset(currentOffset))
                     .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(currentOffset == 0 ? AppTheme.primaryText : AppTheme.accent)
+                    .foregroundStyle(currentOffset == 0 ? AppTheme.primaryText : AppTheme.textAccent)
             }
             .frame(minWidth: 84)
             .accessibilityElement(children: .combine)
@@ -559,7 +551,7 @@ struct LyricsPane: View {
                     player.setLyricOffset(0)
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.textAccent)
                 .accessibilityLabel("Reset sync offset to zero")
             }
         }
@@ -772,7 +764,7 @@ struct LyricsPane: View {
             if positionMs >= word.endMs {
                 color = AppTheme.primaryText
             } else if positionMs >= word.startMs {
-                color = AppTheme.accent
+                color = AppTheme.textAccent
             } else {
                 color = AppTheme.primaryText.opacity(0.48)
             }
@@ -781,6 +773,17 @@ struct LyricsPane: View {
     }
 
     // MARK: - Plain Lyrics Fallback
+
+    /** One row builder for the three per-line plain-lyrics branches (search,
+     translation-only, original + translation) — same stack, same spacing,
+     only the row content differs. */
+    private func plainLyricsRows(_ lines: [String], row: @escaping (String, Int) -> some View) -> some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                row(line, index)
+            }
+        }
+    }
 
     private func plainLyricsView(text: String, source: String) -> some View {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -793,32 +796,26 @@ struct LyricsPane: View {
                     .foregroundStyle(AppTheme.subtle)
 
                 if isSearching && !trimmedQuery.isEmpty {
-                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                            let isMatch = line.localizedCaseInsensitiveContains(trimmedQuery)
-                            highlightedText(line, query: trimmedQuery)
-                                .font(plainFont)
-                                .lineSpacing(6)
-                                .opacity(isMatch || line.isEmpty ? 1.0 : 0.3)
-                        }
+                    plainLyricsRows(lines) { line, _ in
+                        let isMatch = line.localizedCaseInsensitiveContains(trimmedQuery)
+                        highlightedText(line, query: trimmedQuery)
+                            .font(plainFont)
+                            .lineSpacing(6)
+                            .opacity(isMatch || line.isEmpty ? 1.0 : 0.3)
                     }
                 } else if translationDisplayMode == .translatedOnly && translationActive && translated != nil {
-                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                            Text(translationText(at: index) ?? line)
-                                .font(plainFont)
-                                .foregroundStyle(AppTheme.primaryText)
-                        }
+                    plainLyricsRows(lines) { line, index in
+                        Text(translationText(at: index) ?? line)
+                            .font(plainFont)
+                            .foregroundStyle(AppTheme.primaryText)
                     }
                     .textSelection(.enabled)
                 } else if translationActive && translated != nil {
-                    VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                            Text(line)
-                                .font(plainFont)
-                                .foregroundStyle(AppTheme.primaryText)
-                                .modifier(TranslatedLineModifier(translation: translationText(at: index), font: plainFont))
-                        }
+                    plainLyricsRows(lines) { line, index in
+                        Text(line)
+                            .font(plainFont)
+                            .foregroundStyle(AppTheme.primaryText)
+                            .modifier(TranslatedLineModifier(translation: translationText(at: index), font: plainFont))
                     }
                     .textSelection(.enabled)
                 } else {
@@ -962,17 +959,31 @@ struct LyricsPane: View {
         NavigationStack {
             List {
                 if loadingCandidates {
-                    LoadingState(message: String(localized: "Searching LRCLIB…"))
-                        .listRowBackground(Color.clear)
+                    ContentUnavailableView {
+                        Label("Searching LRCLIB…", systemImage: "magnifyingglass")
+                    } description: {
+                        ProgressView()
+                    }
+                    .listRowBackground(Color.clear)
                 } else if let candidateError {
-                    ErrorState(message: candidateError) {
-                        candidates = []
-                        openVersionPicker()
+                    ContentUnavailableView(
+                        "Couldn't load versions",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(candidateError)
+                    ) {
+                        Button("Try Again") {
+                            candidates = []
+                            openVersionPicker()
+                        }
                     }
                     .listRowBackground(Color.clear)
                 } else if candidates.isEmpty {
-                    EmptyState(systemImage: "quote.bubble", title: "No other versions", message: "LRCLIB has no other lyrics for this track.")
-                        .listRowBackground(Color.clear)
+                    ContentUnavailableView(
+                        "No other versions",
+                        systemImage: "quote.bubble",
+                        description: Text("LRCLIB has no other lyrics for this track.")
+                    )
+                    .listRowBackground(Color.clear)
                 } else {
                     Section {
                         ForEach(candidates) { candidate in
@@ -1030,11 +1041,11 @@ struct LyricsPane: View {
                     }
                 }
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.textAccent)
             }
             Spacer()
             if appliedCandidate?.id == c.id {
-                Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
+                Image(systemName: "checkmark").foregroundStyle(AppTheme.textAccent)
             }
         }
         .accessibilityElement(children: .combine)
@@ -1064,7 +1075,7 @@ struct LyricsPane: View {
         var searchStart = attributed.startIndex
         while searchStart < attributed.endIndex,
               let range = attributed[searchStart...].range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) {
-            attributed[range][Foreground.self] = AppTheme.accent
+            attributed[range][Foreground.self] = AppTheme.textAccent
             attributed[range][Background.self] = AppTheme.accent.opacity(0.22)
             searchStart = range.upperBound
         }
@@ -1138,7 +1149,7 @@ private struct InstrumentalBreakView: View {
             Text("Instrumental")
                 .font(.caption.weight(.semibold))
         }
-        .foregroundStyle(isActive ? AppTheme.accent : AppTheme.subtle)
+        .foregroundStyle(isActive ? AppTheme.textAccent : AppTheme.subtle)
         .padding(.vertical, AppSpacing.xxs)
         .scaleEffect(isActive && !reduceMotion ? 1.04 : 1.0, anchor: .leading)
         .adaptiveAnimation(.easeInOut(duration: 0.3), value: isActive, reduceMotion: reduceMotion)

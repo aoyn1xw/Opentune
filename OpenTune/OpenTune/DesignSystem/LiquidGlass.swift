@@ -147,8 +147,34 @@ enum AppTheme {
     static let success = Color.green
 
     /// Returns a readable, vibrant tint derived from artwork, falling back to the current accent.
+    ///
+    /// The raw artwork color is returned as-is when its relative luminance is
+    /// moderate, but a pale dominant color (white / pale-yellow cover) is
+    /// invisible as a glyph on a light backdrop, and a near-black one is
+    /// invisible on a dark backdrop — so those extremes fall back to
+    /// `textAccent`, which is guaranteed readable in both appearances. The
+    /// clamp resolves per trait collection, so it follows the current
+    /// appearance without the call sites needing a color-scheme parameter.
     static func adaptiveTint(from artworkColor: Color?, fallback: Color? = nil) -> Color {
-        artworkColor ?? fallback ?? accent
+        let base = artworkColor ?? fallback ?? accent
+        return Color(uiColor: UIColor { traits in
+            let resolved = UIColor(base).resolvedColor(with: traits)
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            guard resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+                return resolved
+            }
+            func linearized(_ c: CGFloat) -> CGFloat {
+                c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            let luminance = 0.2126 * linearized(red) + 0.7152 * linearized(green) + 0.0722 * linearized(blue)
+            let isDark = traits.userInterfaceStyle == .dark
+            // Light mode: a tint lighter than ~0.55 luminance reads below 3:1
+            // against a light backdrop. Dark mode: below ~0.10 it reads below
+            // 3:1 against a dark backdrop.
+            let unreadable = isDark ? luminance < 0.10 : luminance > 0.55
+            guard unreadable else { return resolved }
+            return UIColor(textAccent).resolvedColor(with: traits)
+        })
     }
 }
 
@@ -240,6 +266,7 @@ private struct AccessibilityContextReader<Content: View>: View {
 /// never on content surfaces (cards, rows, result tiles) — those stay clean.
 struct LiquidGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
     var tint: Color?
     var interactive: Bool
@@ -248,6 +275,9 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
         if reduceTransparency {
             content
                 .background(AppTheme.elevatedSurface, in: shape)
+                // Same low-opacity primary stroke as the SDK's glass fallback,
+                // so reduced-transparency controls keep an edge in both modes.
+                .overlay(shape.stroke(Color.primary.opacity(contrast == .increased ? 0.5 : 0.15), lineWidth: 1))
         } else {
             content
                 .glassEffect(resolvedGlass, in: shape)

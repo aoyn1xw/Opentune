@@ -114,30 +114,18 @@ struct AudioSettingsSheet: View {
             .disabled(!player.isEqualizerActive)
 
             ForEach(0..<Self.bandLabels.count, id: \.self) { index in
-                let currentDb: Float = player.eqBands.indices.contains(index) ? player.eqBands[index] : 0
-                HStack(spacing: AppSpacing.sm) {
-                    Text(Self.bandLabels[index])
-                        .font(.subheadline)
-                        .frame(width: 52, alignment: .leading)
-                    Slider(
-                        value: Binding(
-                            get: { Double(player.eqBands.indices.contains(index) ? player.eqBands[index] : 0) },
-                            set: { newValue in
-                                guard player.eqBands.indices.contains(index) else { return }
-                                player.eqBands[index] = Float(newValue)
-                            }
-                        ),
-                        in: Double(minGainDb)...Double(maxGainDb),
-                        step: 0.5
-                    )
-                    .tint(AppTheme.accent)
-                    .accessibilityLabel("\(Self.bandLabels[index]) band")
-                    .accessibilityValue(formatDb(currentDb))
-                    Text(formatDb(currentDb))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(currentDb == 0 ? AppTheme.subtle : AppTheme.textAccent)
-                        .frame(width: 52, alignment: .trailing)
-                }
+                BandSlider(
+                    label: Self.bandLabels[index],
+                    value: Binding(
+                        get: { player.eqBands.indices.contains(index) ? player.eqBands[index] : 0 },
+                        set: { newValue in
+                            guard player.eqBands.indices.contains(index) else { return }
+                            player.eqBands[index] = newValue
+                        }
+                    ),
+                    range: minGainDb...maxGainDb,
+                    formatDb: formatDb
+                )
             }
             .disabled(!player.isEqualizerActive)
 
@@ -202,15 +190,15 @@ struct AudioSettingsSheet: View {
                                     .opacity(0.75)
                             }
                         }
-                        .foregroundStyle(isSelected ? .white : AppTheme.primaryText)
+                        .foregroundStyle(isSelected ? Color(.systemBackground) : AppTheme.primaryText)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, AppSpacing.xs)
                         .padding(.vertical, AppSpacing.xs)
                         .background(
-                            // Selected: accent fill with white text, the same
-                            // treatment as a selected segmented control — never
-                            // a hardcoded white chip with black text.
-                            isSelected ? AnyShapeStyle(AppTheme.accent) : AnyShapeStyle(AppTheme.elevatedSurface.opacity(0.7)),
+                            // Selected: primary fill with system-background
+                            // text — the shared selected-pill treatment, also
+                            // used by the player pane buttons and speed menu.
+                            isSelected ? AnyShapeStyle(Color.primary) : AnyShapeStyle(AppTheme.elevatedSurface.opacity(0.7)),
                             in: RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
                         )
                     }
@@ -350,6 +338,39 @@ struct AudioSettingsSheet: View {
         if abs(balance) <= 0.02 { return "Center" }
         let pct = Int((abs(balance) * 100).rounded())
         return balance < 0 ? "\(pct)% Left" : "\(pct)% Right"
+    }
+}
+
+/** One EQ band row: label, slider, and dB readout. The binding carries the
+ out-of-range guard, so the sheet's band list is a single `ForEach` instead
+ of ten copies of the same Slider + binding + accessibility pattern. */
+private struct BandSlider: View {
+    let label: String
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    let formatDb: (Float) -> String
+
+    var body: some View {
+        HStack(spacing: AppSpacing.sm) {
+            Text(label)
+                .font(.subheadline)
+                .frame(width: 52, alignment: .leading)
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { value = Float($0) }
+                ),
+                in: Double(range.lowerBound)...Double(range.upperBound),
+                step: 0.5
+            )
+            .tint(AppTheme.accent)
+            .accessibilityLabel("\(label) band")
+            .accessibilityValue(formatDb(value))
+            Text(formatDb(value))
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(value == 0 ? AppTheme.subtle : AppTheme.textAccent)
+                .frame(width: 52, alignment: .trailing)
+        }
     }
 }
 

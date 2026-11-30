@@ -13,6 +13,7 @@ struct PlayerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage("player.background") private var background = "artwork"
     @AppStorage("player.animatedBackground") private var animatedBackground = true
@@ -31,12 +32,14 @@ struct PlayerView: View {
     private enum PlayerSheet: Identifiable {
         case audioSettings
         case trackInfo
+        case history
         case route(Route)
 
         var id: String {
             switch self {
             case .audioSettings: return "audioSettings"
             case .trackInfo: return "trackInfo"
+            case .history: return "history"
             case .route(let route): return "route-\(String(describing: route))"
             }
         }
@@ -69,11 +72,6 @@ struct PlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { backdrop }
         .adaptiveAnimation(.spring(response: 0.38, dampingFraction: 0.92), value: pane, reduceMotion: reduceMotion)
-        // Deliberate: Now Playing is an immersive dark surface like Apple
-        // Music's player, regardless of the system appearance — the hardcoded
-        // white foregrounds throughout this view depend on it. Do not remove
-        // this without converting them to semantic colors first.
-        .preferredColorScheme(.dark)
         .task(id: player.current?.videoId) {
             await loadArtworkTint(for: player.current)
         }
@@ -83,6 +81,8 @@ struct PlayerView: View {
                 AudioSettingsSheet()
             case .trackInfo:
                 TrackDiagnosticsSheet(song: player.current, artworkTint: activeTint)
+            case .history:
+                QueueHistorySheet()
             case .route(let route):
                 PlayerRouteSheet(route: route)
             }
@@ -105,7 +105,7 @@ struct PlayerView: View {
             case .lyrics:
                 LyricsPane()
             case .queue:
-                QueuePane()
+                QueuePane(onShowHistory: { activeSheet = .history })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -137,12 +137,12 @@ struct PlayerView: View {
                                     .foregroundStyle(activeTint)
                                 Text(lines[at].text)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
+                                    .foregroundStyle(AppTheme.primaryText)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.45))
+                                    .foregroundStyle(AppTheme.subtle)
                             }
                             .padding(.horizontal, AppSpacing.sm)
                             .padding(.vertical, AppSpacing.xs)
@@ -214,17 +214,23 @@ struct PlayerView: View {
                     .clipped()
                 }
 
+                // The scrim grades toward the backdrop colour of the current
+                // appearance — white over the blurred artwork in light mode,
+                // black in dark mode — so foreground text stays readable
+                // without pinning the player dark.
                 LinearGradient(
                     colors: [
                         activeTint.opacity(background == "gradient" ? 0.42 : 0.24),
-                        Color.black.opacity(0.45),
-                        Color.black.opacity(0.78)
+                        scrimColor.opacity(0.45),
+                        scrimColor.opacity(0.78)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
-                if animatedBackground && !reduceMotion && background != "amoled" {
+                // plusLighter only reads on a dark canvas; in light mode the
+                // blur + scrim is the backdrop.
+                if animatedBackground && !reduceMotion && background != "amoled" && colorScheme == .dark {
                     RadialGradient(
                         colors: [activeTint.opacity(0.28), .clear],
                         center: animateBackdropPhase ? .topTrailing : .bottomLeading,
@@ -266,17 +272,20 @@ struct PlayerView: View {
         }
     }
 
+    /** The backdrop scrim colour for the current appearance: black in dark
+     mode, white in light mode. The "amoled" background choice stays black
+     in both modes — that is the user's explicit setting, not a force. */
+    private var scrimColor: Color {
+        colorScheme == .dark ? .black : .white
+    }
+
     private func loadArtworkTint(for song: Song?) async {
         guard let song else {
             artworkTint = nil
             return
         }
         if let cached = ArtworkColorExtractor.shared.cachedColor(for: song.videoId) {
-            if reduceMotion {
-                artworkTint = cached
-            } else {
-                withAnimation(.easeInOut(duration: 0.6)) { artworkTint = cached }
-            }
+            setArtworkTint(cached)
             return
         }
         guard let url = song.thumbnailUrl.artworkAt(Art.card),
@@ -285,11 +294,23 @@ struct PlayerView: View {
         }
         let extracted = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: song.videoId)
         guard !Task.isCancelled else { return }
+        setArtworkTint(extracted)
+    }
+
+    /** One place for the reduce-motion rule on artwork-tint changes: animate
+     unless Reduce Motion is on. */
+    private func setArtworkTint(_ color: Color) {
         if reduceMotion {
-            artworkTint = extracted
+            artworkTint = color
         } else {
-            withAnimation(.easeInOut(duration: 0.6)) { artworkTint = extracted }
+            withAnimation(.easeInOut(duration: 0.6)) { artworkTint = color }
         }
+    }
+
+    /** The share URL for a streamed track, or nil for local tracks. */
+    private func shareURL(for song: Song) -> URL? {
+        guard !song.isLocalTrack else { return nil }
+        return URL(string: "https://music.youtube.com/watch?v=\(song.videoId)")
     }
 
     /** The current pane's name, shown in the header so the player always says where you are. */
@@ -309,7 +330,7 @@ struct PlayerView: View {
     private var headerBar: some View {
         VStack(spacing: AppSpacing.sm) {
             Capsule()
-                .fill(.white.opacity(0.28))
+                .fill(Color.primary.opacity(0.28))
                 .frame(width: 36, height: 5)
                 .padding(.top, AppSpacing.xs)
                 .accessibilityHidden(true)
@@ -321,7 +342,7 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(AppTheme.primaryText)
                         .frame(width: 36, height: 36)
                 }
                 .liquidGlass(in: Circle(), interactive: true)
@@ -331,7 +352,7 @@ struct PlayerView: View {
 
                 Text(paneTitle)
                     .font(.headline)
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(AppTheme.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .accessibilityAddTraits(.isHeader)
@@ -372,8 +393,7 @@ struct PlayerView: View {
                                 Label("View Artist", systemImage: "person")
                             }
                         }
-                        if !song.isLocalTrack,
-                           let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        if let shareURL = shareURL(for: song) {
                             ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
                                 Label("Share Track", systemImage: "square.and.arrow.up")
                             }
@@ -382,7 +402,7 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(AppTheme.primaryText)
                         .frame(width: 36, height: 36)
                 }
                 .liquidGlass(in: Circle(), interactive: true)
@@ -400,7 +420,7 @@ struct PlayerView: View {
                 .frame(width: side, height: side)
                 .overlay(
                     RoundedRectangle(cornerRadius: AppRadius.xl, style: .continuous)
-                        .stroke(.white.opacity(0.16), lineWidth: 1)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
                 )
                 .scaleEffect(player.isPlaying ? 1.0 : 0.88)
                 .shadow(color: activeTint.opacity(player.isPlaying ? 0.38 : 0.14), radius: 28, y: 14)
@@ -428,7 +448,7 @@ struct PlayerView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(song.title)
                             .font(.title2.weight(.bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(AppTheme.primaryText)
                             .lineLimit(1)
                         SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .body)
                     }
@@ -441,7 +461,7 @@ struct PlayerView: View {
                         } label: {
                             Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
                                 .font(.title3.weight(.medium))
-                                .foregroundStyle(library.isLiked(song) ? activeTint : .white.opacity(0.88))
+                                .foregroundStyle(library.isLiked(song) ? activeTint : AppTheme.primaryText)
                                 .symbolEffectBounce(library.isLiked(song))
                                 .frame(width: 36, height: 36)
                                 .background(
@@ -452,11 +472,11 @@ struct PlayerView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(library.isLiked(song) ? "Remove from liked songs" : "Like song")
 
-                        if !song.isLocalTrack, let shareURL = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        if let shareURL = shareURL(for: song) {
                             ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
                                 Image(systemName: "square.and.arrow.up")
                                     .font(.title3.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.85))
+                                    .foregroundStyle(AppTheme.primaryText)
                                     .frame(width: 36, height: 36)
                             }
                             .accessibilityLabel(Text("Share \(song.title)"))
@@ -464,7 +484,7 @@ struct PlayerView: View {
 
                         SongMenu(song: song)
                             .font(.title3)
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(AppTheme.primaryText)
                             .frame(width: 36, height: 36)
                     }
                 }
@@ -509,7 +529,7 @@ struct PlayerView: View {
                     scrub = nil
                 }
             }
-            .tint(scrub != nil ? activeTint : .white)
+            .tint(activeTint)
             .accessibilityLabel("Playback position")
             .accessibilityValue(Text("\(formatTime(activePosition)) of \(formatTime(duration))"))
             .accessibilityAdjustableAction { direction in
@@ -520,7 +540,7 @@ struct PlayerView: View {
 
             HStack {
                 Text(formatTime(activePosition))
-                    .foregroundStyle(scrub != nil ? .white : .white.opacity(0.68))
+                    .foregroundStyle(scrub != nil ? AppTheme.primaryText : AppTheme.subtle)
                 Spacer()
                 if scrub != nil {
                     Text("Scrubbing")
@@ -529,7 +549,7 @@ struct PlayerView: View {
                     Spacer()
                 }
                 Text("-" + formatTime(max(0, duration - activePosition)))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(AppTheme.subtle)
             }
             .font(.caption.monospacedDigit())
         }
@@ -545,7 +565,7 @@ struct PlayerView: View {
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "shuffle")
-                        .foregroundStyle(player.shuffled ? activeTint : .white.opacity(0.72))
+                        .foregroundStyle(player.shuffled ? activeTint : AppTheme.subtle)
                     Circle()
                         .fill(player.shuffled ? activeTint : .clear)
                         .frame(width: 4, height: 4)
@@ -564,7 +584,7 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 27, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.primaryText)
                     .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Previous track")
@@ -578,17 +598,17 @@ struct PlayerView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(.white)
+                        .fill(Color.primary)
                         .frame(width: 72, height: 72)
                         .shadow(color: activeTint.opacity(0.32), radius: 16, y: 4)
                         .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
                     if player.isBuffering && !player.isPlaying {
                         ProgressView()
-                            .tint(.black)
+                            .tint(Color(.systemBackground))
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 29, weight: .bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(Color(.systemBackground))
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
@@ -605,7 +625,7 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 27, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.primaryText)
                     .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Next track")
@@ -619,7 +639,7 @@ struct PlayerView: View {
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.72) : activeTint)
+                        .foregroundStyle(player.repeatMode == .off ? AppTheme.subtle : activeTint)
                     Circle()
                         .fill(player.repeatMode == .off ? .clear : activeTint)
                         .frame(width: 4, height: 4)
@@ -683,10 +703,13 @@ struct PlayerView: View {
         } label: {
             Image(systemName: icon)
                 .font(.title3)
-                .foregroundStyle(pane == target ? .black : .white.opacity(0.85))
+                .foregroundStyle(pane == target ? Color(.systemBackground) : AppTheme.primaryText)
                 .frame(width: 38, height: 34)
                 .background(
-                    pane == target ? AnyShapeStyle(.white) : AnyShapeStyle(.clear),
+                    // Shared selected-pill treatment: primary fill with
+                    // system-background content — same as the speed menu and
+                    // the EQ preset chips.
+                    pane == target ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.clear),
                     in: Capsule()
                 )
         }
@@ -708,8 +731,11 @@ struct QueuePane: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
 
+    /** The history sheet is routed through PlayerView's single sheet router,
+     not a second `.sheet` on this struct. */
+    var onShowHistory: (() -> Void)?
+
     @State private var editMode: EditMode = .inactive
-    @State private var showingHistory = false
     @State private var showingSavePlaylist = false
     @State private var playlistName = ""
 
@@ -750,11 +776,11 @@ struct QueuePane: View {
                         HStack {
                             Label("Manually Queued", systemImage: "text.insert")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                             Spacer()
                             Text("\(manuallyQueued.count)")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.6))
+                                .foregroundStyle(AppTheme.subtle)
                         }
                     }
                 }
@@ -763,7 +789,7 @@ struct QueuePane: View {
                     if autoplayUpcoming.isEmpty && manuallyQueued.isEmpty {
                         Text("Queue is empty")
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.6))
+                            .foregroundStyle(AppTheme.subtle)
                             .listRowBackground(Color.clear)
                     } else {
                         ForEach(autoplayUpcoming, id: \.song.videoId) { item in
@@ -785,23 +811,20 @@ struct QueuePane: View {
                     HStack {
                         Text(manuallyQueued.isEmpty ? "Up Next" : "Up Next / Autoplay")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(AppTheme.subtle)
                         Spacer()
                         Toggle("Autoplay", isOn: Binding(get: { player.autoplay }, set: { player.autoplay = $0 }))
                             .labelsHidden()
                             .tint(AppTheme.accent)
                         Text("Autoplay")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(AppTheme.subtle)
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.editMode, $editMode)
-        }
-        .sheet(isPresented: $showingHistory) {
-            QueueHistorySheet()
         }
         .alert("Save Queue as Playlist", isPresented: $showingSavePlaylist) {
             TextField("Playlist name", text: $playlistName)
@@ -831,7 +854,7 @@ struct QueuePane: View {
                 }
                 .liquidGlass(in: Capsule(), tint: AppTheme.accent.opacity(0.3), interactive: true)
                 .buttonStyle(.plain)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.primaryText)
             }
 
             Spacer()
@@ -847,13 +870,13 @@ struct QueuePane: View {
             }
             .liquidGlass(in: Capsule(), interactive: true)
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
+            .foregroundStyle(AppTheme.primaryText)
             .accessibilityLabel(editMode == .active ? "Done editing queue" : "Edit queue")
 
             Menu {
                 Button {
                     Haptics.selection()
-                    showingHistory = true
+                    onShowHistory?()
                 } label: {
                     Label("History", systemImage: "clock.arrow.circlepath")
                 }
@@ -878,7 +901,7 @@ struct QueuePane: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.primaryText)
                     .frame(width: 34, height: 34)
             }
             .liquidGlass(in: Circle(), interactive: true)
@@ -1057,11 +1080,14 @@ struct SpeedMenu: View {
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .foregroundStyle(player.speed == 1 ? .white.opacity(0.85) : .black)
+                .foregroundStyle(player.speed == 1 ? AppTheme.primaryText : Color(.systemBackground))
                 .frame(minWidth: 38, minHeight: 34)
                 .padding(.horizontal, 6)
                 .background(
-                    player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(.white),
+                    // Shared selected-pill treatment: primary fill with
+                    // system-background content — same as the player pane
+                    // buttons and the EQ preset chips.
+                    player.speed == 1 ? AnyShapeStyle(.clear) : AnyShapeStyle(Color.primary),
                     in: Capsule()
                 )
         }
@@ -1113,7 +1139,7 @@ struct SleepMenu: View {
                 }
             }
             .font(.title3)
-            .foregroundStyle(on ? accentTint : .white.opacity(0.85))
+            .foregroundStyle(on ? accentTint : AppTheme.primaryText)
             .frame(minWidth: 38, minHeight: 34)
         }
         .accessibilityLabel("Sleep timer")
@@ -1145,7 +1171,7 @@ final class AVRoutePickerViewWrapper: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        picker.tintColor = .white
+        picker.tintColor = .label
         picker.prioritizesVideoDevices = false
         addSubview(picker)
     }
@@ -1172,14 +1198,14 @@ struct VolumeBar: View {
         HStack(spacing: AppSpacing.sm) {
             Image(systemName: "speaker.fill")
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(AppTheme.subtle)
                 .accessibilityHidden(true)
             SystemVolumeSlider(tint: UIColor(tint))
                 .frame(height: 34)
                 .accessibilityLabel("Volume")
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(AppTheme.subtle)
                 .accessibilityHidden(true)
         }
     }
@@ -1206,7 +1232,6 @@ final class SystemVolumeContainer: UIView {
         // The volume row already sits next to the AirPlay button in the bottom
         // bar; the route button MPVolumeView would inject here is a duplicate.
         volumeView.showsRouteButton = false
-        volumeView.tintColor = .white
         addSubview(volumeView)
     }
 
