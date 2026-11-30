@@ -5,24 +5,39 @@ struct HomeView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
+    @ScaledMetric(relativeTo: .subheadline) private var recentCardWidth: CGFloat = 150
 
     @State private var shelves: [HomeShelf] = []
     @State private var continuation: String?
     @State private var loading = false
     @State private var loadingMore = false
+    @State private var loadMoreError = false
     @State private var structuredError: StructuredNetworkError?
     @State private var isOnline = true
     @State private var selectedRecentCollection: RecentAlbumCollection?
+    @State private var selectedShelf: ShelfSelection?
+    @State private var showingAllRecentlyPlayed = false
 
-    private var recentlyPlayedEntries: [RecentlyPlayedEntry] {
-        RecentlyPlayedEntry.group(library.recent)
+    // Local shelves are memoized into @State and recomputed only when the
+    // data they derive from changes — not on every body evaluation.
+    @State private var recentlyPlayedEntries: [RecentlyPlayedEntry] = []
+    @State private var heavyRotationSongs: [Song] = []
+    @State private var topTrackItems: [ShelfItem] = []
+    @State private var recommendedItems: [ShelfItem] = []
+
+    private func recomputeLocalShelves() {
+        recentlyPlayedEntries = RecentlyPlayedEntry.group(library.recent)
+        heavyRotationSongs = Self.topTracks(from: library.history)
+        topTrackItems = items(for: heavyRotationSongs)
+        recommendedItems = items(for: library.recommendedSongs)
     }
 
-    private var heavyRotationSongs: [Song] {
+    /** Last 14 days, >= 2 plays, top 20 by play count — the one most-played definition in the app (see RecommendationEngine). */
+    private static func topTracks(from history: [PlayRecord]) -> [Song] {
         let cutoff = Date().addingTimeInterval(-14 * 86_400)
         var counts: [String: Int] = [:]
         var latestSong: [String: Song] = [:]
-        for record in library.history where record.playedAt >= cutoff {
+        for record in history where record.playedAt >= cutoff {
             counts[record.song.videoId, default: 0] += 1
             if latestSong[record.song.videoId] == nil {
                 latestSong[record.song.videoId] = record.song
@@ -47,19 +62,25 @@ struct HomeView: View {
                 }
 
                 if !heavyRotationSongs.isEmpty {
-                    ShelfItemSection(title: "Top Tracks", items: items(for: heavyRotationSongs)) { item in
-                        open(item, in: items(for: heavyRotationSongs), songs: heavyRotationSongs)
+                    ShelfItemSection(title: "Top Tracks", items: topTrackItems, seeAll: {
+                        selectedShelf = ShelfSelection(title: "Top Tracks", items: topTrackItems, songs: heavyRotationSongs)
+                    }) { item in
+                        open(item, in: topTrackItems, songs: heavyRotationSongs)
                     }
                 }
 
-                if !library.recommendedSongs.isEmpty {
-                    ShelfItemSection(title: "Recommended For You", strapline: "New tracks outside your library", items: items(for: library.recommendedSongs)) { item in
-                        open(item, in: items(for: library.recommendedSongs), songs: library.recommendedSongs)
+                if !recommendedItems.isEmpty {
+                    ShelfItemSection(title: "Recommended For You", strapline: "New tracks outside your library", items: recommendedItems, seeAll: {
+                        selectedShelf = ShelfSelection(title: "Recommended For You", items: recommendedItems, songs: library.recommendedSongs)
+                    }) { item in
+                        open(item, in: recommendedItems, songs: library.recommendedSongs)
                     }
                 }
 
                 ForEach(shelves) { s in
-                    ShelfItemSection(title: s.title, strapline: s.strapline, items: s.items) { item in
+                    ShelfItemSection(title: s.title, strapline: s.strapline, items: s.items, seeAll: {
+                        selectedShelf = ShelfSelection(title: s.title, items: s.items, songs: nil)
+                    }) { item in
                         open(item, in: s.items, songs: nil)
                     }
                 }
@@ -92,33 +113,62 @@ struct HomeView: View {
                     ) {
                         Button("Refresh") { Task { await load() } }
                     }
-                } else if continuation != nil {
-                    Color.clear
-                        .frame(height: 1)
-                        .onAppear { Task { await loadMore() } }
-                }
-
-                if loadingMore {
-                    ProgressView()
+                } else if continuation != nil || loadingMore {
+                    // An explicit footer row, not an invisible sentinel: it
+                    // shows the loading state and, on a failed page, a retry.
+                    // The token is kept until a page succeeds (see loadMore).
+                    if loadMoreError {
+                        Button("Couldn't load more — Try again") {
+                            loadMoreError = false
+                            Task { await loadMore() }
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, AppSpacing.sm)
+                        .padding(.vertical, AppSpacing.md)
+                    } else {
+                        ProgressView("Loading more…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, AppSpacing.sm)
+                            .onAppear { Task { await loadMore() } }
+                    }
                 }
             }
             .padding(.vertical)
+            .sheet(item: $selectedShelf) { selection in
+                ShelfFullListView(title: selection.title, items: selection.items) { item in
+                    open(item, in: selection.items, songs: selection.songs)
+                }
+            }
         }
         .bottomScrollClearance()
+        .sheet(isPresented: $showingAllRecentlyPlayed) {
+            RecentlyPlayedListView(entries: recentlyPlayedEntries, selectedRecentCollection: $selectedRecentCollection)
+        }
         .background(AppTheme.background)
         .navigationTitle("Home")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                NavigationLink(destination: AppearanceView()) {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Settings")
+            }
+        }
         .refreshable { await load() }
         .sheet(item: $selectedRecentCollection) { collection in
             RecentCollectionSheet(collection: collection)
         }
         .task {
+            recomputeLocalShelves()
             await library.refreshPersonalizedDiscovery()
             if shelves.isEmpty {
                 await load()
             }
         }
+        .onChange(of: library.historyCount) { recomputeLocalShelves() }
+        .onChange(of: library.recent) { recomputeLocalShelves() }
+        .onChange(of: library.recommendedSongs) { recomputeLocalShelves() }
         .task {
             for await status in await NetworkMonitor.shared.updates() {
                 let wasOffline = !isOnline
@@ -193,21 +243,27 @@ struct HomeView: View {
     }
 
     private func loadMore() async {
+        // The token is kept until a page succeeds: a failed page leaves the
+        // token in place and surfaces a retryable footer instead of silently
+        // ending pagination.
         guard let token = continuation, !loading, !loadingMore else { return }
         loadingMore = true
-        continuation = nil
         defer { loadingMore = false }
 
-        if let page = try? await MusicRepository.moreHome(token) {
+        do {
+            let page = try await MusicRepository.moreHome(token)
             shelves += page.shelves.filter { s in !shelves.contains { $0.title == s.title } }
             continuation = page.continuation
+            loadMoreError = false
+        } catch {
+            loadMoreError = true
         }
     }
 
     // MARK: - Recently Played Grouping
 
     private var recentlyPlayedShelf: some View {
-        ShelfSection(title: "Recently Played", strapline: "Listen again") {
+        ShelfSection(title: "Recently Played", strapline: "Listen again", seeAll: { showingAllRecentlyPlayed = true }) {
             ForEach(recentlyPlayedEntries) { entry in
                 switch entry {
                 case .song(let song):
@@ -241,22 +297,12 @@ struct HomeView: View {
                             selectedRecentCollection = collection
                         }
                     } label: {
-                        RecentCollectionCard(collection: collection)
+                        RecentCollectionCard(collection: collection, width: recentCardWidth)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
-                        if let albumId = collection.albumId {
-                            Button {
-                                openRoute?(.collection(browseId: albumId, title: collection.title))
-                            } label: {
-                                Label("Open Album", systemImage: "rectangle.stack")
-                            }
-                        }
-                        Button {
-                            selectedRecentCollection = collection
-                        } label: {
-                            Label("View Played Tracks", systemImage: "list.bullet")
-                        }
+                        // Play/Shuffle only: the navigation items duplicated
+                        // the tap (open album / view played tracks).
                         Button {
                             player.play(collection.songs, from: 0)
                         } label: {
@@ -398,7 +444,7 @@ struct RecentCollectionCard: View {
                 .frame(maxWidth: width ?? .infinity, alignment: .leading)
 
             SubtitleLine(
-                text: "\(collection.artist) · \(collection.songs.count) tracks",
+                text: "\(collection.artist) · \(songCount(collection.songs.count))",
                 explicit: collection.explicit,
                 font: .caption
             )
@@ -406,7 +452,83 @@ struct RecentCollectionCard: View {
         }
         .frame(width: width)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(collection.title), album by \(collection.artist), \(collection.songs.count) recently played tracks")
+        .accessibilityLabel("\(collection.title), album by \(collection.artist), \(songCount(collection.songs.count)) recently played")
+    }
+}
+
+/** A shelf's full list, opened from its "See All": the shelf title, its items, and the songs they play from (nil for provider shelves, where a card plays just itself). */
+private struct ShelfSelection: Identifiable {
+    let id = UUID()
+    let title: String
+    let items: [ShelfItem]
+    let songs: [Song]?
+}
+
+/** The full Recently Played list: songs play in place, albums open the album or the played-tracks sheet. */
+private struct RecentlyPlayedListView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
+    @Environment(\.openRoute) private var openRoute
+    @Environment(\.dismiss) private var dismiss
+
+    let entries: [RecentlyPlayedEntry]
+    @Binding var selectedRecentCollection: RecentAlbumCollection?
+
+    var body: some View {
+        NavigationStack {
+            List(entries) { entry in
+                switch entry {
+                case .song(let song):
+                    SongRow(song: song) {
+                        if let i = library.recent.firstIndex(where: { $0.videoId == song.videoId }) {
+                            player.play(library.recent, from: i)
+                        } else {
+                            player.play([song])
+                        }
+                        dismiss()
+                    }
+                    .listRowBackground(Color.clear)
+                case .album(let collection):
+                    Button {
+                        if let albumId = collection.albumId {
+                            openRoute?(.collection(browseId: albumId, title: collection.title))
+                        } else {
+                            selectedRecentCollection = collection
+                        }
+                        dismiss()
+                    } label: {
+                        HStack(spacing: AppSpacing.sm) {
+                            Artwork(url: collection.thumbnailUrl)
+                                .frame(width: 44, height: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(collection.title)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(AppTheme.primaryText)
+                                    .lineLimit(2)
+                                Text("\(collection.artist) · \(songCount(collection.songs.count))")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.forward")
+                                .foregroundStyle(AppTheme.subtle)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(AppTheme.background)
+            .navigationTitle("Recently Played")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -433,7 +555,7 @@ struct RecentCollectionSheet: View {
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.subtle)
                                 .lineLimit(1)
-                            Text("\(collection.songs.count) recently played tracks")
+                            Text("\(songCount(collection.songs.count)) recently played")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.accent)
                         }
@@ -450,7 +572,7 @@ struct RecentCollectionSheet: View {
                             Label("Play", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .liquidGlassButton(prominent: true)
 
                         Button {
                             Haptics.selection()
@@ -460,7 +582,7 @@ struct RecentCollectionSheet: View {
                             Label("Shuffle", systemImage: "shuffle")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .liquidGlassButton(prominent: false)
                     }
                     .listRowBackground(Color.clear)
                 }

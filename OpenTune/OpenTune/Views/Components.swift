@@ -35,28 +35,35 @@ actor ArtworkImageCache {
         return c
     }()
 
-    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+    private var inFlight: [NSURL: Task<UIImage?, Never>] = [:]
 
-    nonisolated func cachedImage(for url: URL) -> UIImage? {
-        cache.object(forKey: url as NSURL)
+    nonisolated func cachedImage(for url: URL, maxPixelSize: Int? = nil) -> UIImage? {
+        cache.object(forKey: Self.cacheKey(for: url, maxPixelSize: maxPixelSize))
+    }
+
+    /** Cache entries are keyed by URL *and* requested size: a local file URL carries no size, so the same photo at row size and header size are different entries — otherwise the first (small) decode would be served everywhere, blurry. */
+    private static func cacheKey(for url: URL, maxPixelSize: Int?) -> NSURL {
+        NSURL(string: "\(url.absoluteString)#\(maxPixelSize ?? 0)") ?? url as NSURL
     }
 
     /**
      * A thumbnail of [data] at the pixel size the YouTube image URL asks for
-     * (`w…-h…`), falling back to a full decode when the URL carries no size.
-     * Thumbnailing at decode time is what keeps a 160px row from holding a
-     * 1200px bitmap in memory.
+     * (`w…-h…`), or at [maxPixelSize] when the URL carries no size (local
+     * files, picked photos) — never a full decode when the caller knows the
+     * display size. When both are known, the smaller wins. Thumbnailing at
+     * decode time is what keeps a 160px row from holding a 1200px bitmap.
      */
-    nonisolated static func downsampled(data: Data, url: URL) -> UIImage? {
+    nonisolated static func downsampled(data: Data, url: URL, maxPixelSize: Int? = nil) -> UIImage? {
         // The size YouTube's URL asks for (`w…-h…`); a plain string search,
         // not a max over every digit run in the URL (ids carry big numbers).
-        let maxPixels: Int? = {
+        let urlPixels: Int? = {
             let string = url.absoluteString
             guard let range = string.range(of: #"w(\d+)-h(\d+)"#, options: .regularExpression) else { return nil }
             let sizePart = String(string[range]).dropFirst()
             let numbers = sizePart.split(separator: "-").compactMap { Int($0.dropFirst()) }
             return numbers.max()
         }()
+        let maxPixels = [urlPixels, maxPixelSize].compactMap { $0 }.min()
         guard let maxPixels, maxPixels > 0 else { return UIImage(data: data) }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
@@ -72,11 +79,12 @@ actor ArtworkImageCache {
         return UIImage(cgImage: thumbnail)
     }
 
-    func image(for url: URL) async -> UIImage? {
-        if let hit = cache.object(forKey: url as NSURL) {
+    func image(for url: URL, maxPixelSize: Int? = nil) async -> UIImage? {
+        let key = Self.cacheKey(for: url, maxPixelSize: maxPixelSize)
+        if let hit = cache.object(forKey: key) {
             return hit
         }
-        if let existing = inFlight[url] {
+        if let existing = inFlight[key] {
             return await existing.value
         }
 
@@ -89,18 +97,20 @@ actor ArtworkImageCache {
                 // Decode at the size the URL asks for, never full resolution: a
                 // 160px row and a 1200px player image of the same art are
                 // different URLs, and each must cost only the pixels it draws.
-                guard let image = Self.downsampled(data: data, url: url) else { return nil }
+                // Local files carry no size in the URL, so the caller's display
+                // size is the bound instead (see downsampled).
+                guard let image = Self.downsampled(data: data, url: url, maxPixelSize: maxPixelSize) else { return nil }
                 let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-                cache.setObject(image, forKey: url as NSURL, cost: max(1, cost))
+                cache.setObject(image, forKey: key, cost: max(1, cost))
                 return image
             } catch {
                 return nil
             }
         }
 
-        inFlight[url] = task
+        inFlight[key] = task
         let result = await task.value
-        inFlight[url] = nil
+        inFlight[key] = nil
         return result
     }
 }
@@ -121,7 +131,7 @@ struct Artwork: View {
     }
 
     var body: some View {
-        let displayed = loadedImage ?? resolvedURL.flatMap { ArtworkImageCache.shared.cachedImage(for: $0) }
+        let displayed = loadedImage ?? resolvedURL.flatMap { ArtworkImageCache.shared.cachedImage(for: $0, maxPixelSize: size) }
 
         ZStack {
             placeholder
@@ -138,13 +148,13 @@ struct Artwork: View {
                 loadedImage = nil
                 return
             }
-            if let cached = ArtworkImageCache.shared.cachedImage(for: resolvedURL) {
+            if let cached = ArtworkImageCache.shared.cachedImage(for: resolvedURL, maxPixelSize: size) {
                 loadedImage = cached
                 didFadeIn = true
                 return
             }
             didFadeIn = false
-            let fetched = await ArtworkImageCache.shared.image(for: resolvedURL)
+            let fetched = await ArtworkImageCache.shared.image(for: resolvedURL, maxPixelSize: size)
             guard !Task.isCancelled else { return }
             loadedImage = fetched
             if reduceMotion {
@@ -482,7 +492,6 @@ struct PlaylistPicker: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     let song: Song
-    @State private var newName = ""
     @State private var naming = false
 
     var body: some View {
@@ -512,13 +521,10 @@ struct PlaylistPicker: View {
             .navigationTitle("Add to playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .alert("New playlist", isPresented: $naming) {
-                TextField("Name", text: $newName)
-                Button("Create") {
-                    library.createPlaylist(newName, with: song)
-                    dismiss()
-                }
-                Button("Cancel", role: .cancel) {}
+            // The full creation sheet, not a name-only alert: the pending song
+            // rides along as the initial selection, so nothing is dropped.
+            .sheet(isPresented: $naming) {
+                CreatePlaylistView(initialSongs: [song]) { _ in dismiss() }
             }
         }
         .presentationDetents([.medium, .large])
@@ -630,10 +636,11 @@ func songCount(_ n: Int) -> String { String(localized: "\(n) songs", comment: "N
 
 // MARK: - Cards & Section Headers
 
-/** A card in a horizontal shelf. */
+/** A card in a horizontal shelf. The width scales with Dynamic Type (150pt at standard sizes) so titles don't truncate at accessibility sizes; explicit widths (e.g. the artist-albums grid) are left alone. */
 struct ShelfCard: View {
     let item: ShelfItem
-    var width: CGFloat = 150
+    var width: CGFloat? = nil
+    @ScaledMetric(relativeTo: .subheadline) private var scaledWidth: CGFloat = 150
 
     var body: some View {
         MediaCard(
@@ -642,7 +649,7 @@ struct ShelfCard: View {
             thumbnailUrl: item.thumbnailUrl,
             explicit: item.explicit,
             isCircle: item.type == .artist,
-            width: width
+            width: width ?? scaledWidth
         )
     }
 }
@@ -716,8 +723,10 @@ struct SectionTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             if !strapline.isEmpty {
-                Text(strapline.uppercased())
-                    .font(.caption2.weight(.semibold))
+                // Straplines stay only where they add information, rendered as
+                // plain subheadline — never uppercased marketing copy.
+                Text(strapline)
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.subtle)
             }
             Text(title)
@@ -729,16 +738,25 @@ struct SectionTitle: View {
     }
 }
 
-/** One horizontal shelf: section header + horizontally scrolling cards. The single shelf renderer shared by Home and Discover — do not re-implement this pattern per tab. */
+/** One horizontal shelf: section header + horizontally scrolling cards. The single shelf renderer shared by Home and Discover — do not re-implement this pattern per tab. Pass `seeAll` and the header gains a "See All" affordance opening the shelf's full list. */
 struct ShelfSection<Content: View>: View {
     let title: String
     var strapline: String = ""
+    var seeAll: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: title, strapline: strapline)
-                .padding(.horizontal)
+            HStack(alignment: .center, spacing: AppSpacing.sm) {
+                SectionTitle(title: title, strapline: strapline)
+                if let seeAll {
+                    Button("See All") { seeAll() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .accessibilityLabel("See all \(title)")
+                }
+            }
+            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: AppSpacing.md) {
                     content()
@@ -754,10 +772,11 @@ struct ShelfItemSection: View {
     let title: String
     var strapline: String = ""
     let items: [ShelfItem]
+    var seeAll: (() -> Void)? = nil
     var onSelect: (ShelfItem) -> Void
 
     var body: some View {
-        ShelfSection(title: title, strapline: strapline) {
+        ShelfSection(title: title, strapline: strapline, seeAll: seeAll) {
             ForEach(items) { item in
                 Button {
                     Haptics.selection()
@@ -766,6 +785,53 @@ struct ShelfItemSection: View {
                     ShelfCard(item: item)
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/** A shelf's full list, as a sheet: every item as a row, tap routes the same way the card does. */
+struct ShelfFullListView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let items: [ShelfItem]
+    var onSelect: (ShelfItem) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(items) { item in
+                Button {
+                    onSelect(item)
+                    dismiss()
+                } label: {
+                    HStack(spacing: AppSpacing.sm) {
+                        Artwork(url: item.thumbnailUrl)
+                            .frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(AppTheme.primaryText)
+                                .lineLimit(2)
+                            SubtitleLine(text: item.subtitle, explicit: item.explicit)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward")
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(AppTheme.background)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }
@@ -831,8 +897,16 @@ func formatTime(_ seconds: Double) -> String {
 }
 
 extension View {
-    /** A bounce on iOS 17's symbol effects; nothing before. */
-    @ViewBuilder func symbolEffectBounce(_ value: Bool) -> some View {
-        if #available(iOS 17.0, *) { self.symbolEffect(.bounce, value: value) } else { self }
+    /** A bounce on iOS 17's symbol effects. The floor is iOS 26, so the availability guard is dead — the effect applies unconditionally. */
+    func symbolEffectBounce(_ value: Bool) -> some View {
+        self.symbolEffect(.bounce, value: value)
     }
+}
+
+/** One shared on-disk LibraryStore snapshot for views that need one (creation, expansion, Discover's recommendations). A single helper so the call sites can't drift into three copies; each call still constructs a fresh store, so it never goes stale — cache it in @State only where a single refresh cycle reuses it (see DiscoverView). */
+func openTuneStoreSnapshot() -> LibraryStore {
+    let dir = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("OpenTune")
+    return LibraryStore(directory: dir)
 }

@@ -23,7 +23,18 @@ struct CreatePlaylistView: View {
     @Environment(\.supportsImagePlayground) private var supportsImagePlayground
     @StateObject private var previews = PreviewCoordinator()
 
-    @State private var name = "New Playlist"
+    /** Songs a caller already picked (e.g. PlaylistPicker's pending song): they start selected, and Create reports the new name through [onCreate] instead of navigating away. */
+    let initialSongs: [Song]
+    /** Called with the created playlist's name when [initialSongs] was given; nil keeps the normal "open the new playlist" flow. */
+    let onCreate: ((String) -> Void)?
+
+    init(initialSongs: [Song] = [], onCreate: ((String) -> Void)? = nil) {
+        self.initialSongs = initialSongs
+        self.onCreate = onCreate
+        _selected = State(initialValue: initialSongs)
+    }
+
+    @State private var name = ""
     @State private var descriptionText = ""
     @State private var selected: [Song] = []
     @State private var recommendations: [Song] = []
@@ -333,7 +344,7 @@ struct CreatePlaylistView: View {
     private func loadRecommendations(prompt: String?) async {
         loadingRecommendations = true
         defer { loadingRecommendations = false }
-        let store = Self.storeSnapshot()
+        let store = openTuneStoreSnapshot()
         if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: store)
             let songs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
@@ -375,14 +386,11 @@ struct CreatePlaylistView: View {
             }
         }
         Haptics.notification(.success)
-        openRoute?(.playlist(id: id))
+        if let onCreate {
+            onCreate(finalName)
+        } else {
+            openRoute?(.playlist(id: id))
+        }
         dismiss()
-    }
-
-    private static func storeSnapshot() -> LibraryStore {
-        let dir = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OpenTune")
-        return LibraryStore(directory: dir)
     }
 }

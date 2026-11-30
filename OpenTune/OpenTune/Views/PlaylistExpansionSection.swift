@@ -78,6 +78,11 @@ struct PlaylistExpansionSection: View {
                 loaded = true
                 await loadPool()
             }
+            .onChange(of: playlist?.songs ?? []) { _ in
+                // The pool goes stale when tracks are added or removed
+                // elsewhere: re-filter it against the playlist's current songs.
+                refill()
+            }
         }
     }
 
@@ -125,7 +130,7 @@ struct PlaylistExpansionSection: View {
         loading = true
         defer { loading = false }
         let prompt = prompt(for: playlist, variant: promptVariant)
-        let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: Self.storeSnapshot())
+        let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: openTuneStoreSnapshot())
         let fresh = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
         pool = fresh
         refill()
@@ -166,12 +171,5 @@ struct PlaylistExpansionSection: View {
             parts.append("for a playlist about \(description)")
         }
         return parts.joined(separator: " ")
-    }
-
-    private static func storeSnapshot() -> LibraryStore {
-        let dir = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OpenTune")
-        return LibraryStore(directory: dir)
     }
 }

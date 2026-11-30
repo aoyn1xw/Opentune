@@ -185,16 +185,16 @@ public enum RecommendationEngine {
             collections.append(AutomaticCollection(type: type, title: title, subtitle: subtitle, songs: trimmed))
         }
 
-        // 1. Heavy Rotation (high recent plays, low skip ratio)
-        let heavyRotation = signals.values
+        // 1. Top Tracks (last 14 days, >= 2 plays, top 20, by play count).
+        // This is the one most-played definition in the app: Home's "Top
+        // Tracks" shelf computes the same thing from the same history, so
+        // the two never disagree. (The old skip-ratio weighting is gone.)
+        let topTracks = signals.values
             .filter { $0.recentPlayCount >= 2 }
-            .sorted {
-                let s1 = Double($0.recentPlayCount) - Double($0.skipCount) * 0.5
-                let s2 = Double($1.recentPlayCount) - Double($1.skipCount) * 0.5
-                return s1 > s2
-            }
+            .sorted { $0.recentPlayCount > $1.recentPlayCount }
+            .prefix(20)
             .map(\.song)
-        add(.heavyRotation, "Heavy Rotation", "Your most-played tracks over the last two weeks", heavyRotation)
+        add(.heavyRotation, "Top Tracks", "Your most-played tracks over the last two weeks", topTracks)
 
         // 2. Recently Discovered (first played within 14 days)
         let recentlyDiscovered = signals.values

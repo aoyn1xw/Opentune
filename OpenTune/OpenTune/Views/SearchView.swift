@@ -64,6 +64,14 @@ struct SearchView: View {
     /** Token for the next page of a filtered search; nil when there's no more. */
     @State private var continuation: String?
     @State private var loadingMore = false
+    /** A failed page keeps its token and shows a retry instead of ending pagination silently. */
+    @State private var loadMoreError = false
+    /** The keyboard is raised only on first appearance — not when returning from a pushed detail page. */
+    @State private var didFocusOnce = false
+    /** Provider shelves for the empty-state browse categories (Home's data, fetched once per presentation). */
+    @State private var browseShelves: [HomeShelf] = []
+    @State private var loadingBrowse = false
+    @State private var selectedBrowseShelf: HomeShelf?
 
     private var filteredOnlineResults: [SearchResult] {
         switch scope {
@@ -133,13 +141,7 @@ struct SearchView: View {
                 if query.isEmpty, searched.isEmpty {
                     recentSearchesSection
                     if library.searches.isEmpty {
-                        EmptyState(
-                            systemImage: "magnifyingglass",
-                            title: "Search OpenTune",
-                            message: "Find songs, albums, artists, playlists, or search your offline library."
-                        )
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        browseCategoriesSection
                     }
                 }
 
@@ -154,20 +156,26 @@ struct SearchView: View {
                         .listRowSeparator(.hidden)
                     librarySearchResultsSection
                 } else if searching && filteredOnlineResults.isEmpty {
-                    LoadingState(message: "Searching…")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    ContentUnavailableView {
+                        ProgressView("Searching…")
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 } else if let structuredError, structuredError != .offline {
-                    ErrorState(message: structuredError.userMessage) {
-                        submit()
+                    ContentUnavailableView(
+                        "Couldn't search",
+                        systemImage: "wifi.exclamationmark",
+                        description: Text(structuredError.userMessage)
+                    ) {
+                        Button("Try again") { submit() }
                     }
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 } else if !searched.isEmpty && filteredOnlineResults.isEmpty {
-                    EmptyState(
+                    ContentUnavailableView(
+                        "Nothing found for “\(searched)”",
                         systemImage: "magnifyingglass",
-                        title: "Nothing found for “\(searched)”",
-                        message: scope == .all ? "Try a different spelling or search In Library." : "Try switching the filter to All."
+                        description: Text(scope == .all ? "Try a different spelling or search In Library." : "Try switching the filter to All.")
                     )
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -180,7 +188,14 @@ struct SearchView: View {
                         HStack {
                             Spacer()
                             if loadingMore {
-                                ProgressView()
+                                ProgressView("Loading more…")
+                            } else if loadMoreError {
+                                Button("Couldn't load more — Try again") {
+                                    loadMoreError = false
+                                    loadMore()
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
                             } else {
                                 // The row must exist for auto-pagination's
                                 // onAppear; idle, it takes no space.
@@ -192,8 +207,9 @@ struct SearchView: View {
                         .listRowSeparator(.hidden)
                         // Auto-pagination only: the old explicit button was
                         // unreachable (auto-load fired first) and could fire
-                        // twice on scroll-back.
-                        .onAppear { loadMore() }
+                        // twice on scroll-back. A failed page doesn't re-fire
+                        // on appear — the retry button is the only way back.
+                        .onAppear { if !loadMoreError { loadMore() } }
                     }
                 }
             }
@@ -202,8 +218,13 @@ struct SearchView: View {
             .bottomScrollClearance()
         }
         .background(AppTheme.background)
+        .sheet(item: $selectedBrowseShelf) { shelf in
+            ShelfFullListView(title: shelf.title, items: shelf.items) { item in
+                openShelfItem(item)
+            }
+        }
         .navigationTitle("Search")
-        .searchable(text: $query, prompt: "Songs, albums, artists")
+        .searchable(text: $query, prompt: scope == .inLibrary ? "Search your library" : "Songs, albums, artists")
         .searchFocused($searchFocused)
         .searchSuggestions {
             if scope != .inLibrary {
@@ -224,8 +245,12 @@ struct SearchView: View {
         .onAppear {
             consumePendingQuery()
             // Search opens from Discover's toolbar to be typed in: focus the
-            // field so the keyboard is already up.
-            searchFocused = true
+            // field so the keyboard is already up — but only the first time.
+            // Returning from a pushed detail page must not re-raise it.
+            if !didFocusOnce {
+                didFocusOnce = true
+                searchFocused = true
+            }
         }
         .onChange(of: query) { q in
             if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -257,7 +282,12 @@ struct SearchView: View {
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             let online = await NetworkMonitor.shared.isOnline
-            guard online, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
+            guard online else {
+                // Offline: don't leave the previous query's suggestions up.
+                suggestions = []
+                return
+            }
             async let fetchedSuggestions = (try? await MusicCatalogSearch.shared.suggestions(trimmed)) ?? []
             if resultsKey != Self.key(trimmed, scope) {
                 performSearch(trimmed)
@@ -274,6 +304,63 @@ struct SearchView: View {
     }
 
     // MARK: - Subviews
+
+    /** Browse categories for the empty state (no query, no recents): the provider shelves Home fetches, loaded once per presentation. Tapping a shelf opens its full list; a failed or offline fetch falls back to the plain empty state. */
+    private var browseCategoriesSection: some View {
+        Group {
+            if loadingBrowse && browseShelves.isEmpty {
+                ContentUnavailableView {
+                    ProgressView("Finding music to browse…")
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else if !browseShelves.isEmpty {
+                Section("Browse") {
+                    ForEach(browseShelves) { shelf in
+                        Button {
+                            selectedBrowseShelf = shelf
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(shelf.title)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(AppTheme.primaryText)
+                                        .lineLimit(2)
+                                    if !shelf.strapline.isEmpty {
+                                        Text(shelf.strapline)
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.subtle)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.forward")
+                                    .foregroundStyle(AppTheme.subtle)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    "Search OpenTune",
+                    systemImage: "magnifyingglass",
+                    description: Text("Find songs, albums, artists, playlists, or search your offline library.")
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+        .task {
+            guard browseShelves.isEmpty, !loadingBrowse else { return }
+            loadingBrowse = true
+            defer { loadingBrowse = false }
+            if let page = try? await MusicRepository.home() {
+                browseShelves = page.shelves
+            }
+        }
+    }
 
     private var scopeBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -330,18 +417,18 @@ struct SearchView: View {
     private var librarySearchResultsSection: some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            EmptyState(
+            ContentUnavailableView(
+                "Search your library",
                 systemImage: "square.stack.fill",
-                title: "Search your library",
-                message: "Typo-tolerant offline search across your liked songs, playlists, albums, and downloads."
+                description: Text("Typo-tolerant offline search across your liked songs, playlists, albums, and downloads.")
             )
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         } else if offlineLibrarySongs.isEmpty && offlineLibraryPlaylists.isEmpty && offlineLibrarySaved.isEmpty {
-            EmptyState(
+            ContentUnavailableView(
+                "No library matches",
                 systemImage: "magnifyingglass",
-                title: "No library matches",
-                message: "No local songs, playlists, or saved albums matched “\(trimmed)”."
+                description: Text("No local songs, playlists, or saved albums matched “\(trimmed)”.")
             )
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -430,7 +517,7 @@ struct SearchView: View {
                         Text(song.title)
                             .font(.body.weight(.medium))
                             .foregroundStyle(AppTheme.primaryText)
-                            .lineLimit(1)
+                            .lineLimit(2)
                         HStack(spacing: 5) {
                             Text("Top result")
                                 .font(.caption.weight(.semibold))
@@ -481,6 +568,15 @@ struct SearchView: View {
 
     // MARK: - Search Execution
 
+    /** Routes a shelf item the way Home does: a browse id opens its page, a song plays. */
+    private func openShelfItem(_ item: ShelfItem) {
+        if let browseId = item.browseId {
+            openRoute?(.of(browseId: browseId, title: item.title))
+        } else if let song = item.song {
+            player.play([song])
+        }
+    }
+
     private static func key(_ query: String, _ scope: SearchScope) -> String {
         scope.rawValue + "\u{1F}" + query.lowercased()
     }
@@ -528,6 +624,7 @@ struct SearchView: View {
         structuredError = nil
         continuation = nil
         loadingMore = false
+        loadMoreError = false
 
         searchTask = Task {
             let online = await NetworkMonitor.shared.isOnline
@@ -571,7 +668,7 @@ struct SearchView: View {
         return (try await MusicCatalogSearch.shared.results(q), nil)
     }
 
-    /** Appends the next page of the visible filtered search, skipping anything already shown. */
+    /** Appends the next page of the visible filtered search, skipping anything already shown. The token is kept until a page succeeds: a failed page surfaces a retry instead of silently ending pagination. */
     private func loadMore() {
         guard let token = continuation, !loadingMore else { return }
         loadingMore = true
@@ -579,11 +676,18 @@ struct SearchView: View {
         let requestToken = self.requestToken
         Task {
             defer { if requestToken == self.requestToken { loadingMore = false } }
-            guard let page = try? await MusicCatalogSearch.shared.more(token),
-                  requestToken == self.requestToken, requestKey == resultsKey else { return }
-            let known = Set(results.map(\.id))
-            results.append(contentsOf: page.results.filter { !known.contains($0.id) })
-            continuation = page.results.isEmpty ? nil : page.continuation
+            do {
+                let page = try await MusicCatalogSearch.shared.more(token)
+                guard requestToken == self.requestToken, requestKey == resultsKey else { return }
+                let known = Set(results.map(\.id))
+                results.append(contentsOf: page.results.filter { !known.contains($0.id) })
+                continuation = page.results.isEmpty ? nil : page.continuation
+                loadMoreError = false
+            } catch {
+                guard requestToken == self.requestToken, requestKey == resultsKey else { return }
+                if error is CancellationError { return }
+                loadMoreError = true
+            }
         }
     }
 }
