@@ -30,11 +30,13 @@ struct DiagnosticsSettingsView: View {
 
     var body: some View {
         List {
-            Section("Network") {
+            Section {
                 LabeledContent("Status", value: networkStatus.isConnected ? "Online" : "Offline")
                 LabeledContent("Interface", value: interfaceName(networkStatus.connectionType))
                 LabeledContent("Expensive", value: networkStatus.isExpensive ? "Yes" : "No")
                 LabeledContent("Constrained", value: networkStatus.isConstrained ? "Yes" : "No")
+            } header: {
+                Text("Network")
             } footer: {
                 Text("Expensive means a metered connection — Wi-Fi-only downloads wait for Wi-Fi. Constrained means Low Data Mode is on, so background work is limited.")
             }
@@ -90,7 +92,7 @@ struct DiagnosticsSettingsView: View {
                 LabeledContent("Autoplay", value: player.autoplay ? "On" : "Off")
             }
 
-            Section("Playback events") {
+            Section {
                 if sessionEvents.isEmpty && persistedEvents == nil {
                     Text("No playback events this session yet. Stalls, stream failures, recoveries and interruptions are recorded here as they happen.")
                         .font(.footnote)
@@ -114,6 +116,8 @@ struct DiagnosticsSettingsView: View {
                         Label("Clear playback log", systemImage: "trash")
                     }
                 }
+            } header: {
+                Text("Playback events")
             } footer: {
                 Text("Events are stored on this device only, newest first. The log is what a \"the music stopped by itself\" report is diagnosed from — it never contains credentials, and track identifiers are not shown here.")
             }

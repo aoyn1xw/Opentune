@@ -1314,7 +1314,7 @@ struct LibraryView: View {
         let state: String = switch job.state {
         case .queued: "Queued"
         case .resolving: "Finding stream…"
-        case .downloading: job.expectedBytes.map { "Downloading — \(Int(job.progress * 100))%" } ?? "Downloading…"
+        case .downloading: job.expectedBytes != nil ? "Downloading — \(Int(job.progress * 100))%" : "Downloading…"
         case .paused: job.pausedByUser ? "Paused" : "Waiting for a connection…"
         case .verifying: "Verifying…"
         case .failed: job.lastError ?? "Download failed"

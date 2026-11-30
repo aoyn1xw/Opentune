@@ -173,7 +173,7 @@ public final class PlaybackDiagnosticsLog: @unchecked Sendable {
         }
         guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
         defer { try? handle.close() }
-        try? handle.seekToEnd()
+        _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: data)
     }
 
@@ -182,7 +182,7 @@ public final class PlaybackDiagnosticsLog: @unchecked Sendable {
               size > Self.maxFileBytes else { return }
         let keep = Array(events.suffix(Self.trimToEvents))
         guard let data = try? keep.map({ try JSONEncoder().encode($0) })
-            .reduce(into: Data())({ $0.append($1); $0.append(0x0A) }) else { return }
+            .reduce(into: Data(), { $0.append($1); $0.append(0x0A) }) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
 

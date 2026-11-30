@@ -70,6 +70,8 @@ public typealias OpenShareDestinationPlaylist = OpenShareCore.OpenShareDestinati
 public typealias OpenSharePlaylistCreationRequest = OpenShareCore.OpenSharePlaylistCreationRequest
 /** Title/artist splitting and normalization shared by adapters. */
 public typealias OpenShareTrackNormalizer = OpenShareCore.OpenShareTrackNormalizer
+/** Recording-version verification verdict returned by destination adapters. */
+public typealias OpenShareRecordingVerification = OpenShareCore.OpenShareRecordingVerification
 
 // MARK: - Documents, errors, transfers
 

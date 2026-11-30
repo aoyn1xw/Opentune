@@ -631,10 +631,13 @@ public enum FuzzyMatcher {
 
     /** The items that match [query], best match first; ties keep their original order. */
     public static func rank<T>(_ items: [T], query: String, fields: (T) -> [String]) -> [T] {
-        items.enumerated()
-            .compactMap { offset, item in score(query: query, in: fields(item)).map { (offset, item, $0) } }
-            .sorted { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0 < $1.0 }
-            .map(\.1)
+        let scored: [(offset: Int, item: T, score: Int)] = items.enumerated().compactMap { offset, item in
+            guard let s = score(query: query, in: fields(item)) else { return nil }
+            return (offset: offset, item: item, score: s)
+        }
+        return scored
+            .sorted { $0.score != $1.score ? $0.score < $1.score : $0.offset < $1.offset }
+            .map(\.item)
     }
 
     static func maxDistance(for token: String) -> Int {

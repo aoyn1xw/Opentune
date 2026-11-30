@@ -150,7 +150,7 @@ package actor OpenShareMatchingEngine {
     package nonisolated func rank(_ candidates: [OpenShareCatalogTrack], for track: OpenShareTrack) -> [OpenShareMatchCandidate] {
         let source = OpenShareMatchScorer.SourceAnalysis(track)
         return OpenShareMatchScorer.rank(candidates, for: source, policy: policy, verify: { candidate in
-            catalog.verifyRecording(source: track, candidate: candidate)
+            self.catalog.verifyRecording(source: track, candidate: candidate)
         }).map(\.candidate)
     }
 

@@ -448,7 +448,7 @@ public enum RecordingMetadataVerifier {
         if version.contains(.karaoke) { return .karaoke }
         if version.contains(.spedUp) { return .spedUp }
         if version.contains(.slowed) { return .slowed }
-        if version.contains(.extended) { return .extended }
+        if version.contains(.extended) { return .extendedVersion }
         if version.contains(.radioEdit) { return .radioEdit }
         if version.contains(.acoustic) { return .acoustic }
         if version.contains(.demo) { return .demo }

@@ -65,14 +65,13 @@ public struct OpenShareConfiguration: Sendable {
      */
     public var onOpenPlaylist: (@MainActor @Sendable (_ playlistID: String) -> Void)?
 
+    #if canImport(SwiftUI)
     public init(
         destination: any OpenShareDestination,
         providers: [any OpenShareProvider],
         options: OpenShareTransferOptions = .automatic,
         capabilities: OpenShareTransferCapabilities = .all,
-        #if canImport(SwiftUI)
         accent: Color? = nil,
-        #endif
         storage: OpenShareStorage = .applicationSupport,
         onCompletion: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
         onResultUpdated: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
@@ -82,14 +81,33 @@ public struct OpenShareConfiguration: Sendable {
         self.providers = providers
         self.options = options
         self.capabilities = capabilities
-        #if canImport(SwiftUI)
         self.accent = accent
-        #endif
         self.storage = storage
         self.onCompletion = onCompletion
         self.onResultUpdated = onResultUpdated
         self.onOpenPlaylist = onOpenPlaylist
     }
+    #else
+    public init(
+        destination: any OpenShareDestination,
+        providers: [any OpenShareProvider],
+        options: OpenShareTransferOptions = .automatic,
+        capabilities: OpenShareTransferCapabilities = .all,
+        storage: OpenShareStorage = .applicationSupport,
+        onCompletion: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
+        onResultUpdated: (@MainActor @Sendable (OpenShareTransferResult) -> Void)? = nil,
+        onOpenPlaylist: (@MainActor @Sendable (_ playlistID: String) -> Void)? = nil
+    ) {
+        self.destination = destination
+        self.providers = providers
+        self.options = options
+        self.capabilities = capabilities
+        self.storage = storage
+        self.onCompletion = onCompletion
+        self.onResultUpdated = onResultUpdated
+        self.onOpenPlaylist = onOpenPlaylist
+    }
+    #endif
 
     /**
      * The client behind the official interface for this configuration's storage: one per storage

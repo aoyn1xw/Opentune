@@ -292,8 +292,8 @@ struct PlayerView: View {
               let image = await ArtworkImageCache.shared.image(for: url) else {
             return
         }
-        let extracted = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: song.videoId)
-        guard !Task.isCancelled else { return }
+        guard let extracted = await ArtworkColorExtractor.shared.dominantColor(for: image, cacheKey: song.videoId),
+              !Task.isCancelled else { return }
         setArtworkTint(extracted)
     }
 

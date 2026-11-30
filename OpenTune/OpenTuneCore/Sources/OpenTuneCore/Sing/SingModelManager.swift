@@ -155,23 +155,18 @@ public final class SingModelManager: @unchecked Sendable {
             let reason = descriptor.conversionStatus ?? "This model has no verified download yet."
             throw SingError.modelNotConfigured(reason)
         }
-        lock.lock()
-        if let existing = downloadTasks[descriptor.id] {
-            lock.unlock()
-            try await existing.value
-            return
+        let task = lock.withLock { () -> Task<Void, Error> in
+            if let existing = downloadTasks[descriptor.id] {
+                return existing
+            }
+            let newTask = Task<Void, Error> { [weak self] in
+                guard let self else { throw SingError.cancelled }
+                try await self.performDownload(descriptor, onProgress: onProgress)
+            }
+            downloadTasks[descriptor.id] = newTask
+            return newTask
         }
-        let task = Task<Void, Error> { [weak self] in
-            guard let self else { throw SingError.cancelled }
-            try await self.performDownload(descriptor, onProgress: onProgress)
-        }
-        downloadTasks[descriptor.id] = task
-        lock.unlock()
-        do {
-            try await task.value
-        } catch {
-            throw error
-        }
+        try await task.value
     }
 
     private func performDownload(
@@ -179,14 +174,14 @@ public final class SingModelManager: @unchecked Sendable {
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws {
         defer {
-            lock.lock()
-            downloadTasks[descriptor.id] = nil
-            downloadProgress[descriptor.id] = nil
-            lock.unlock()
+            lock.withLock {
+                downloadTasks[descriptor.id] = nil
+                downloadProgress[descriptor.id] = nil
+            }
         }
-        lock.lock()
-        downloadErrors[descriptor.id] = nil
-        lock.unlock()
+        lock.withLock {
+            downloadErrors[descriptor.id] = nil
+        }
 
         let dir = modelDirectory(for: descriptor.id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

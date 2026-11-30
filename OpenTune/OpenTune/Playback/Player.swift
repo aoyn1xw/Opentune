@@ -2324,10 +2324,10 @@ final class Player: ObservableObject {
             }
         }
         if let failedObserver { NotificationCenter.default.removeObserver(failedObserver) }
-        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             MainActor.assumeIsolated {
-                self?.handleAVPlayerFailure(err, item: note.object as? AVPlayerItem)
+                self?.handleAVPlayerFailure(err, item: item)
             }
         }
         if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }

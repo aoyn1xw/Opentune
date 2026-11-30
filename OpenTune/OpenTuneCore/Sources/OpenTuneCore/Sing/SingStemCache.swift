@@ -109,7 +109,7 @@ public actor SingStemCache {
         vocalsTempURL: URL,
         instrumentalTempURL: URL
     ) async throws -> SingSeparatedStems {
-        guard let sourceHash = await Task.detached { SingSHA256.hashFile(at: sourceURL) }.value else {
+        guard let sourceHash = await Task.detached(operation: { SingSHA256.hashFile(at: sourceURL) }).value else {
             throw SingError.noLocalFile
         }
         let sourceSize = (try? FileManager.default.attributesOfItem(atPath: sourceURL.path)[.size] as? Int64) ?? -1
@@ -177,7 +177,7 @@ public actor SingStemCache {
             manifests.append((folder, manifest))
         }
         manifests.sort { $0.manifest.lastUsedAt < $1.manifest.lastUsedAt }
-        var total = await totalSizeBytes()
+        var total = totalSizeBytes()
         var index = 0
         while (total > Self.maxTotalBytes || manifests.count - index > Self.maxEntries),
               index < manifests.count {

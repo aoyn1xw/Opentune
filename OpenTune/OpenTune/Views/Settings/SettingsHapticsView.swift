@@ -21,7 +21,7 @@ struct HapticsSettingsView: View {
         Form {
             HapticsSettingsSection(haptics: haptics)
 
-            Section("Status") {
+            Section {
                 LabeledContent("Active mode") {
                     Text(activeModeText)
                         .foregroundStyle(AppTheme.subtle)
@@ -40,6 +40,8 @@ struct HapticsSettingsView: View {
                             .foregroundStyle(AppTheme.subtle)
                     }
                 }
+            } header: {
+                Text("Status")
             } footer: {
                 Text("Apple matches haptic tracks by ISRC. Catalog tracks carry no ISRC today, so system haptics can't identify them — the section above says so rather than implying otherwise. The audio-reactive fallback covers downloaded tracks instead.")
             }

@@ -61,14 +61,13 @@ final class Library: ObservableObject {
         try? FileManager.default.createDirectory(at: playlistArtworkDirectory, withIntermediateDirectories: true)
 
         listeningStats = AnalyticsEngine.computeStats(from: store)
-        refresh()
-
         downloadManager = DownloadManager.instance(for: store)
+        refresh()
         // The manager owns the queue; this keeps the published download
         // state in step with it. Failures surface through the job list
         // (DownloadJob.lastError), not a single overwritten string.
         Task {
-            for await job in downloadManager.events {
+            for await job in await downloadManager.events {
                 switch job.state {
                 case .downloading, .resolving, .verifying:
                     // Coalesce (D-07): publish at most every 250 ms, or when
@@ -341,7 +340,7 @@ final class Library: ObservableObject {
         guard !song.isLocalTrack, !isDownloaded(song), downloading[song.videoId] == nil else { return }
         downloading[song.videoId] = 0
         Task { [weak self] in
-            let job = await downloadManager.enqueue(song)
+            let job = await self?.downloadManager.enqueue(song)
             if job == nil { self?.downloading[song.videoId] = nil }
         }
     }
@@ -649,7 +648,7 @@ final class Library: ObservableObject {
             return (mixes: result.mixes, fresh: result.freshRecommendations, recommended: recommended, merged: merged)
         }.value
         let elapsed = Date().timeIntervalSince(startedAt)
-        Self.discoveryLogger.debug("Personalized discovery generated in \(elapsed, privacy: .public, format: .fixed(precision: 3))s — \(computed.mixes.count, privacy: .public) mixes, \(computed.fresh.count, privacy: .public) fresh recommendations, \(historyRecords, privacy: .public) history records")
+        Self.discoveryLogger.debug("Personalized discovery generated in \(elapsed, format: .fixed(precision: 3), privacy: .public)s — \(computed.mixes.count, privacy: .public) mixes, \(computed.fresh.count, privacy: .public) fresh recommendations, \(historyRecords, privacy: .public) history records")
         cachedPersonalizedMixes = computed.mixes
         cachedFreshCandidates = computed.fresh
         recommendedSongs = computed.recommended

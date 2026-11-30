@@ -38,13 +38,15 @@ struct LibrarySettingsView: View {
 
             // Library Intelligence lives here now (it was a one-toggle top-level
             // category); the Discover personalization card links to the hub.
-            Section("Library Intelligence") {
+            Section {
                 Toggle("Personalized mixes & collections", isOn: $personalizationEnabled)
 
                 LabeledContent("Apple Intelligence") {
                     Text(appleIntelligenceAvailable ? "Available" : "Not available")
                         .foregroundStyle(AppTheme.subtle)
                 }
+            } header: {
+                Text("Library Intelligence")
             } footer: {
                 Text("Recommendations are computed on-device. Apple Intelligence refines them when it is available; the deterministic recommendations keep working when it is not.")
             }

@@ -78,7 +78,7 @@ struct PlaylistExpansionSection: View {
                 loaded = true
                 await loadPool()
             }
-            .onChange(of: playlist?.songs ?? []) { _ in
+            .onChange(of: playlist.songs) { _ in
                 // The pool goes stale when tracks are added or removed
                 // elsewhere: re-filter it against the playlist's current songs.
                 refill()

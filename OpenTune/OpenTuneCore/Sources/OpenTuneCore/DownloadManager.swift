@@ -1,6 +1,6 @@
 import Foundation
 #if canImport(BackgroundTasks)
-import BackgroundTasks
+@preconcurrency import BackgroundTasks
 #endif
 #if canImport(UIKit)
 import UIKit
@@ -72,7 +72,7 @@ public actor DownloadManager {
     #endif
 
     private static let instancesQueue = DispatchQueue(label: "opentune.downloadmanager.instances")
-    private static var instances: [String: DownloadManager] = [:]
+    private nonisolated(unsafe) static var instances: [String: DownloadManager] = [:]
 
     /** The one manager for [store]'s directory in this process. */
     public static func instance(for store: LibraryStore, session: URLSession = .shared) -> DownloadManager {

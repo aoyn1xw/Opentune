@@ -430,7 +430,7 @@ struct DiscoverView: View {
     }
 
 /** A mix's own artwork: a 2×2 collage of its member tracks' artwork — never one arbitrary member track's thumbnail. Built on MosaicGridLayout like PlaylistCover, so no GeometryReader per tile. */
-private struct MixCover: View {
+fileprivate struct MixCover: View {
     let songs: [Song]
     var corner: CGFloat = AppRadius.sm
 
@@ -698,7 +698,7 @@ private struct MixListView: View {
             List(mixes) { mix in
                 NavigationLink(destination: TrackCollectionDetailView(title: mix.title, subtitle: mix.subtitle, songs: mix.songs)) {
                     HStack(spacing: AppSpacing.sm) {
-                        MixCover(songs: mix.songs)
+                        DiscoverView.MixCover(songs: mix.songs)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(mix.title)

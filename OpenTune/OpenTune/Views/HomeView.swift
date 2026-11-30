@@ -90,27 +90,27 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, AppSpacing.lg)
                 } else if !isOnline && shelves.isEmpty {
-                    ContentUnavailableView(
-                        "You're offline",
-                        systemImage: "wifi.slash",
-                        description: Text("Connect to the internet to browse YouTube Music shelves, or play your downloads from Library.")
-                    ) {
+                    ContentUnavailableView {
+                        Label("You're offline", systemImage: "wifi.slash")
+                    } description: {
+                        Text("Connect to the internet to browse YouTube Music shelves, or play your downloads from Library.")
+                    } actions: {
                         Button("Try again") { Task { await load() } }
                     }
                 } else if let structuredError, shelves.isEmpty {
-                    ContentUnavailableView(
-                        "Couldn't load",
-                        systemImage: "wifi.exclamationmark",
-                        description: Text(structuredError.userMessage)
-                    ) {
+                    ContentUnavailableView {
+                        Label("Couldn't load", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(structuredError.userMessage)
+                    } actions: {
                         Button("Try again") { Task { await load() } }
                     }
                 } else if !loading && shelves.isEmpty && library.recent.isEmpty && heavyRotationSongs.isEmpty {
-                    ContentUnavailableView(
-                        "Nothing here yet",
-                        systemImage: "music.note.house",
-                        description: Text("Pull to refresh or search for something to listen to.")
-                    ) {
+                    ContentUnavailableView {
+                        Label("Nothing here yet", systemImage: "music.note.house")
+                    } description: {
+                        Text("Pull to refresh or search for something to listen to.")
+                    } actions: {
                         Button("Refresh") { Task { await load() } }
                     }
                 } else if continuation != nil || loadingMore {

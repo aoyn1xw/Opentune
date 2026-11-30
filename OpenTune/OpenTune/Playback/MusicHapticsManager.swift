@@ -127,7 +127,7 @@ public final class MusicHapticsManager: ObservableObject {
 
     // MARK: - Init
 
-    public init(player: Player, library: Library) {
+    init(player: Player, library: Library) {
         self.player = player
         self.library = library
         self.isSupported = CHHapticEngine.capabilitiesForHardware().supportsHaptics
@@ -180,15 +180,13 @@ public final class MusicHapticsManager: ObservableObject {
         trackDidChange()
     }
 
-    deinit {
+    isolated deinit {
         if let token = statusObserverToken {
             MAMusicHapticsManager.shared.removeStatusObserver(token)
         }
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
-        // The fallback's engine and task are torn down synchronously here;
-        // the manager is MainActor-isolated and deinit runs on that executor.
         fallback?.stop()
         cancellables.removeAll()
     }

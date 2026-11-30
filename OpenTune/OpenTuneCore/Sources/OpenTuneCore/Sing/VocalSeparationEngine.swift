@@ -3,7 +3,7 @@ import Foundation
 import AVFoundation
 #endif
 #if canImport(CoreML)
-import CoreML
+@preconcurrency import CoreML
 #endif
 
 /**
@@ -238,7 +238,7 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     /** One segment through the model: STFT → predict → iSTFT, per channel. Returns (vocals L/R, instrumental L/R). */
     private func runSegment(
         left: [Float], right: [Float], model: SingModelDescriptor, runner: any SingModelRunner
-    ) async throws -> (left: [Float], right: [Float], left: [Float], right: [Float]) {
+    ) async throws -> (vocalsLeft: [Float], vocalsRight: [Float], instrumentalLeft: [Float], instrumentalRight: [Float]) {
         let bins = model.fftSize / 2 + 1
         let frames = model.framesPerSegment
         let leftSpec = padOrTruncate(SingDSP.stft(left, fftSize: model.fftSize, hopSize: model.hopSize), to: frames)
@@ -405,22 +405,16 @@ public final class VocalSeparationEngine: @unchecked Sendable {
     // MARK: - Model loading
 
     private func loadRunner(for model: SingModelDescriptor) async throws -> any SingModelRunner {
-        lock.lock()
-        if let override = runnerOverride {
-            lock.unlock()
+        if let override = lock.withLock({ runnerOverride }) {
             return override
         }
-        lock.unlock()
         guard let packageURL = modelManager.packageURL(for: model.id) else {
             throw SingError.modelNotReady
         }
         let mlModel: MLModel
-        lock.lock()
-        if let cached = loadedModels[model.id] {
-            lock.unlock()
+        if let cached = lock.withLock({ loadedModels[model.id] }) {
             mlModel = cached
         } else {
-            lock.unlock()
             let compiledURL = modelManager.compiledModelURL(for: model.id)
             // Reuse the compiled model only when it is newer than the
             // package — a re-downloaded package must be re-compiled.
@@ -432,7 +426,7 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             } else {
                 let fresh: URL
                 do {
-                    fresh = try MLModel.compileModel(at: packageURL)
+                    fresh = try await MLModel.compileModel(at: packageURL)
                 } catch {
                     throw SingError.modelNotConfigured("Could not compile the model package: \(error.localizedDescription)")
                 }
@@ -445,7 +439,7 @@ public final class VocalSeparationEngine: @unchecked Sendable {
                     compiled = fresh
                 }
             }
-            var config = MLModelConfiguration()
+            let config = MLModelConfiguration()
             // LSTM models are not stable on the Neural Engine (R1 §1); CPU+GPU is the safe default.
             config.computeUnits = .cpuAndGPU
             do {
@@ -453,9 +447,9 @@ public final class VocalSeparationEngine: @unchecked Sendable {
             } catch {
                 throw SingError.modelNotConfigured("Could not load the compiled model: \(error.localizedDescription)")
             }
-            lock.lock()
-            loadedModels[model.id] = mlModel
-            lock.unlock()
+            lock.withLock {
+                loadedModels[model.id] = mlModel
+            }
         }
         return CoreMLModelRunner(model: mlModel, inputFeatureName: model.inputFeatureName, outputFeatureName: model.outputFeatureName)
     }

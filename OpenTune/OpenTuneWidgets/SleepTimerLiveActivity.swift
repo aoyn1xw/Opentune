@@ -64,6 +64,7 @@ struct SleepTimerLiveActivity: Widget {
     }
 }
 
+@available(iOS 16.1, *)
 extension PlaybackActivityAttributes.ContentState {
     /// The user's accent preset for this activity, falling back to crimson
     /// when the activity predates the accent field or the preset couldn't be

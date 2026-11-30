@@ -60,7 +60,7 @@ struct LyricsSettingsView: View {
                 Toggle("Lyrics preview", isOn: $lyricsPreview)
             }
 
-            Section("Translation") {
+            Section {
                 Toggle("Translate lyrics automatically", isOn: $automaticTranslation)
 
                 Picker("Show translation", selection: translationMode) {
@@ -86,11 +86,13 @@ struct LyricsSettingsView: View {
                             .foregroundStyle(AppTheme.subtle)
                     }
                 }
+            } header: {
+                Text("Translation")
             } footer: {
                 Text(availabilityFooter(availability))
             }
 
-            Section("Translation cache") {
+            Section {
                 LabeledContent("Stored translations") {
                     Text("\(cacheEntries)").foregroundStyle(AppTheme.subtle).monospacedDigit()
                 }
@@ -106,6 +108,8 @@ struct LyricsSettingsView: View {
                     Label("Clear translation cache", systemImage: "trash")
                 }
                 .disabled(cacheEntries == 0)
+            } header: {
+                Text("Translation cache")
             } footer: {
                 Text("Translations are stored only on this device, next to the lyrics cache. Clearing them re-translates lyrics the next time they play.")
             }

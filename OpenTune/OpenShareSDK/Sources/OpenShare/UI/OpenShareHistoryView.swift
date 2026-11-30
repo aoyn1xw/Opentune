@@ -40,34 +40,29 @@ public struct OpenShareHistoryView: View {
                 ProgressView("Loading transfer history")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entries.isEmpty && interrupted.isEmpty {
-                ContentUnavailableView {
-                    Label("No Transfers Yet", systemImage: "clock.arrow.circlepath")
-                } description: {
-                    Text("Playlists you transfer with Open Share are listed here.")
+                if #available(iOS 17.0, macOS 14.0, *) {
+                    ContentUnavailableView {
+                        Label("No Transfers Yet", systemImage: "clock.arrow.circlepath")
+                    } description: {
+                        Text("Playlists you transfer with Open Share are listed here.")
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No Transfers Yet")
+                            .font(.headline)
+                        Text("Playlists you transfer with Open Share are listed here.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                List {
-                    if !interrupted.isEmpty {
-                        Section {
-                            ForEach(interrupted) { session in
-                                interruptedRow(session)
-                            }
-                        } header: {
-                            Text("Interrupted")
-                        } footer: {
-                            Text("These transfers stopped when the app was closed. Resuming continues with the songs that weren't transferred yet.")
-                        }
-                    }
-                    if !entries.isEmpty {
-                        Section("Finished") {
-                            ForEach(entries) { entry in
-                                entryRow(entry)
-                            }
-                        }
-                    }
-                }
-                // The host app's mini-player floats over the bottom of this list; keep the last rows clear of it.
-                .contentMargins(.bottom, OSMetrics.bottomScrollClearance, for: .scrollContent)
+                listContent
             }
         }
         .navigationTitle("Open Share History")
@@ -103,6 +98,38 @@ public struct OpenShareHistoryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var listContent: some View {
+        let list = List {
+            if !interrupted.isEmpty {
+                Section {
+                    ForEach(interrupted) { session in
+                        interruptedRow(session)
+                    }
+                } header: {
+                    Text("Interrupted")
+                } footer: {
+                    Text("These transfers stopped when the app was closed. Resuming continues with the songs that weren't transferred yet.")
+                }
+            }
+            if !entries.isEmpty {
+                Section("Finished") {
+                    ForEach(entries) { entry in
+                        entryRow(entry)
+                    }
+                }
+            }
+        }
+        if #available(iOS 17.0, macOS 14.0, *) {
+            // The host app's mini-player floats over the bottom of this list; keep the last rows clear of it.
+            list.contentMargins(.bottom, OSMetrics.bottomScrollClearance, for: .scrollContent)
+        } else {
+            list.safeAreaInset(edge: .bottom) {
+                Color.clear.frame(height: OSMetrics.bottomScrollClearance)
+            }
         }
     }
 

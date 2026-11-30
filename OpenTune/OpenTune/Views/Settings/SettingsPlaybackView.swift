@@ -21,7 +21,7 @@ struct PlaybackSettingsView: View {
                 Toggle("Autoplay similar songs", isOn: $player.autoplay)
             }
 
-            Section("Transitions") {
+            Section {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Crossfade")
@@ -63,11 +63,13 @@ struct PlaybackSettingsView: View {
                             .foregroundStyle(AppTheme.subtle)
                     }
                 }
+            } header: {
+                Text("Transitions")
             } footer: {
                 Text("Crossfade applies to streamed tracks. Gapless playback applies to downloaded and local tracks.")
             }
 
-            Section("Sleep Timer") {
+            Section {
                 Picker("Default sleep timer", selection: $defaultSleepMinutes) {
                     Text("Off").tag(0)
                     Text("15 minutes").tag(15)
@@ -81,6 +83,8 @@ struct PlaybackSettingsView: View {
                         Text(seconds == 0 ? String(localized: "None") : String(localized: "\(seconds) seconds")).tag(seconds)
                     }
                 }
+            } header: {
+                Text("Sleep Timer")
             } footer: {
                 Text("The default timer starts with a new listening session; you can still set a one-off timer from Now Playing.")
             }

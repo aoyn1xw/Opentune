@@ -53,7 +53,7 @@ final class PreviewCoordinator: ObservableObject {
         }
     }
 
-    deinit {
+    isolated deinit {
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }

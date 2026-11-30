@@ -160,11 +160,11 @@ struct SearchView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 } else if let structuredError, structuredError != .offline {
-                    ContentUnavailableView(
-                        "Couldn't search",
-                        systemImage: "wifi.exclamationmark",
-                        description: Text(structuredError.userMessage)
-                    ) {
+                    ContentUnavailableView {
+                        Label("Couldn't search", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(structuredError.userMessage)
+                    } actions: {
                         Button("Try again") { submit() }
                     }
                     .listRowBackground(Color.clear)

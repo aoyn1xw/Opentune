@@ -370,7 +370,7 @@ struct LyricsPane: View {
                 }
 
                 Picker("Translation Language", selection: Binding(
-                    get: { manager.preferredTargetLanguage?.identifier ?? "" },
+                    get: { manager.preferredTargetLanguage?.minimalIdentifier ?? "" },
                     set: { code in
                         manager.preferredTargetLanguage = code.isEmpty ? nil : Locale.Language(identifier: code)
                         refreshTranslation()
@@ -797,11 +797,10 @@ struct LyricsPane: View {
 
                 if isSearching && !trimmedQuery.isEmpty {
                     plainLyricsRows(lines) { line, _ in
-                        let isMatch = line.localizedCaseInsensitiveContains(trimmedQuery)
                         highlightedText(line, query: trimmedQuery)
                             .font(plainFont)
                             .lineSpacing(6)
-                            .opacity(isMatch || line.isEmpty ? 1.0 : 0.3)
+                            .opacity(line.localizedCaseInsensitiveContains(trimmedQuery) || line.isEmpty ? 1.0 : 0.3)
                     }
                 } else if translationDisplayMode == .translatedOnly && translationActive && translated != nil {
                     plainLyricsRows(lines) { line, index in
@@ -966,11 +965,11 @@ struct LyricsPane: View {
                     }
                     .listRowBackground(Color.clear)
                 } else if let candidateError {
-                    ContentUnavailableView(
-                        "Couldn't load versions",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(candidateError)
-                    ) {
+                    ContentUnavailableView {
+                        Label("Couldn't load versions", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(candidateError)
+                    } actions: {
                         Button("Try Again") {
                             candidates = []
                             openVersionPicker()

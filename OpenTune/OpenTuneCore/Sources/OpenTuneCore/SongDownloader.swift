@@ -134,7 +134,7 @@ public enum SongDownloader {
             // When it isn't (a different length), the partial isn't a prefix
             // of it, so the download restarts from zero with the new URL.
             func adoptFreshStream(_ fresh: Innertube.Stream) throws {
-                if let freshTotal = resolvedContentLength(for: fresh), let total, freshTotal != total {
+                if let freshTotal = resolvedContentLength(for: fresh), let existingTotal = total, freshTotal != existingTotal {
                     try handle.truncate(atOffset: 0)
                     try handle.seek(toOffset: 0)
                     written = 0
@@ -232,7 +232,7 @@ public enum SongDownloader {
             // sent with HTTP 200. This also catches a resumed partial that
             // turned out to be an error body from an earlier attempt.
             try handle.seek(toOffset: 0)
-            let prefix = try handle.readData(ofLength: 16)
+            let prefix = handle.readData(ofLength: 16)
             guard !looksLikeErrorBody(prefix) else { throw Failure.notAudio }
             try? handle.close()
             try? FileManager.default.removeItem(at: file)

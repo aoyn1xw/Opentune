@@ -178,7 +178,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
         set {
             if let language = newValue {
-                userDefaults.set(language.identifier, forKey: Self.preferredTargetLanguageDefaultsKey)
+                userDefaults.set(language.minimalIdentifier, forKey: Self.preferredTargetLanguageDefaultsKey)
             } else {
                 userDefaults.removeObject(forKey: Self.preferredTargetLanguageDefaultsKey)
             }
@@ -258,27 +258,27 @@ public final class LyricsTranslationManager: @unchecked Sendable {
      */
     public func translatedLyrics(for song: Song, target: Locale.Language) async -> TranslatedLyrics? {
         guard isAutomaticTranslationEnabled else { return nil }
-        let key = JobKey(recordingId: song.videoId, target: target.identifier)
+        let key = JobKey(recordingId: song.videoId, target: target.minimalIdentifier)
 
         // A queued or in-flight job for the same song + target wins: one
         // translation per key, however many callers ask. The task is
         // registered before it starts so two concurrent callers share it.
-        lock.lock()
-        if let existing = inFlight[key] {
-            lock.unlock()
-            return await existing.value
+        let task = lock.withLock { () -> Task<TranslatedLyrics?, Never> in
+            if let existing = inFlight[key] {
+                return existing
+            }
+            let newTask = Task<TranslatedLyrics?, Never> { [weak self] in
+                guard let self else { return nil }
+                guard let lyrics = await self.lyrics(for: song) else { return nil }
+                let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
+                self.lock.withLock {
+                    self.inFlight[key] = nil
+                }
+                return result
+            }
+            inFlight[key] = newTask
+            return newTask
         }
-        let task = Task<TranslatedLyrics?, Never> { [weak self] in
-            guard let self else { return nil }
-            guard let lyrics = await self.lyrics(for: song) else { return nil }
-            let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
-            self.lock.lock()
-            self.inFlight[key] = nil
-            self.lock.unlock()
-            return result
-        }
-        inFlight[key] = task
-        lock.unlock()
         return await task.value
     }
 
@@ -305,24 +305,25 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         guard isAutomaticTranslationEnabled else { return }
         let resolvedTarget = target ?? effectiveTargetLanguage()
         await lyricsCache.set(lyrics, for: song.videoId)
-        let key = JobKey(recordingId: song.videoId, target: resolvedTarget.identifier)
+        let key = JobKey(recordingId: song.videoId, target: resolvedTarget.minimalIdentifier)
 
-        lock.lock()
-        let alreadyQueued = pending.contains { $0.key == key }
-        let alreadyRunning = inFlight[key] != nil
-        if alreadyQueued || alreadyRunning {
-            lock.unlock()
-            return
+        let shouldDrain = lock.withLock { () -> Bool in
+            let alreadyQueued = pending.contains { $0.key == key }
+            let alreadyRunning = inFlight[key] != nil
+            if alreadyQueued || alreadyRunning {
+                return false
+            }
+            guard pending.count < 50 else {
+                return false
+            }
+            sequence += 1
+            pending.append(QueuedJob(key: key, song: song, lyrics: lyrics, target: resolvedTarget, priority: priority, sequence: sequence))
+            pending.sort { ($0.priority.rawValue, $0.sequence) < ($1.priority.rawValue, $1.sequence) }
+            return true
         }
-        guard pending.count < 50 else {
-            lock.unlock()
-            return
+        if shouldDrain {
+            drain()
         }
-        sequence += 1
-        pending.append(QueuedJob(key: key, song: song, lyrics: lyrics, target: resolvedTarget, priority: priority, sequence: sequence))
-        pending.sort { ($0.priority.rawValue, $0.sequence) < ($1.priority.rawValue, $1.sequence) }
-        lock.unlock()
-        drain()
     }
 
     /**
@@ -343,7 +344,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     /** Cancels a pending or in-flight translation for [song] + [target]. */
     public func cancelTranslation(for song: Song, target: Locale.Language? = nil) {
         let resolvedTarget = target ?? effectiveTargetLanguage()
-        let key = JobKey(recordingId: song.videoId, target: resolvedTarget.identifier)
+        let key = JobKey(recordingId: song.videoId, target: resolvedTarget.minimalIdentifier)
         lock.lock()
         pending.removeAll { $0.key == key }
         let task = inFlight[key]
@@ -362,7 +363,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
 
     /** `true` while a translation for [song] + [target] is pending or in flight. */
     public func hasPendingTranslation(for song: Song, target: Locale.Language) -> Bool {
-        let key = JobKey(recordingId: song.videoId, target: target.identifier)
+        let key = JobKey(recordingId: song.videoId, target: target.minimalIdentifier)
         lock.lock()
         defer { lock.unlock() }
         return pending.contains { $0.key == key } || inFlight[key] != nil
@@ -394,7 +395,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     /// (it was validated against the lyrics current when it was written);
     /// the next `requestTranslation` with fresh lyrics re-validates it.
     public func cachedTranslation(for song: Song, target: Locale.Language) async -> TranslatedLyrics? {
-        guard let entry = readEntry(recordingId: song.videoId, target: target.identifier) else { return nil }
+        guard let entry = readEntry(recordingId: song.videoId, target: target.minimalIdentifier) else { return nil }
         if let lyrics = await lyricsCache.get(videoId: song.videoId) {
             guard entry.lyricsHash == Self.lyricsHash(for: lyrics.fullText) else { return nil }
         }
@@ -463,10 +464,10 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         let task = Task<TranslatedLyrics?, Never> { [weak self] in
             guard let self else { return nil }
             let result = await self.performTranslation(song: song, lyrics: lyrics, target: target)
-            self.lock.lock()
-            self.activeCount -= 1
-            self.inFlight[key] = nil
-            self.lock.unlock()
+            self.lock.withLock {
+                self.activeCount -= 1
+                self.inFlight[key] = nil
+            }
             self.drain()
             return result
         }
@@ -498,12 +499,12 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         guard !Task.isCancelled else { return nil }
 
         let source = languageDetector.dominantLanguage(for: Self.detectionSample(from: lyrics))
-        if let source, source.identifier == target.identifier {
+        if let source, source.minimalIdentifier == target.minimalIdentifier {
             return nil
         }
 
         let hash = Self.lyricsHash(for: fullText)
-        if let entry = readEntry(recordingId: song.videoId, target: target.identifier),
+        if let entry = readEntry(recordingId: song.videoId, target: target.minimalIdentifier),
            entry.lyricsHash == hash {
             return entry.translatedLyrics
         }
@@ -551,8 +552,8 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             formatVersion: Self.cacheFormatVersion,
             recordingId: song.videoId,
             lyricsHash: hash,
-            sourceLanguage: source?.identifier ?? "",
-            targetLanguage: target.identifier,
+            sourceLanguage: source?.minimalIdentifier ?? "",
+            targetLanguage: target.minimalIdentifier,
             provider: Self.providerIdentifier,
             providerRevision: Self.providerRevision,
             lines: lines.map { CachedLyricsTranslation.CachedLine(original: $0.original, translated: $0.translated, startTime: $0.startTime, endTime: $0.endTime) },
@@ -594,8 +595,8 @@ public final class LyricsTranslationManager: @unchecked Sendable {
                 object: self,
                 userInfo: [
                     Self.notificationRecordingIdKey: recordingId,
-                    Self.notificationSourceLanguageKey: source?.identifier ?? "",
-                    Self.notificationTargetLanguageKey: target.identifier,
+                    Self.notificationSourceLanguageKey: source?.minimalIdentifier ?? "",
+                    Self.notificationTargetLanguageKey: target.minimalIdentifier,
                 ]
             )
         }
@@ -720,7 +721,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
 
     private static func makeDefaultTranslator() -> any LyricsTranslator {
         #if canImport(Translation)
-        if #available(iOS 18.0, macOS 15.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             return AppleLyricsTranslator()
         }
         #endif
@@ -797,11 +798,11 @@ public enum LyricsTranslationError: Error, Sendable {
 /// flow for first-time downloads, the Settings slice must drive the pair
 /// through `LanguageAvailability` / the native setup flow before the
 /// manager is asked to translate it.
-@available(iOS 18.0, macOS 15.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 private final class AppleLyricsTranslator: LyricsTranslator, @unchecked Sendable {
     func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String] {
-        let configuration = TranslationSession.Configuration(source: source, target: target)
-        let session = try await TranslationSession(configuration: configuration)
+        guard let source else { throw LyricsTranslationError.unavailable }
+        let session = TranslationSession(installedSource: source, target: target)
         let requests = lines.enumerated().map {
             TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
         }
