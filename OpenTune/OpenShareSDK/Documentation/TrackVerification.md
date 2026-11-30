@@ -2,11 +2,10 @@
 
 How the SDK checks that a catalog track is really the same recording as a source track
 before it is inserted, what evidence it keeps, and what it cannot yet prove. There is no
-type named `OpenShareTrackVerificationEngine`: the role is split across
-`OpenShareMatchingEngine` (searches and classifies),
-`OpenShareMatchScorer` (scores and tiers candidates) and
-`OpenShareTrackNormalizer` (normalizes titles and artists and reads version tags), all
-under `Sources/OpenShareCore/Matching/`.
+separate verification engine type: the role is split across the matching engine (searches and
+classifies), the scorer (scores and tiers candidates) and `OpenShareTrackNormalizer`
+(normalizes titles and artists and reads version tags). The engine itself is internal to the
+SDK; what an application sees is the evidence carried by each match candidate.
 
 Related pages: [Matching policy](MatchingPolicy.md),
 [Catalog search and matching](CatalogSearch.md), [Transfer lifecycle](TransferLifecycle.md),
@@ -17,7 +16,7 @@ Related pages: [Matching policy](MatchingPolicy.md),
 A source track is verified when the matcher classifies it `.exact` or `.highConfidence` and
 the policy accepts that classification. Nothing else is inserted automatically. The check
 happens per track, before insertion, and the decision is enforced at the insert boundary:
-`TransferEngine` inserts only the accepted candidate from `OpenShareMatchResult.accepted`;
+the transfer engine inserts only the accepted candidate from `OpenShareMatchResult.accepted`;
 any other outcome fails the track with a reason derived from its classification, and the
 candidates are kept for manual review.
 

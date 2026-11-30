@@ -18,13 +18,12 @@ An `.openshare` file is UTF-8 JSON of the `OpenShareDocument` model: playlist me
 | `OpenShareDocument.fileExtension` | `openshare` |
 | `OpenShareDocument.typeIdentifier` | `org.openshare.playlist` (conforms to `public.json`) |
 | `OpenShareDocument.mimeType` | `application/vnd.openshare+json` |
-| `OpenShareDocument.defaultGenerator` | `OpenShareSDK/1.0.0` (`OpenShareSDKInfo.version`) |
+| `OpenShareDocument.defaultGenerator` | `OpenShareSDK/1.0.0` |
 
 ### Example
 
-The following is an illustrative schema example. It was produced by encoding a hand-written
-`OpenShareDocument` with `OpenShareSerialization.encode(_:format:)`; the playlist, identifiers and
-names in it are invented for illustration and are not real transfer data.
+The following is an illustrative schema example. It was produced by exporting a hand-written
+`OpenShareDocument` as `.openshare`; the playlist, identifiers and names in it are invented for illustration and are not real transfer data.
 
 ```json
 {
@@ -146,7 +145,7 @@ hand-written and older documents load (`OpenShareTrack.init(from:)`,
 | `artwork` | object | no | A reference to the cover. The image itself is never stored. |
 | `createdAt`, `modifiedAt` | date | no | Dates the source reported. |
 | `tracks` | array | written always | Tracks in playlist order. When reading, a missing key is an empty playlist. |
-| `metadata` | object | no | Application-defined JSON values (`OpenShareMetadata`). |
+| `metadata` | object | no | Application-defined JSON values. |
 
 ### `source` (`OpenShareSource`)
 
@@ -186,11 +185,11 @@ hand-written and older documents load (`OpenShareTrack.init(from:)`,
 | `identifiers` | array of `{ "provider", "value" }` | no | Other providers' identifiers for the same recording. |
 | `metadata` | object | no | Application-defined JSON values. |
 
-`recordingVersion` bits (`OpenShareRecordingVersion`): live 1, remix 2, acoustic 4,
+`recordingVersion` bits: live 1, remix 2, acoustic 4,
 instrumental 8, remaster 16, explicit 32, clean 64, radioEdit 128, extended 256, cover 512,
 karaoke 1024, spedUp 2048, slowed 4096, demo 8192.
 
-### `transfer` (`OpenShareTransferRecord`)
+### `transfer`
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -200,9 +199,9 @@ karaoke 1024, spedUp 2048, slowed 4096, demo 8192.
 | `completedAt` | date | no | When the transfer reached a terminal state. |
 | `outcome` | string | no | `completed`, `completedWithErrors`, `failed` or `cancelled`. |
 | `transferredTrackIDs` | array of string | yes | Track ids that were committed to the destination playlist. |
-| `unmatched` | array | yes | For each track that was not transferred: `trackID`, `reason` (an `OpenShareTrackFailure.Reason` raw value) and an optional `message`. |
+| `unmatched` | array | yes | For each track that was not transferred: `trackID`, `reason` (a reason string) and an optional `message`. |
 
-### `integrity` (`OpenShareIntegrity`)
+### `integrity`
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -213,15 +212,13 @@ karaoke 1024, spedUp 2048, slowed 4096, demo 8192.
 
 - No credentials or tokens. Encoding refuses a document whose metadata has a credential-looking
   key (`token`, `secret`, `password`, `authorization`, `apiKey`, `cookie`, anything ending in
-  `token`, `secret` or `password`, …; see `OpenShareDocumentValidator.isCredentialKey(_:)`) with
-  `OpenShareError.validationFailed`.
+  `token`, `secret` or `password`, …) with `OpenShareError.validationFailed`.
 - No audio and no image data. Artwork is a URL reference.
 - No executable content. Reading a document never opens the URLs or paths it mentions.
 
 ## Versioning and compatibility
 
-- `schemaVersion` is an integer. This SDK writes version 1 and fully understands versions
-  `OpenShareDocumentMigrator.supportedVersions` (1...1).
+- `schemaVersion` is an integer. This SDK writes version 1 and fully understands version 1.
 - **Forward compatibility.** Readers ignore keys they do not know, and fields added in later
   schema versions are optional. A document with a newer `schemaVersion` is decoded best-effort and
   a warning is reported: "This document uses schema version N; this version of OpenShare
@@ -230,9 +227,7 @@ karaoke 1024, spedUp 2048, slowed 4096, demo 8192.
 
 ### Migrations
 
-`OpenShareDocumentMigrator` works on the raw JSON object before it is decoded.
-`OpenShareDocumentMigrator.migrations` is a table in which entry `n` upgrades a version-`n` object
-to version `n + 1`. One migration exists:
+Older documents are migrated step by step before decoding. One migration exists:
 
 - **Version 0 → 1** (the pre-release shape): the top-level `version` key becomes `schemaVersion`;
   each track's single `"artist": "A, B"` string becomes `"artists": [{"name": "A"}, {"name":
@@ -242,7 +237,7 @@ A migrated document reports the warning "Migrated the document from schema versi
 version for which no migration step exists throws `OpenShareError.malformedFile`.
 
 ```swift
-let (document, warnings) = try OpenShareDocumentMigrator.decode(data)
+let decoded = try await client.readAll(fileURL)   // a migration warning, if any, is in decoded.warnings
 ```
 
 Dates are accepted as ISO-8601 with or without fractional seconds. A byte-order mark or UTF-16
@@ -250,7 +245,7 @@ input is converted to UTF-8 first.
 
 ## Integrity digest
 
-`OpenShareDocumentIntegrity.digest(for:)` is SHA-256 over a canonical JSON encoding of the
+The digest is SHA-256 over a canonical JSON encoding of the
 playlist (sorted keys, ISO-8601 dates, no pretty printing). The encoding uses
 `JSONEncoder` defaults, including escaping `/` as `\/`; a verifier implemented from this
 page alone must apply the same escaping or its digest will not match. It covers the
@@ -259,17 +254,15 @@ not a signature and proves nothing about who wrote the file.
 
 - Writing: the digest is added unless `OpenShareEncodingOptions.includesIntegrity` is false.
 - Reading: a mismatch is a warning by default ("The integrity digest doesn't match the playlist;
-  the document was changed or damaged after it was written."). With
-  `OpenShareDecodingOptions.requiresValidIntegrity`, a mismatch or a missing digest throws
-  `OpenShareError.validationFailed`.
-- `OpenShareDocumentIntegrity.verify(_:)` returns true when a document has no integrity record or
-  its digest matches. An unknown algorithm does not verify.
+  the document was changed or damaged after it was written."). There is no application-facing
+  way to require a valid digest on read.
+- A document with no integrity record is accepted; an unknown algorithm is reported the same
+  way as a mismatch.
 
 ## Validation rules
 
-`OpenShareDocumentValidator.validate(_:)` returns an `OpenShareValidationReport` of issues, each
-with a `severity`, a `message` and a `path` such as `playlist.tracks[3].title`.
-`requireValid(_:)` throws `OpenShareError.validationFailed` when there are errors.
+`client.validate(_:)` returns an `OpenShareValidationReport`. Its `errors` and `warnings` list
+the issues, each with a `message` and a `path` such as `playlist.tracks[3].title`.
 
 | Rule | Severity |
 | --- | --- |
@@ -288,15 +281,15 @@ with a `severity`, a `message` and a `path` such as `playlist.tracks[3].title`.
 | Negative disc or track number | warning |
 | Integrity algorithm not supported, or digest does not match | error |
 
-At most `OpenShareDocumentValidator.maxReportedIssues` (200) issues are listed; a final warning
+At most 200 issues are listed; a final warning
 says how many were left out.
 
-When a `.openshare` file is read through `OpenShareSerialization.decode`, positions that do not
+When a file is read (`client.readAll`), positions that do not
 match the track order are renumbered with a warning instead of failing, and the remaining errors
 throw.
 
 ```swift
-let report = OpenShareDocumentValidator.validate(document)
+let report = client.validate(document)
 if !report.isValid {
     for issue in report.errors { print(issue.path ?? "-", issue.message) }
 }
@@ -305,26 +298,26 @@ let fileReport = try client.validate(fileURL)   // parse, migrate and validate a
 
 ## All formats
 
-Each format has a codec that conforms to `OpenShareFormatCodec`.
-`OpenShareSerialization.builtInCodecs` lists them.
+Each format is read and written by the SDK's built-in codecs. The formats an application can
+use are the cases of `OpenShareFileFormat`; the Read and Write columns below say which
+directions each one supports.
 
-| Format | `OpenShareFileFormat` (raw value) | Codec | Extensions | MIME type | Read | Write |
-| --- | --- | --- | --- | --- | --- | --- |
-| OpenShare | `.openShare` (`openshare`) | `OpenShareJSONDocumentCodec` | `openshare` | `application/vnd.openshare+json` | Yes | Yes |
-| JSON | `.json` (`json`) | `OpenShareStandardJSONCodec` | `json` | `application/json` | Yes | Yes |
-| CSV | `.csv` (`csv`) | `OpenShareCSVCodec` | `csv`, `tsv` | `text/csv` | Yes | Yes |
-| OpenShare XML | `.xml` (`xml`) | `OpenShareXMLCodec` | `xml` | `application/xml` | Yes | Yes |
-| Property List (XML) | `.propertyListXML` (`plist`) | `OpenSharePropertyListCodec(binary: false)` | `plist` | `application/x-plist` | Yes | Yes |
-| Property List (binary) | `.propertyListBinary` (`bplist`) | `OpenSharePropertyListCodec(binary: true)` | `bplist` | `application/x-bplist` | Yes | Yes |
-| M3U | `.m3u` (`m3u`) | `OpenShareM3UCodec(utf8Variant: false)` | `m3u` | `audio/x-mpegurl` | Yes | Yes |
-| M3U8 | `.m3u8` (`m3u8`) | `OpenShareM3UCodec(utf8Variant: true)` | `m3u8` | `application/vnd.apple.mpegurl` | Yes | Yes |
-| PLS | `.pls` (`pls`) | `OpenSharePLSCodec` | `pls` | `audio/x-scpls` | Yes | Yes |
-| XSPF | `.xspf` (`xspf`) | `OpenShareXSPFCodec` | `xspf` | `application/xspf+xml` | Yes | Yes |
-| Plain Text | `.plainText` (`txt`) | `OpenSharePlainTextCodec` | `txt`, `text` | `text/plain` | Yes | Yes |
-| Apple Music Library XML | `.appleMusicXML` (`applemusicxml`) | `OpenShareAppleMusicXMLCodec` | `xml` | `application/xml` | Yes | No |
-| Spotify Account Data | `.spotifyExport` (`spotifyexport`) | `OpenShareSpotifyExportCodec` | `json` | `application/json` | Yes | No |
+| Format | `OpenShareFileFormat` (raw value) | Extensions | MIME type | Read | Write |
+| --- | --- | --- | --- | --- | --- |
+| OpenShare | `.openShare` (`openshare`) | `openshare` | `application/vnd.openshare+json` | Yes | Yes |
+| JSON | `.json` (`json`) | `json` | `application/json` | Yes | Yes |
+| CSV | `.csv` (`csv`) | `csv`, `tsv` | `text/csv` | Yes | Yes |
+| OpenShare XML | `.xml` (`xml`) | `xml` | `application/xml` | Yes | Yes |
+| Property List (XML) | `.propertyListXML` (`plist`) | `plist` | `application/x-plist` | Yes | Yes |
+| Property List (binary) | `.propertyListBinary` (`bplist`) | `bplist` | `application/x-bplist` | Yes | Yes |
+| M3U | `.m3u` (`m3u`) | `m3u` | `audio/x-mpegurl` | Yes | Yes |
+| M3U8 | `.m3u8` (`m3u8`) | `m3u8` | `application/vnd.apple.mpegurl` | Yes | Yes |
+| PLS | `.pls` (`pls`) | `pls` | `audio/x-scpls` | Yes | Yes |
+| XSPF | `.xspf` (`xspf`) | `xspf` | `application/xspf+xml` | Yes | Yes |
+| Plain Text | `.plainText` (`txt`) | `txt`, `text` | `text/plain` | Yes | Yes |
+| Apple Music Library XML | `.appleMusicXML` (`applemusicxml`) | `xml` | `application/xml` | Yes | No |
+| Spotify Account Data | `.spotifyExport` (`spotifyexport`) | `json` | `application/json` | Yes | No |
 
-`OpenShareSerialization.encodableFormats` and `decodableFormats` return the lists at run time.
 Encoding a read-only format throws `OpenShareError.unsupportedFormat` ("… files can be read but not
 written.").
 
@@ -366,22 +359,20 @@ store dates to the second.
 
 ### Detection
 
-`OpenShareSerialization.detectFormat(data:filename:)` asks every readable codec for a score from 0
-to 100 based on the content and the file name, and returns the best. On equal scores, a codec whose
-extensions include the file's extension wins. Content signatures beat extensions: an OpenShare
-document saved as `.json` is read as OpenShare (it declares `"format": "OpenShare"`), and an Apple
-Music library saved as `.xml` is read by the Apple Music codec. `nil` means nothing recognised
-the data.
-
-`OpenShareSerialization.format(forFileExtension:)` returns the first format registered for an
-extension. `decode` detects the format when none is given.
+When a file is read (`client.readAll`), its format is detected from content and file name:
+every readable format is scored from 0 to 100 based on the content and the file name, and the
+best wins; the detected format is `decoded.format`. On equal scores, a format whose extensions
+include the file's extension wins. Content signatures beat extensions: an OpenShare document
+saved as `.json` is read as OpenShare (it declares `"format": "OpenShare"`), and an Apple
+Music library saved as `.xml` is read as an Apple Music library. A file no format recognises
+is refused with `OpenShareError.unsupportedFormat`.
 
 Text files are decoded with encoding detection: byte-order marks (UTF-8, UTF-32, UTF-16), UTF-16
 without a mark, valid UTF-8, then Windows-1252 and ISO Latin-1. Line endings are normalized.
 
 ### Format notes
 
-**JSON** (`OpenShareStandardJSONCodec`). A simple, tool-friendly shape:
+**JSON**. A simple, tool-friendly shape:
 
 ```json
 {
@@ -413,15 +404,14 @@ tolerant: that shape, a bare array of track objects or of "Artist - Title" strin
 `albumName`; `duration` / `duration_ms` / `durationMs`; `isrc`), and Spotify Web API–style nesting
 (`{"track": {…}}`, `album: {name}`, `external_ids: {isrc}`).
 
-**CSV / TSV** (`OpenShareCSVCodec`). RFC 4180: quoted fields, doubled quotes, line breaks inside
+**CSV / TSV**. RFC 4180: quoted fields, doubled quotes, line breaks inside
 quoted cells, CRLF or LF records, an optional UTF-8 byte-order mark.
 
-- Written header (`OpenShareCSVCodec.header`):
+- Written header:
   `Position,Title,Artists,Album,Duration (ms),ISRC,Explicit,Release Date,Disc,Track,Source ID,Source URL`.
-  `Position` is 1-based. Several artists are joined with "; " (`OpenShareCSVCodec.artistSeparator`).
+  `Position` is 1-based. Several artists are joined with "; ".
 - The delimiter is `OpenShareEncodingOptions.csvDelimiter` when writing (default comma). When
-  reading it is detected (comma, semicolon, tab or pipe) unless
-  `OpenShareDecodingOptions.csvDelimiter` is set.
+  reading it is detected (comma, semicolon, tab or pipe).
 - Reading recognises a header row by many common column names, including Exportify's and
   TuneMyMusic's, and splits rows into several playlists when there is a `Playlist` column. Rows
   without a title are skipped with a warning.
@@ -433,7 +423,7 @@ quoted cells, CRLF or LF records, an optional UTF-8 byte-order mark.
 - Line breaks inside a cell are read back as "\n", and surrounding whitespace of a cell is not
   kept.
 
-**OpenShare XML** (`OpenShareXMLCodec`). OpenShare's own vocabulary: an `<openshare>` root with
+**OpenShare XML**. OpenShare's own vocabulary: an `<openshare>` root with
 `schemaVersion`, `generator` and `exportedAt` attributes, `<playlist>` elements, and `<track>`
 elements inside `<tracks>`. A file may hold several `<playlist>` elements. It carries everything
 except free-form metadata, the transfer record, and identifiers of artists and albums.
@@ -443,10 +433,10 @@ resolution off, and refuses any document that declares entities (`<!ENTITY`), so
 entities (XXE) nor expanding ones ("billion laughs") are processed. Text is written escaped
 (`& < > " '`), and characters XML 1.0 cannot represent are dropped.
 
-**Property lists** (`OpenSharePropertyListCodec`). The whole `OpenShareDocument` as an XML or
+**Property lists**. The whole `OpenShareDocument` as an XML or
 binary property list. Lossless, except that XML property lists store dates to the second.
 
-**M3U / M3U8** (`OpenShareM3UCodec`). Extended M3U: `#EXTM3U`, `#PLAYLIST:`,
+**M3U / M3U8**. Extended M3U: `#EXTM3U`, `#PLAYLIST:`,
 `#EXTINF:<seconds>,<Artist> - <Title>`, `#EXTART:` and `#EXTALB:`. Both variants are written as
 UTF-8.
 
@@ -469,111 +459,92 @@ Output for the example document above (the second track has no source URL and is
 https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC
 ```
 
-**PLS** (`OpenSharePLSCodec`). An INI file with a `[playlist]` section of `FileN=`, `TitleN=` and
+**PLS**. An INI file with a `[playlist]` section of `FileN=`, `TitleN=` and
 `LengthN=` keys (seconds, -1 for unknown). The playlist's name is written as `X-PlaylistName=`.
 As with M3U, every entry needs a location, which is the track's `sourceURL` and nothing else:
 tracks without one are omitted and counted. Reading keeps only http(s) locations.
 
-**XSPF** (`OpenShareXSPFCodec`). `<playlist version="1" xmlns="http://xspf.org/ns/0/">` with
+**XSPF**. `<playlist version="1" xmlns="http://xspf.org/ns/0/">` with
 `<title>`, `<annotation>`, `<image>` and a `<trackList>`. `<location>` is optional in XSPF, so
 every track is written; the location is present only for tracks with a `sourceURL`. ISRCs are
 written as `<identifier>isrc:…</identifier>`; durations are in milliseconds.
 
-**Plain text** (`OpenSharePlainTextCodec`). One track per line. Written as
+**Plain text**. One track per line. Written as
 "Artist, Artist - Title", or just "Title" when no artist is known. Reading understands
 "Artist - Title" (also with en and em dashes), "Title by Artist", tab-separated columns, numbered
 lines, bullets and a trailing clock time, and skips blank lines and `#` / `//` comments. When the
 order of a line cannot be told, "Artist - Title" is assumed and the number of such lines is
 reported as a warning.
 
-**Apple Music / iTunes library XML** (`OpenShareAppleMusicXMLCodec`, read-only). The Music app's
+**Apple Music / iTunes library XML** (read-only). The Music app's
 "Export Playlist… (XML)" and library exports: a property list with a "Tracks" dictionary and a
 "Playlists" array. Built-in library lists and folders are skipped, as are podcast, video and
 audiobook entries. A track's "Location" is never opened.
 
-**Spotify account data** (`OpenShareSpotifyExportCodec`, read-only). The JSON files inside
+**Spotify account data** (read-only). The JSON files inside
 Spotify's "Download your data" export: `Playlist1.json`, `Playlist2.json`, … and
-`YourLibrary.json`. Saved tracks become a playlist titled "Liked Songs"
-(`OpenShareSpotifyExportCodec.likedSongsTitle`). Podcast episodes, audiobooks and local files are
+`YourLibrary.json`. Saved tracks become a playlist titled "Liked Songs". Podcast episodes, audiobooks and local files are
 skipped and counted in a warning; saved albums list no songs and are skipped with a warning;
 streaming-history files are refused. The export arrives as a zip; extract it first, because the
 codec reads the JSON files only.
 
 ## Conversion APIs
 
-### OpenShareSerialization
+All file operations go through `OpenShareClient`. The serialization, file IO and converter
+types behind it are internal to the SDK.
 
-```swift
-let data = try Data(contentsOf: fileURL)
-
-// Detect and decode. A file can hold several playlists.
-let decoded = try OpenShareSerialization.decode(data, filename: fileURL.lastPathComponent)
-print(decoded.format, decoded.documents.count, decoded.warnings)
-
-// Encode one document.
-let encoded = try OpenShareSerialization.encode(decoded.documents[0], format: .xspf)
-print(encoded.suggestedFilename, encoded.lossReport.lostFields)
-```
-
-`decode` enforces `OpenShareLimits` (file size, tracks per playlist, playlists per file) and
-throws `OpenShareError` (`unsupportedFormat`, `malformedFile`, `fileTooLarge`,
-`validationFailed`). Nothing a file refers to is ever opened. `encode` throws `unsupportedFormat`
-for unknown or read-only formats and `validationFailed` when the document holds credentials.
-
-`safeFilename(for:format:)` produces a file name that is safe on every platform (no path
-separators, control characters, leading dots or reserved names; length-capped; "Playlist" as the
-fallback) with the format's extension.
-
-### OpenShareFileIO
-
-```swift
-let data = try OpenShareFileIO.read(fileURL)                        // at most 50 MB, file URLs only
-let saved = try OpenShareFileIO.write(encoded, toDirectory: folder)  // unique safe name inside folder
-```
-
-`write` creates the directory if needed, sanitizes the file name, writes atomically, never
-replaces an existing file (" 2", " 3", … is appended) and guarantees that the result is inside the
-directory.
-
-### OpenShareConverter
-
-```swift
-// One in-memory document.
-let file = try OpenShareConverter.convert(document, to: .csv)
-
-// A batch of files; one failing file does not stop the rest.
-let results = await OpenShareConverter.convert(files: urls, to: .openShare, directory: folder)
-for result in results {
-    print(result.source.lastPathComponent, result.outputs.count, result.error?.userMessage ?? "ok")
-}
-
-// Several documents to separate files; stops at the first failure.
-let written = try OpenShareConverter.export(documents, format: .json, directory: folder)
-```
-
-Each `OpenShareConversionResult` has the `source`, the `outputs` written (one per playlist in the
-input), the `lossReports` in the same order, the `warnings` from reading, and an `error` when the
-file was not (fully) converted. Files not yet converted when the task is cancelled are returned
-with `error == .cancelled`.
-
-### OpenShareClient
-
-The client wraps the same operations:
+### Reading and writing
 
 ```swift
 let client = OpenShareClient()
 
+// Detect and decode. A file can hold several playlists.
+let decoded = try await client.readAll(fileURL)
+print(decoded.format, decoded.documents.count, decoded.warnings)
+
+// Encode one document.
+let encoded = try await client.export(decoded.documents[0], format: .xspf)
+print(encoded.suggestedFilename)
+
+// Or write it straight into a folder.
+let url = try await client.export(decoded.documents[0], format: .xspf, toDirectory: folder)
+```
+
+Reading enforces the limits (file size, tracks per playlist, playlists per file) and throws
+`OpenShareError` (`unsupportedFormat`, `malformedFile`, `fileTooLarge`,
+`validationFailed`). Nothing a file refers to is ever opened. Exporting throws
+`unsupportedFormat` for unknown or read-only formats and `validationFailed` when the document
+holds credentials.
+
+Writing into a directory creates it if needed and writes atomically under a safe, unique file
+name (no path separators, control characters, leading dots or reserved names; length-capped;
+"Playlist" as the fallback) with the format's extension. It never replaces an existing file
+(" 2", " 3", … is appended) and guarantees that the result is inside the directory.
+
+### Converting files
+
+```swift
+// A batch of files; one failing file does not stop the rest.
+let results = await client.convert([fileURL], to: .openShare, directory: folder)
+for result in results {
+    print(result.source.lastPathComponent, result.outputs.count, result.error?.userMessage ?? "ok")
+}
+```
+
+Each `OpenShareConversionResult` has the `source`, the `outputs` written (one per playlist in the
+input), the `warnings` from reading, and an `error` when the file was not (fully) converted.
+Files not yet converted when the task is cancelled are returned with `error == .cancelled`.
+
+### Previewing, reading and generating
+
+```swift
 let document = try await client.read(fileURL)            // first playlist of any readable file
 let all = try await client.readAll(fileURL)              // every playlist, format and warnings
 
 let preview = client.conversionPreview(for: document, format: .m3u)
-if !preview.isLossless {
-    print(preview.lostFields, preview.omittedTrackCount, preview.notes)
+if preview.omittedTrackCount > 0 || !preview.notes.isEmpty {
+    print(preview.omittedTrackCount, preview.notes)
 }
-
-let encoded = try await client.export(document, format: .m3u)
-let url = try await client.export(document, format: .csv, toDirectory: folder)
-let results = await client.convert([fileURL], to: .openShare, directory: folder)
 ```
 
 `generateDocument(from:)` and `generateFile(from:format:directory:)` resolve a playlist link,
@@ -582,75 +553,32 @@ document or write it as a file.
 
 ## Metadata-loss reports
 
-`OpenShareMetadataLossReport` says what a format cannot carry for a particular document:
+`OpenShareMetadataLossReport` says what a format cannot carry for a particular document.
+What an application can read from it:
 
 | Field | Meaning |
 | --- | --- |
 | `format` | The target format. |
-| `lostFields` | Fields the document actually uses that the format cannot represent. A field the document does not use is never reported. |
 | `omittedTrackCount` | Tracks left out entirely (M3U and PLS entries without a source URL). |
 | `notes` | Plain-language notes about partial loss. |
-| `isLossless` | True when `lostFields` is empty and no track is omitted. |
 
-Every `OpenShareEncodedFile` carries its `lossReport`.
-`OpenShareSerialization.lossReport(for:format:)` (and `OpenShareClient.conversionPreview`) computes
-the same report without encoding. For a format that cannot be written, the preview lists every
-used field as lost with the note "This format can't be written."
+The report also tracks which fields the document actually uses that the format cannot
+represent — a field the document does not use is never counted — but that per-field list is
+not exposed to applications; the field-coverage table above says, per format, which fields it
+can carry. Every `OpenShareEncodedFile` carries its `lossReport`.
 
-For the example document above, converting to M3U reports eleven lost fields
-(`playlistDescription`, `playlistSource`, `playlistArtwork`, `trackISRC`, `trackSourceID`,
-`trackReleaseDate`, `trackExplicit`, `trackRecordingVersion`, `trackDiscNumber`, `trackNumber`,
-`transferRecord`) and one omitted track.
+`client.conversionPreview(for:format:)` computes the same report without encoding. For a format
+that cannot be written, the preview's `notes` say "This format can't be written."
 
-## Custom codecs
+For the example document above, converting to M3U cannot carry eleven of the fields the
+document uses (`playlistDescription`, `playlistSource`, `playlistArtwork`, `trackISRC`,
+`trackSourceID`, `trackReleaseDate`, `trackExplicit`, `trackRecordingVersion`,
+`trackDiscNumber`, `trackNumber`, `transferRecord`) and omits one track; the preview reports
+the omitted track in `omittedTrackCount` and the reason in `notes`.
 
-Implement `OpenShareFormatCodec` and register it. A registration for an existing format replaces
-that codec, including a built-in one; `unregister` makes the built-in active again.
+## Custom formats
 
-```swift
-struct TitleListCodec: OpenShareFormatCodec {
-    static let titleList = OpenShareFileFormat(rawValue: "titlelist")
-
-    var format: OpenShareFileFormat { Self.titleList }
-    var displayName: String { "Title List" }
-    var fileExtensions: [String] { ["titles"] }
-    var mimeType: String { "text/plain" }
-    var typeIdentifier: String { "public.plain-text" }
-    var canEncode: Bool { true }
-    var canDecode: Bool { true }
-    var supportedFields: Set<OpenShareField> { [.trackTitle] }
-
-    func detectionScore(data: Data, filename: String?) -> Int {
-        filename?.lowercased().hasSuffix(".titles") == true ? 80 : 0
-    }
-
-    func decode(_ data: Data, filename: String?, options: OpenShareDecodingOptions) throws -> OpenShareDecodedFile {
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw OpenShareError.malformedFile("it isn't UTF-8 text.")
-        }
-        let titles = text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-        let tracks = titles.enumerated().map { OpenShareTrack(title: $1, position: $0) }
-        let playlist = OpenSharePlaylist(title: "", source: OpenShareSource(provider: .file), tracks: tracks)
-        return OpenShareDecodedFile(format: format, documents: [OpenShareDocument(playlist: playlist)])
-    }
-
-    func encode(_ document: OpenShareDocument, options: OpenShareEncodingOptions) throws -> (data: Data, omittedTrackCount: Int, notes: [String]) {
-        let text = document.playlist.tracks.map(\.title).joined(separator: "\n") + "\n"
-        return (Data(text.utf8), 0, [])
-    }
-}
-
-OpenShareSerialization.register(TitleListCodec())
-let encoded = try OpenShareSerialization.encode(document, format: TitleListCodec.titleList)
-OpenShareSerialization.unregister(TitleListCodec.titleList)
-```
-
-Rules for codecs:
-
-- `detectionScore` must not throw and returns 0 (not this format) to 100 (certainly this format).
-- Never open URLs or paths found in a file; keep them as metadata only.
-- Do not invent values for fields the file does not contain.
-- A codec may also adopt `OpenShareLossPreviewingCodec` to report omitted tracks and notes without
-  encoding; otherwise the preview is computed by encoding.
-
-The registry is process-wide and thread-safe.
+There is no public way to add a custom format: the SDK's built-in formats are the complete
+set, and the codec registry is internal. A format the SDK does not read has to be converted
+outside the SDK first — into CSV or JSON, which the SDK reads — and then handed to
+`client.readAll`.

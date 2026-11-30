@@ -96,21 +96,21 @@ syntactic: nothing is fetched while the user types.
   end at a playlist link. No page content is parsed; only `Location` headers are read, and at most
   4 KB of a body is read when a `GET` is needed. The session used has no cookies, cache or stored
   credentials.
-- **Authorized requests** (`OpenShareHTTPClient.send(_:allowedHosts:)`) must be https, on the
+- **Authorized requests** must be https, on the
   default port, without credentials in the URL, to a host in the caller's allow-list. Redirects
   are never followed automatically: a 3xx response is returned to the caller, so an
   `Authorization` header cannot be forwarded to another host.
-- **Downloads** (`OpenShareHTTPClient.fetch(_:maxBytes:allowedHostSuffixes:)`, used for source covers) are https only,
+- **Downloads** (used for source covers) are https only,
   send no cookies, credentials or `Authorization` header, follow redirects by hand with each hop
   validated, and return only a 2xx body within the size limit. Every hop must be on an artwork
-  host (`OpenShareArtworkHosts`: `*.scdn.co`, `*.spotifycdn.com`, `*.mzstatic.com`); anything else
+  host (`*.scdn.co`, `*.spotifycdn.com`, `*.mzstatic.com`); anything else
   is refused before it is requested.
 
 ## Timeouts
 
 | Operation | Limit |
 | --- | --- |
-| Any request through `OpenShareHTTPClient` | 30 seconds (`maxRequestTimeout`) |
+| Any request | 30 seconds (`maxRequestTimeout`) |
 | A short-link request | 15 seconds per request |
 | Retry backoff | Per `OpenShareRetryPolicy`; a `Retry-After` longer than `maxRetryAfter` (30 s) is not waited out |
 
@@ -136,18 +136,19 @@ property lists are read with `PropertyListSerialization`.
 
 - Files inside `OpenShareStorage` are addressed by SDK-generated names. A name that is empty,
   starts with a dot, or contains a path separator is refused.
-- `OpenShareFileIO.write(_:toDirectory:filename:)` sanitizes the file name (no path separators,
-  control characters, bidirectional overrides, leading dots or dashes, or reserved device names;
-  length-capped), verifies that the final path is directly inside the chosen directory, writes to
-  a temporary name first and never replaces an existing file.
-- `OpenShareFileIO.read(_:)` accepts file URLs only and refuses directories.
+- When the client writes a file into a directory (`client.export(_:format:toDirectory:)`), the
+  file name is sanitized (no path separators, control characters, bidirectional overrides,
+  leading dots or dashes, or reserved device names; length-capped), the final path is verified
+  to be directly inside the chosen directory, writing goes to a temporary name first and never
+  replaces an existing file.
+- Reading a file (`client.readAll`) accepts file URLs only and refuses directories.
 
 ## Imported documents
 
 Reading a playlist file is parsing, nothing more:
 
 - Documents contain no executable content, and nothing in a document is evaluated.
-- The decoders (`OpenShareSerialization`, `OpenShareFileIO`, `OpenShareClient.read`) never open or
+- Reading a file (`client.read`, `client.readAll`) never opens or
   fetch the URLs and file paths found in a file: track locations in M3U, PLS and XSPF, `Location`
   in an Apple Music library, artwork and source URLs. They are kept as metadata; only http(s)
   URLs are kept as URLs at all, and local paths are dropped.
@@ -198,7 +199,7 @@ Two settings decide how long playlist metadata from a provider is kept on the de
   export is not offered. With `.transferOnly`, the checkpoint and history of a fully successful
   transfer are also removed when its interface is dismissed. The built-in providers use
   `.allowed`.
-- `OpenShareDocumentRetention` (per application, `OpenShareTransferOptions.documentRetention`):
+- Document retention (per application, `OpenShareTransferOptions.documentRetention`):
   `.keep` or `.deleteWhenFinished`.
 
 Users and applications can delete what is stored:

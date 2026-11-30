@@ -137,8 +137,7 @@ result is capped (for example all marked `isUnofficial` with other disagreements
 
 **Fix.** Log what the adapter returns for a known song. Check that `title` and `artists` are
 filled in, that `artists` contains individual names, and that `durationMs` is in milliseconds.
-Print `OpenShareMatchingEngine.queries(for:)` for a source track to see the query text. Use
-`OpenShareClient.match` to inspect classifications and reasons outside a transfer.
+Use `OpenShareClient.match` to inspect classifications and reasons outside a transfer.
 
 ### Many songs fail with "Several versions were found and none was a reliable match."
 

@@ -1,11 +1,8 @@
 # Matching policy
 
 How the SDK decides whether a catalog track is the same recording as a source track.
-The policy is `OpenShareMatchingPolicy` (`Sources/OpenShareCore/Matching/MatchingContracts.swift`);
-the rules that apply it are `OpenShareMatchScorer`
-(`Sources/OpenShareCore/Matching/OpenShareMatchScorer.swift`); the search loop that feeds it
-candidates is `OpenShareMatchingEngine`
-(`Sources/OpenShareCore/Matching/OpenShareMatchingEngine.swift`).
+The policy is `OpenShareMatchingPolicy`; the SDK's matching engine applies it, searching the
+catalog for candidates and scoring each one against the policy.
 
 Related pages: [Catalog search and matching](CatalogSearch.md),
 [Track verification](TrackVerification.md), [Configuration](Configuration.md),
