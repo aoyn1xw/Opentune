@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OpenTuneCore
+import os
 
 /** Likes, playlists, saved albums, downloads, smart playlists, local imports, and analytics on top of `LibraryStore`. */
 @MainActor
@@ -25,6 +26,17 @@ final class Library: ObservableObject {
 
     /** Songs being saved now, with how far along each is, 0 to 1. */
     @Published private(set) var downloading: [String: Double] = [:]
+
+    /**
+     * Coalescing state for download progress (D-07): `downloading` is
+     * @Published, and a progress event arrives per 2 MiB piece, so
+     * publishing every event re-evaluates every view observing `Library`
+     * for the whole download. These remember the last published value per
+     * videoId so the events loop can publish at most every 250 ms, or when
+     * the fraction moved by ≥ 0.02; terminal states always publish.
+     */
+    private var lastPublishedDownloadProgress: [String: Double] = [:]
+    private var lastDownloadProgressEmit: [String: Date] = [:]
 
     private let store: LibraryStore
     private let importedDirectory: URL
@@ -56,10 +68,28 @@ final class Library: ObservableObject {
         // (DownloadJob.lastError), not a single overwritten string.
         Task {
             for await job in downloadManager.events {
-                if job.state == .downloading || job.state == .resolving || job.state == .verifying {
-                    downloading[job.videoId] = job.progress
-                } else {
+                switch job.state {
+                case .downloading, .resolving, .verifying:
+                    // Coalesce (D-07): publish at most every 250 ms, or when
+                    // the fraction moved by ≥ 0.02. The first event for a
+                    // job always publishes (no last value yet).
+                    let now = Date()
+                    let lastFraction = lastPublishedDownloadProgress[job.videoId]
+                    let lastEmit = lastDownloadProgressEmit[job.videoId]
+                    let movedEnough = lastFraction.map { abs(job.progress - $0) >= 0.02 } ?? true
+                    let staleEnough = lastEmit.map { now.timeIntervalSince($0) >= 0.25 } ?? true
+                    if movedEnough || staleEnough {
+                        downloading[job.videoId] = job.progress
+                        lastPublishedDownloadProgress[job.videoId] = job.progress
+                        lastDownloadProgressEmit[job.videoId] = now
+                    }
+                default:
+                    // Terminal and resting states always publish: the row
+                    // must disappear (or show its final state) immediately,
+                    // never up to 250 ms late.
                     downloading[job.videoId] = nil
+                    lastPublishedDownloadProgress[job.videoId] = nil
+                    lastDownloadProgressEmit[job.videoId] = nil
                     if job.state == .completed || job.state == .failed {
                         refresh()
                     }
@@ -308,6 +338,8 @@ final class Library: ObservableObject {
 
     func cancelDownload(_ videoId: String) {
         downloading[videoId] = nil
+        lastPublishedDownloadProgress[videoId] = nil
+        lastDownloadProgressEmit[videoId] = nil
         Task { await downloadManager.cancel(videoId) }
     }
 
@@ -336,6 +368,8 @@ final class Library: ObservableObject {
     /** Cancels every queued, paused and running download. */
     func cancelAllDownloads() {
         downloading.removeAll()
+        lastPublishedDownloadProgress.removeAll()
+        lastDownloadProgressEmit.removeAll()
         Task { await downloadManager.cancelAll() }
     }
 
@@ -562,13 +596,22 @@ final class Library: ObservableObject {
 
     // MARK: - Helpers
 
+    /** Debug timing for personalized discovery generation (D-08). Read it in
+     * Console on a large library to see the real cost; no cost is claimed
+     * here — the numbers below are whatever the device actually took. */
+    nonisolated private static let discoveryLogger = Logger(subsystem: "OpenTune", category: "recommendations")
+
     func refreshPersonalizedDiscovery(force: Bool = false) async {
         let enabled = UserDefaults.standard.object(forKey: "discovery.personalizationEnabled") as? Bool ?? true
         guard enabled else {
             cachedFreshCandidates = []
             cachedPersonalizedMixes = []
             recommendedSongs = []
-            intelligentMixes = RecommendationEngine.generateMixes(from: store)
+            // Standard mixes are the same CPU work as the personalized path,
+            // so they get the same detached treatment (D-08).
+            intelligentMixes = await Task.detached(priority: .userInitiated) { [store] in
+                RecommendationEngine.generateMixes(from: store)
+            }.value
             return
         }
         guard await NetworkMonitor.shared.isOnline else { return }
@@ -579,23 +622,53 @@ final class Library: ObservableObject {
         loadingRecommendations = true
         defer { loadingRecommendations = false }
 
-        let result = await RecommendationEngine.generatePersonalizedMixes(from: store)
-        cachedPersonalizedMixes = result.mixes
-        cachedFreshCandidates = result.freshRecommendations
-        recommendedSongs = RecommendationEngine.filterNewRecommendations(result.freshRecommendations, excluding: store)
-        intelligentMixes = mergePersonalizedMixes()
+        // Mix/recommendation generation iterates the whole history, builds
+        // taste profiles, and fuzzy-filters candidates — CPU work that used
+        // to run synchronously on the main actor on every tab appear
+        // (D-08). It now runs in a detached task and the results are
+        // published back to the main actor in one step. `LibraryStore`
+        // serializes all access through its own queue, so reading it from
+        // a detached task is safe.
+        let store = self.store
+        let historyRecords = store.history.count
+        let startedAt = Date()
+        let computed = await Task.detached(priority: .userInitiated) { [store] in
+            let result = await RecommendationEngine.generatePersonalizedMixes(from: store)
+            let recommended = RecommendationEngine.filterNewRecommendations(result.freshRecommendations, excluding: store)
+            let merged = Self.mergeMixes(personalized: result.mixes, freshCandidates: result.freshRecommendations, store: store)
+            return (mixes: result.mixes, fresh: result.freshRecommendations, recommended: recommended, merged: merged)
+        }.value
+        let elapsed = Date().timeIntervalSince(startedAt)
+        Self.discoveryLogger.debug("Personalized discovery generated in \(elapsed, privacy: .public, format: .fixed(precision: 3))s — \(computed.mixes.count, privacy: .public) mixes, \(computed.fresh.count, privacy: .public) fresh recommendations, \(historyRecords, privacy: .public) history records")
+        cachedPersonalizedMixes = computed.mixes
+        cachedFreshCandidates = computed.fresh
+        recommendedSongs = computed.recommended
+        intelligentMixes = computed.merged
         lastPersonalizedRefresh = Date()
         AppPlaybackBridge.shared.syncWidgetSnapshot()
     }
 
     private func mergePersonalizedMixes() -> [IntelligentMix] {
-        let standard = RecommendationEngine.generateMixes(from: store, candidateTracks: cachedFreshCandidates)
-        guard !cachedPersonalizedMixes.isEmpty else { return standard }
+        Self.mergeMixes(personalized: cachedPersonalizedMixes, freshCandidates: cachedFreshCandidates, store: store)
+    }
+
+    /**
+     * Merges freshly generated personalized mixes with the standard mixes.
+     * Static and nonisolated so mix generation can run in a detached task
+     * (D-08); `LibraryStore` serializes its own access, so reading it off
+     * the main actor is safe. `refresh()` still calls this synchronously
+     * on the main actor on every library mutation — that is the same class
+     * of work and a follow-up, not moved here because `refresh()` is
+     * synchronous and called from ~40 sites.
+     */
+    private nonisolated static func mergeMixes(personalized: [IntelligentMix], freshCandidates: [Song], store: LibraryStore) -> [IntelligentMix] {
+        let standard = RecommendationEngine.generateMixes(from: store, candidateTracks: freshCandidates)
+        guard !personalized.isEmpty else { return standard }
         let unownedOnlyTypes: Set<IntelligentMixType> = [
             .recommendedForYou, .discoveryMix, .activityMix, .artistRadioMix, .genreExplorerMix
         ]
         var merged: [IntelligentMix] = []
-        for var mix in cachedPersonalizedMixes {
+        for var mix in personalized {
             if unownedOnlyTypes.contains(mix.type) {
                 mix.songs = RecommendationEngine.filterNewRecommendations(mix.songs, excluding: store)
             }

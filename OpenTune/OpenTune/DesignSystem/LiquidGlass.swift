@@ -62,6 +62,46 @@ enum AppTheme {
             }
         }
 
+        /// The preset's sRGB components, so the text variant can be derived without resolving a `Color`.
+        private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
+            switch self {
+            case .crimson: return (1.0, 0.353, 0.396)
+            case .indigo: return (0.388, 0.400, 0.945)
+            case .emerald: return (0.133, 0.773, 0.490)
+            case .amber: return (0.961, 0.620, 0.043)
+            case .violet: return (0.659, 0.333, 0.969)
+            case .cyan: return (0.024, 0.714, 0.831)
+            }
+        }
+
+        /// The same preset darkened for use as body text on light backgrounds.
+        ///
+        /// WCAG AA needs ≥ 4.5:1 for normal text. The vivid presets fail that on
+        /// light backgrounds (Crimson 3.04:1, Emerald 2.24:1, Amber 2.15:1, Cyan
+        /// 2.43:1, Violet 3.96:1 vs white; only Indigo is close at 4.47:1). A
+        /// 25–30% darkening is not enough for Emerald/Amber (4.36:1 / 4.19:1 at
+        /// 0.7); multiplying the sRGB components by 0.6 clears AA for all six
+        /// presets on both white (worst 5.42:1, Amber) and
+        /// systemGroupedBackground (worst 4.86:1, Amber). Those numbers are
+        /// computed from the literal RGB values, not measured from rendered
+        /// pixels — re-verify with Xcode's Accessibility Inspector after any
+        /// preset change. In dark mode the vivid color already passes (worst
+        /// 4.70:1, Indigo vs black), so the text color is the vivid preset
+        /// there.
+        var textColor: Color {
+            Color(uiColor: textUIColor)
+        }
+
+        var textUIColor: UIColor {
+            UIColor { [rgb] traits in
+                guard traits.userInterfaceStyle != .dark else {
+                    return UIColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+                }
+                let k: CGFloat = 0.6
+                return UIColor(red: rgb.red * k, green: rgb.green * k, blue: rgb.blue * k, alpha: 1)
+            }
+        }
+
         var uiColor: UIColor {
             UIColor(color)
         }
@@ -77,6 +117,17 @@ enum AppTheme {
 
     static var accent: Color {
         currentPreset.color
+    }
+
+    /// Accent for body text (titles, links, badges, section accents) on light
+    /// backgrounds. Use `accent` for fills, controls, tints, and large glyphs;
+    /// use `textAccent` wherever the accent color is rendered as normal-size
+    /// text, or it will fail WCAG AA contrast in light mode (see
+    /// `AccentPreset.textColor`). In dark mode this is the vivid preset.
+    /// View files still using `accent` for body text are a later slice's job;
+    /// this file's own components use it where they render accent text.
+    static var textAccent: Color {
+        currentPreset.textColor
     }
 
     // MARK: Semantic Colors
