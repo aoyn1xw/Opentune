@@ -10,6 +10,9 @@ struct LibraryView: View {
     @EnvironmentObject private var openShare: OpenShareCenter
     @Environment(\.openRoute) private var openRoute
 
+    /** The section to open once, for iPad sidebar destinations; nil keeps the persisted tab. */
+    var initialSection: Tab? = nil
+
     @AppStorage("library.tab") private var tabRaw = Tab.playlists.rawValue
     @AppStorage("library.layoutGrid") private var isGrid = false
     @AppStorage("library.sortField") private var sortFieldRaw = SortField.title.rawValue
@@ -19,9 +22,10 @@ struct LibraryView: View {
     @State private var isSelecting = false
     @State private var selectedIds: Set<String> = []
     @State private var showBulkPlaylistPicker = false
+    /** Whether the one-time initial section was applied; coming back from a pushed detail must not re-apply it. */
+    @State private var appliedInitialSection = false
 
-    @State private var showNewPlaylistAlert = false
-    @State private var newPlaylistName = ""
+    @State private var showCreatePlaylist = false
     @State private var showNewFolderAlert = false
     @State private var newFolderName = ""
     @State private var showSmartPlaylistEditor = false
@@ -32,6 +36,7 @@ struct LibraryView: View {
     @State private var showBackupImporter = false
     @State private var backupDocument = LibraryBackupDocument(data: Data())
     @State private var statusBanner: String?
+    @State private var errorMessage: String?
     @State private var confirmClearHistory = false
     @State private var showDuplicates = false
     @State private var showStorage = false
@@ -40,6 +45,8 @@ struct LibraryView: View {
     @State private var folderName = ""
     @State private var exportingPlaylist: ExportingPlaylist?
     @State private var selectedRecentCollection: RecentAlbumCollection?
+    /** The persistent download queue, for the Downloads tab's job rows. */
+    @State private var downloadJobs: [DownloadJob] = []
 
     private struct ExportingPlaylist: Identifiable {
         let id: String
@@ -89,6 +96,14 @@ struct LibraryView: View {
     private var currentTab: Tab { Tab(rawValue: tabRaw) ?? .playlists }
     private var sortField: SortField { SortField(rawValue: sortFieldRaw) ?? .title }
 
+    /** Sorting only applies on the tabs that sort by the chosen field. */
+    private var sortAppliesToCurrentTab: Bool {
+        switch currentTab {
+        case .songs, .favorites, .downloads, .imported: return true
+        default: return false
+        }
+    }
+
     private var supportedAudioTypes: [UTType] {
         var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
         if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
@@ -122,30 +137,25 @@ struct LibraryView: View {
             }
 
             contentArea
-
-            if isSelecting, currentTab.supportsSongSelection {
-                bulkActionBar
-            }
         }
         .background(AppTheme.background)
         .navigationTitle("Library")
-        .searchable(text: $searchText, prompt: "Search your library")
+        // The search field is per-tab: Statistics never reads it, so it stays
+        // off there instead of filtering nothing with no feedback.
+        .modifier(LibrarySearchModifier(text: $searchText, enabled: currentTab != .statistics))
         .toolbar { toolbarContent }
         .onChange(of: tabRaw) { _ in
             isSelecting = false
             selectedIds.removeAll()
         }
+        .onAppear {
+            if !appliedInitialSection, let initialSection {
+                appliedInitialSection = true
+                tabRaw = initialSection.rawValue
+            }
+        }
         .confirmationDialog("Clear listening history?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { library.clearHistory() }
-        }
-        .alert("New Playlist", isPresented: $showNewPlaylistAlert) {
-            TextField("Name", text: $newPlaylistName)
-            Button("Create") {
-                let id = library.createPlaylist(newPlaylistName)
-                newPlaylistName = ""
-                openRoute?(.playlist(id: id))
-            }
-            Button("Cancel", role: .cancel) { newPlaylistName = "" }
         }
         .alert("New Folder", isPresented: $showNewFolderAlert) {
             TextField("Folder Name", text: $newFolderName)
@@ -155,13 +165,18 @@ struct LibraryView: View {
             }
             Button("Cancel", role: .cancel) { newFolderName = "" }
         }
-        .alert("Download Failed", isPresented: Binding(
-            get: { library.downloadError != nil },
-            set: { if !$0 { library.downloadError = nil } }
+        .alert("Couldn't Complete That", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(library.downloadError ?? "")
+            Text(errorMessage ?? "")
+        }
+        // Download failures surface in the Downloads tab's failed list, not
+        // as a single overwritten alert string (see downloadsView).
+        .sheet(isPresented: $showCreatePlaylist) {
+            CreatePlaylistView()
         }
         .sheet(isPresented: $showSmartPlaylistEditor) {
             SmartPlaylistEditorSheet(existing: editingSmartPlaylist) { name, rules, matchAll in
@@ -208,6 +223,12 @@ struct LibraryView: View {
                 TransferExportView(preselected: [item.id], showsDoneButton: true)
             }
         }
+        // The multi-select bar floats over content instead of pushing it.
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting, currentTab.supportsSongSelection {
+                bulkActionBar
+            }
+        }
         .alert("Rename Folder", isPresented: Binding(
             get: { renamingFolder != nil },
             set: { if !$0 { renamingFolder = nil } }
@@ -244,6 +265,9 @@ struct LibraryView: View {
                 }
             }
 
+            // The sort menu only exists on tabs where sorting applies; on
+            // Playlists, Albums, Artists and the rest it silently did nothing.
+            if sortAppliesToCurrentTab {
             Menu {
                 Section("Sort By") {
                     ForEach(SortField.allCases) { field in
@@ -278,10 +302,11 @@ struct LibraryView: View {
                 Image(systemName: "arrow.up.arrow.down.circle")
                     .accessibilityLabel("Sort and layout")
             }
+            }
 
             Menu {
                 Button {
-                    showNewPlaylistAlert = true
+                    showCreatePlaylist = true
                 } label: {
                     Label("New Playlist", systemImage: "music.note.list")
                 }
@@ -359,25 +384,12 @@ struct LibraryView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: AppSpacing.xs) {
                     ForEach(Tab.allCases) { tab in
-                        let selected = currentTab == tab
-                        Button {
-                            Haptics.selection()
+                        FilterChip(title: tab.rawValue, isSelected: currentTab == tab) {
                             tabRaw = tab.rawValue
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 proxy.scrollTo(tab.id, anchor: .center)
                             }
-                        } label: {
-                            Text(LocalizedStringKey(tab.rawValue))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(selected ? .black : AppTheme.primaryText)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(
-                                    selected ? AnyShapeStyle(.white) : AnyShapeStyle(AppTheme.card),
-                                    in: Capsule()
-                                )
                         }
-                        .buttonStyle(.plain)
                         .id(tab.id)
                     }
                 }
@@ -457,37 +469,9 @@ struct LibraryView: View {
 
     private var playlistsView: some View {
         List {
-            HStack(spacing: AppSpacing.sm) {
-                Button {
-                    showNewPlaylistAlert = true
-                } label: {
-                    Label("New Playlist", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .liquidGlassButton(prominent: true)
-
-                Button {
-                    showNewFolderAlert = true
-                } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .liquidGlassButton(prominent: false)
-            }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            Button {
-                openShare.present()
-            } label: {
-                Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
-                    .frame(maxWidth: .infinity)
-            }
-            .liquidGlassButton(prominent: false)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .accessibilityHint("Recreates a Spotify or Apple Music playlist in OpenTune from its link")
-
+            // Creation lives in the toolbar menu now (New Playlist opens the
+            // full creation sheet; Transfer lives there too, once) — these
+            // three full-width buttons used to duplicate it permanently.
             if !library.folders.isEmpty {
                 Section("Folders") {
                     ForEach(library.folders) { folder in
@@ -563,24 +547,21 @@ struct LibraryView: View {
                     message: "Create a playlist here or add songs from any track's menu.",
                     actionTitle: "New Playlist"
                 ) {
-                    showNewPlaylistAlert = true
+                    showCreatePlaylist = true
                 }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-                Button {
-                    openShare.present()
-                } label: {
-                    Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
-                        .frame(maxWidth: .infinity)
-                }
-                .liquidGlassButton(prominent: false)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                // The empty library's one transfer entry point, via the
+                // creation menu's destination — not a second full-width button.
+                TransferOnboardingCard()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     private func playlistRow(_ playlist: LocalPlaylist) -> some View {
@@ -740,6 +721,7 @@ struct LibraryView: View {
                     }
                     .padding(.vertical, AppSpacing.sm)
                 }
+                .bottomScrollClearance()
             } else {
                 List {
                     playShuffleHeader(songs)
@@ -814,6 +796,7 @@ struct LibraryView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .bottomScrollClearance()
             }
         }
         .sheet(item: $selectedRecentCollection) { collection in
@@ -856,9 +839,12 @@ struct LibraryView: View {
                                         width: nil
                                     )
                                     if isSelecting {
+                                        // A scrim behind the ring so the
+                                        // unselected state reads on light art.
                                         Image(systemName: selectedIds.contains(song.videoId) ? "checkmark.circle.fill" : "circle")
                                             .font(.title3)
                                             .foregroundStyle(selectedIds.contains(song.videoId) ? AppTheme.accent : .white)
+                                            .background(Circle().fill(.black.opacity(0.45)))
                                             .padding(AppSpacing.xs)
                                     }
                                 }
@@ -870,6 +856,7 @@ struct LibraryView: View {
                 }
                 .padding(.vertical, AppSpacing.sm)
             }
+            .bottomScrollClearance()
         } else {
             List {
                 playShuffleHeader(songs)
@@ -892,6 +879,7 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .bottomScrollClearance()
         }
     }
 
@@ -957,7 +945,7 @@ struct LibraryView: View {
                                         .font(.subheadline).foregroundStyle(AppTheme.subtle).lineLimit(1)
                                 }
                                 Spacer()
-                                Image(systemName: "play.circle").foregroundStyle(AppTheme.accent)
+                                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(AppTheme.subtle)
                             }
                         }
                         .buttonStyle(.plain)
@@ -978,6 +966,7 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     private var artistsView: some View {
@@ -1023,14 +1012,17 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     // MARK: - Downloads, History, Collections, Smart Playlists, Imported
 
     private var downloadsView: some View {
         let songs = filteredAndSorted(library.downloads.map(\.song))
+        let activeJobs = downloadJobs.filter { [.queued, .resolving, .downloading, .paused, .verifying].contains($0.state) }
+        let failedJobs = downloadJobs.filter { $0.state == .failed }
         return List {
-            if songs.isEmpty && library.downloading.isEmpty {
+            if songs.isEmpty && activeJobs.isEmpty && failedJobs.isEmpty {
                 EmptyState(
                     systemImage: "arrow.down.circle",
                     title: "Nothing downloaded",
@@ -1039,6 +1031,32 @@ struct LibraryView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } else {
+                if !activeJobs.isEmpty {
+                    Section("Downloading") {
+                        ForEach(activeJobs) { job in
+                            downloadJobRow(job)
+                        }
+                        Button(role: .destructive) {
+                            library.cancelAllDownloads()
+                        } label: {
+                            Label("Cancel All", systemImage: "xmark.circle")
+                        }
+                    }
+                }
+
+                if !failedJobs.isEmpty {
+                    Section("Failed") {
+                        ForEach(failedJobs) { job in
+                            downloadJobRow(job)
+                        }
+                        Button {
+                            library.retryFailedDownloads()
+                        } label: {
+                            Label("Retry All Failed", systemImage: "arrow.clockwise")
+                        }
+                    }
+                }
+
                 if !songs.isEmpty {
                     playShuffleHeader(songs)
                         .listRowBackground(Color.clear)
@@ -1047,13 +1065,6 @@ struct LibraryView: View {
                     Text("\(songCount(songs.count)) • \(ByteCountFormatter.string(fromByteCount: library.downloadedBytes, countStyle: .file)) on device")
                         .font(.caption)
                         .foregroundStyle(AppTheme.subtle)
-                        .listRowBackground(Color.clear)
-                }
-
-                if !library.downloading.isEmpty {
-                    Text("Downloading \(library.downloading.count)…")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
                         .listRowBackground(Color.clear)
                 }
 
@@ -1081,6 +1092,81 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
+        .task {
+            await refreshDownloadJobs()
+        }
+        .onChange(of: library.downloading) { _ in
+            Task { await refreshDownloadJobs() }
+        }
+        .onChange(of: library.downloads) { _ in
+            Task { await refreshDownloadJobs() }
+        }
+    }
+
+    private func refreshDownloadJobs() async {
+        downloadJobs = await library.downloadJobs()
+    }
+
+    /** One in-flight or failed download: progress, state, attempts, error, and its own retry/cancel. */
+    private func downloadJobRow(_ job: DownloadJob) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            Artwork(url: job.song.thumbnailUrl)
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(job.song.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .lineLimit(1)
+                Text(downloadJobSubtitle(job))
+                    .font(.caption)
+                    .foregroundStyle(job.state == .failed ? AppTheme.destructive : AppTheme.subtle)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if job.state == .failed {
+                Button("Retry") {
+                    // A failed job re-enqueues as a fresh attempt.
+                    library.download(job.song)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if job.state == .paused, job.pausedByUser {
+                Button("Resume") {
+                    library.download(job.song)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else {
+                Button {
+                    library.cancelDownload(job.videoId)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel download of \(job.song.title)")
+            }
+        }
+        .listRowBackground(Color.clear)
+    }
+
+    private func downloadJobSubtitle(_ job: DownloadJob) -> String {
+        let state: String = switch job.state {
+        case .queued: "Queued"
+        case .resolving: "Finding stream…"
+        case .downloading: job.expectedBytes.map { "Downloading — \(Int(job.progress * 100))%" } ?? "Downloading…"
+        case .paused: job.pausedByUser ? "Paused" : "Waiting for a connection…"
+        case .verifying: "Verifying…"
+        case .failed: job.lastError ?? "Download failed"
+        case .completed: "Downloaded"
+        case .cancelled: "Cancelled"
+        }
+        if job.attempts > 1, job.state != .completed {
+            return "\(state) • attempt \(job.attempts)"
+        }
+        return state
     }
 
     private var historyView: some View {
@@ -1106,14 +1192,18 @@ struct LibraryView: View {
                     }
                     .listRowBackground(Color.clear)
                 }
-                Button("Clear History", role: .destructive) {
-                    confirmClearHistory = true
+                Section {
+                    Button("Clear History", role: .destructive) {
+                        confirmClearHistory = true
+                    }
+                } footer: {
+                    Text("History is stored only on this device.")
                 }
-                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     private var collectionsView: some View {
@@ -1142,13 +1232,10 @@ struct LibraryView: View {
                                 Text(collection.title)
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryText)
-                                Text(collection.subtitle)
+                                Text("\(collection.subtitle) • \(songCount(collection.songs.count))")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.subtle)
                                     .lineLimit(1)
-                                Text(songCount(collection.songs.count))
-                                    .font(.caption2)
-                                    .foregroundStyle(AppTheme.accent)
                             }
                         }
                     }
@@ -1158,6 +1245,7 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     private var smartPlaylistsView: some View {
@@ -1166,17 +1254,7 @@ struct LibraryView: View {
         }
 
         return List {
-            Button {
-                editingSmartPlaylist = nil
-                showSmartPlaylistEditor = true
-            } label: {
-                Label("New Smart Playlist", systemImage: "wand.and.stars")
-                    .frame(maxWidth: .infinity)
-            }
-            .liquidGlassButton(prominent: true)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
+            // New Smart Playlist lives in the toolbar menu; the pinned button duplicated it.
             if filtered.isEmpty {
                 EmptyState(
                     systemImage: "wand.and.stars",
@@ -1237,22 +1315,15 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     private var importedView: some View {
         let songs = filteredAndSorted(library.importedTracks)
 
         return List {
-            Button {
-                showAudioImporter = true
-            } label: {
-                Label("Import Local Audio", systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
-            }
-            .liquidGlassButton(prominent: true)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
+            // Import lives in the toolbar menu and in the empty state below;
+            // the pinned button duplicated both.
             if songs.isEmpty {
                 EmptyState(
                     systemImage: "waveform.badge.plus",
@@ -1311,6 +1382,7 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
     }
 
     // MARK: - Bulk Action Bar
@@ -1401,10 +1473,11 @@ struct LibraryView: View {
 
     private func filteredSongs(_ songs: [Song]) -> [Song] {
         guard !searchText.isEmpty else { return songs }
+        // The same typo-tolerant matcher the Search tab's offline path uses,
+        // as an order-preserving filter (not a re-rank): a "Recently Added"
+        // list stays in date order, a "Most Played" list in play order.
         return songs.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText) ||
-            $0.artist.localizedCaseInsensitiveContains(searchText) ||
-            ($0.albumName ?? "").localizedCaseInsensitiveContains(searchText)
+            FuzzyMatcher.matches(query: searchText, in: [$0.title, $0.artist, $0.albumName ?? ""])
         }
     }
 
@@ -1466,7 +1539,7 @@ struct LibraryView: View {
                 }
             }
         case .failure(let error):
-            library.downloadError = "Import failed: \(error.localizedDescription)"
+            errorMessage = "Import failed: \(error.localizedDescription)"
         }
     }
 
@@ -1482,10 +1555,24 @@ struct LibraryView: View {
                 Haptics.notification(.success)
                 statusBanner = "Library backup restored."
             } catch {
-                library.downloadError = "Couldn't restore backup: \(error.localizedDescription)"
+                errorMessage = "Couldn't restore backup: \(error.localizedDescription)"
             }
         case .failure(let error):
-            library.downloadError = "Couldn't open backup file: \(error.localizedDescription)"
+            errorMessage = "Couldn't open backup file: \(error.localizedDescription)"
+        }
+    }
+}
+
+/** Applies `.searchable` only when [enabled] — Statistics never reads the query, so its field stays off. */
+private struct LibrarySearchModifier: ViewModifier {
+    @Binding var text: String
+    var enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: "Search your library")
+        } else {
+            content
         }
     }
 }
@@ -1551,6 +1638,8 @@ struct LocalPlaylistView: View {
                         library.reorder(id, songs)
                     }
 
+                    PlaylistExpansionSection(playlistId: id)
+
                     if p.songs.isEmpty {
                         EmptyState(
                             systemImage: "music.note",
@@ -1563,6 +1652,7 @@ struct LocalPlaylistView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .bottomScrollClearance()
                 .navigationTitle(p.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -1606,11 +1696,6 @@ struct LocalPlaylistView: View {
                                         }
                                     }
                                 }
-                            }
-                            Button {
-                                library.downloadAll(p.songs)
-                            } label: {
-                                Label("Download All", systemImage: "arrow.down.circle")
                             }
                             Button(role: .destructive) {
                                 confirmDelete = true
@@ -1672,9 +1757,14 @@ struct LocalPlaylistView: View {
                     .multilineTextAlignment(.center)
             }
 
-            Text([songCount(p.songs.count), totalLength(p.songs)].filter { !$0.isEmpty }.joined(separator: " • "))
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.subtle)
+            HStack(spacing: 5) {
+                if p.songs.contains(where: { $0.isExplicit == true }) {
+                    ExplicitBadge()
+                }
+                Text([songCount(p.songs.count), totalLength(p.songs)].filter { !$0.isEmpty }.joined(separator: " • "))
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+            }
 
             HStack(spacing: AppSpacing.sm) {
                 Button {
@@ -1694,6 +1784,17 @@ struct LocalPlaylistView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .liquidGlassButton(prominent: false)
+
+                let allDownloaded = !p.songs.isEmpty && p.songs.allSatisfy { library.isDownloaded($0) }
+                Button {
+                    Haptics.impact(.light)
+                    library.downloadAll(p.songs)
+                } label: {
+                    Label(allDownloaded ? "Downloaded" : "Download", systemImage: allDownloaded ? "checkmark.circle" : "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .liquidGlassButton(prominent: false)
+                .disabled(allDownloaded)
             }
             .disabled(p.songs.isEmpty)
         }
@@ -1701,10 +1802,11 @@ struct LocalPlaylistView: View {
         .padding(.vertical, AppSpacing.sm)
     }
 
+    /** Precise total length ("42:37", "1:05:22") — whole minutes made two different playlists look identical. */
     private func totalLength(_ songs: [Song]) -> String {
-        let total = songs.reduce(Int64(0)) { $0 + $1.durationMs } / 1000
-        guard total > 0 else { return "" }
-        return total >= 3600 ? "\(total / 3600) h \(total % 3600 / 60) min" : "\(total / 60) min"
+        let totalMs = songs.reduce(Int64(0)) { $0 + $1.durationMs }
+        guard totalMs > 0 else { return "" }
+        return formatTime(Double(totalMs) / 1000)
     }
 }
 
@@ -1906,6 +2008,7 @@ struct SmartPlaylistDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
         .background(AppTheme.background)
         .navigationTitle(smartPlaylist.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -1923,8 +2026,17 @@ struct AutomaticCollectionDetailView: View {
 
     var body: some View {
         List {
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            VStack(spacing: AppSpacing.sm) {
+                Artwork(url: collection.songs.first?.thumbnailUrl, size: Art.card, corner: AppRadius.md)
+                    .frame(width: 160, height: 160)
+                    .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+
                 Text(collection.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+                    .multilineTextAlignment(.center)
+
+                Text("\(songCount(collection.songs.count)) • \(formatTime(Double(collection.songs.reduce(Int64(0)) { $0 + $1.durationMs }) / 1000))")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.subtle)
 
@@ -1934,8 +2046,10 @@ struct AutomaticCollectionDetailView: View {
                     Button { player.play(collection.songs.shuffled()) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
                         .liquidGlassButton(prominent: false)
                 }
-                .padding(.top, AppSpacing.xs)
+                .disabled(collection.songs.isEmpty)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, AppSpacing.sm)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
@@ -1946,6 +2060,7 @@ struct AutomaticCollectionDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .bottomScrollClearance()
         .background(AppTheme.background)
         .navigationTitle(collection.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -2171,15 +2286,11 @@ struct TrackMetadataEditor: View {
 
     /** Normalizes any picked image to a bounded JPEG so covers stay small on disk. */
     private func setArtwork(_ data: Data) {
-        guard let image = UIImage(data: data) else {
+        guard let normalized = normalizedCoverJPEG(data) else {
             errorMessage = String(localized: "The selected file isn't an image.")
             return
         }
-        let maxSide: CGFloat = 1200
-        let scale = min(1, maxSide / max(image.size.width, image.size.height))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        newArtwork = resized.jpegData(compressionQuality: 0.88)
+        newArtwork = normalized
         removeArtwork = false
     }
 
@@ -2271,16 +2382,12 @@ struct PlaylistArtworkMenu: View {
     }
 
     private func apply(_ data: Data) {
-        guard let image = UIImage(data: data) else {
+        guard let normalized = normalizedCoverJPEG(data) else {
             errorMessage = String(localized: "The selected file isn't an image.")
             return
         }
-        let maxSide: CGFloat = 1200
-        let scale = min(1, maxSide / max(image.size.width, image.size.height))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         do {
-            try library.setPlaylistArtwork(playlist.id, imageData: resized.jpegData(compressionQuality: 0.88))
+            try library.setPlaylistArtwork(playlist.id, imageData: normalized)
             Haptics.notification(.success)
         } catch {
             errorMessage = error.localizedDescription

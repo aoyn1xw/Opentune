@@ -43,22 +43,35 @@ struct CollectionView: View {
                         )
                     } else {
                         let isAlbum = BrowseType.of(browseId) == .album
-                        LazyVStack(spacing: 10) {
-                            ForEach(Array(page.songs.enumerated()), id: \.element.videoId) { i, song in
-                                SongRow(song: song, number: isAlbum ? i + 1 : nil) {
-                                    player.play(page.songs, from: i)
+                        let sections = Self.discSections(page.songs)
+                        VStack(alignment: .leading, spacing: AppSpacing.md) {
+                            ForEach(sections, id: \.disc) { section in
+                                if sections.count > 1 {
+                                    Text("Disc \(section.disc)")
+                                        .font(.headline)
+                                        .foregroundStyle(AppTheme.primaryText)
+                                        .padding(.horizontal)
                                 }
+                                LazyVStack(spacing: 10) {
+                                    ForEach(Array(section.songs.enumerated()), id: \.element.videoId) { i, song in
+                                        SongRow(song: song, number: isAlbum ? (song.trackNumber ?? i + 1) : nil) {
+                                            player.play(page.songs, from: page.songs.firstIndex(where: { $0.videoId == song.videoId }) ?? i)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal)
                             }
                         }
-                        .padding(.horizontal)
                     }
 
                     if let d = page.description, !d.isEmpty {
-                        Text(d)
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.subtle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
+                        VStack(alignment: .leading, spacing: 6) {
+                            SectionTitle(title: "About")
+                            Text(d)
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.subtle)
+                        }
+                        .padding()
                     }
                 } else if let structuredError {
                     if structuredError == .offline {
@@ -73,6 +86,7 @@ struct CollectionView: View {
             .padding(.bottom, AppSpacing.lg)
         }
         .background(AppTheme.background)
+        .bottomScrollClearance()
         .navigationTitle(page?.title ?? initialTitle ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -96,13 +110,15 @@ struct CollectionView: View {
                     .accessibilityLabel(saved ? "Remove from library" : "Save to library")
 
                     Menu {
+                        let allDownloaded = !page.songs.isEmpty && page.songs.allSatisfy { library.isDownloaded($0) }
                         Button {
                             Haptics.impact(.light)
                             library.downloadAll(page.songs)
                             downloadedAllBanner = true
                         } label: {
-                            Label("Download all", systemImage: "arrow.down.circle")
+                            Label(allDownloaded ? "Downloaded" : "Download all", systemImage: allDownloaded ? "checkmark.circle" : "arrow.down.circle")
                         }
+                        .disabled(allDownloaded)
                         Button {
                             page.songs.forEach { player.addToQueue($0) }
                         } label: {
@@ -131,23 +147,23 @@ struct CollectionView: View {
     private var header: some View {
         let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
         return ZStack {
-            ZStack {
-                Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 0)
-                    .frame(height: 360)
-                    .blur(radius: 50)
-                    .opacity(0.55)
-                    .clipped()
-                LinearGradient(
-                    colors: [tint.opacity(0.28), AppTheme.background.opacity(0.6), AppTheme.background],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .frame(height: 360)
+            // Backdrop fills whatever height the content needs — no fixed 360pt.
+            Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .blur(radius: 50)
+                .opacity(0.55)
+            LinearGradient(
+                colors: [tint.opacity(0.28), AppTheme.background.opacity(0.6), AppTheme.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
             VStack(spacing: 10) {
+                // At most 220pt, shrinking on narrow screens; the header is
+                // content-sized, so a compact phone sees tracks sooner.
                 Artwork(url: page?.thumbnailUrl, size: Art.header, corner: 14)
-                    .frame(width: 220, height: 220)
+                    .frame(maxWidth: 220)
+                    .aspectRatio(1, contentMode: .fit)
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
 
                 Text(page?.title ?? initialTitle ?? "")
@@ -162,15 +178,17 @@ struct CollectionView: View {
                     )
                 }
             }
-            .padding(.top, 20)
+            .padding(.vertical, 12)
             .padding(.horizontal)
         }
+        .clipped()
     }
 
     private func actionBar(for page: CollectionPage) -> some View {
         let tint = artworkColors ? AppTheme.adaptiveTint(from: headerTint) : AppTheme.accent
-        let saved = library.isSaved(browseId)
 
+        // Play and Shuffle only: Save, Download and Share live in the toolbar
+        // menu, where they already were — they used to appear twice.
         return VStack(spacing: AppSpacing.sm) {
             LiquidGlassContainer(spacing: AppSpacing.sm) {
                 HStack(spacing: AppSpacing.sm) {
@@ -193,44 +211,20 @@ struct CollectionView: View {
                     .liquidGlassButton(prominent: false)
                 }
                 .controlSize(.large)
-
-                HStack(spacing: AppSpacing.sm) {
-                    Button {
-                        Haptics.impact(.light)
-                        library.toggleSaved(
-                            SavedCollection(
-                                browseId: browseId,
-                                title: page.title.isEmpty ? (initialTitle ?? "") : page.title,
-                                subtitle: page.subtitle,
-                                thumbnailUrl: page.thumbnailUrl
-                            )
-                        )
-                    } label: {
-                        Label(saved ? "Saved" : "Save", systemImage: saved ? "heart.fill" : "heart")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .liquidGlassButton(prominent: false, tint: saved ? AppTheme.accent : nil)
-
-                    Button {
-                        Haptics.impact(.light)
-                        library.downloadAll(page.songs)
-                        downloadedAllBanner = true
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .liquidGlassButton(prominent: false)
-
-                    ShareLink(item: shareURL) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                    }
-                    .liquidGlassButton(prominent: false)
-                }
-                .controlSize(.regular)
             }
         }
         .padding()
         .disabled(page.songs.isEmpty)
+    }
+
+    /**
+     * Groups a track list by disc, keeping catalogue order within each disc.
+     * Single-disc lists come back as one group; a group is only a "disc"
+     * when the parser inferred one (see InnertubeParser.assignDiscNumbers).
+     */
+    private static func discSections(_ songs: [Song]) -> [(disc: Int, songs: [Song])] {
+        let grouped = Dictionary(grouping: songs) { $0.discNumber ?? 1 }
+        return grouped.keys.sorted().map { disc in (disc, grouped[disc] ?? []) }
     }
 
     private func load() async {
@@ -366,15 +360,8 @@ struct ArtistView: View {
         }
         .ignoresSafeArea(edges: .top)
         .background(AppTheme.background)
+        .navigationTitle(page?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                ShareLink(item: shareURL) {
-                    Image(systemName: "square.and.arrow.up")
-                        .accessibilityLabel("Share artist")
-                }
-            }
-        }
         .task {
             if page == nil {
                 await load()
@@ -383,6 +370,7 @@ struct ArtistView: View {
         .task(id: page?.thumbnailUrl) {
             await extractHeaderTint(from: page?.thumbnailUrl)
         }
+        .bottomScrollClearance()
     }
 
     private func artistHeader(_ page: ArtistPage) -> some View {
@@ -390,8 +378,8 @@ struct ArtistView: View {
         return ZStack(alignment: .bottomLeading) {
             ZStack {
                 Artwork(url: page.thumbnailUrl, size: Art.header, corner: 0)
-                    .frame(height: 320)
-                    .frame(maxWidth: .infinity)
+                    .aspectRatio(1.6, contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: 320)
                     .clipped()
                 LinearGradient(
                     colors: [.clear, tint.opacity(0.22), AppTheme.background],
@@ -399,7 +387,9 @@ struct ArtistView: View {
                     endPoint: .bottom
                 )
             }
-            .frame(height: 320)
+            .aspectRatio(1.6, contentMode: .fill)
+            .frame(maxWidth: .infinity, maxHeight: 320)
+            .clipped()
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(page.name ?? "")

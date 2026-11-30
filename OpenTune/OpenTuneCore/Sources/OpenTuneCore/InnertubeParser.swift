@@ -186,7 +186,7 @@ public enum InnertubeParser {
         let header = headerRenderers.lazy.compactMap { root.collect($0).first }.first
         let title = header.o("title").runs()
         let subtitle = headerCreditLines.map { header.o($0).runs() }.filter { !$0.isEmpty }.uniqued().joined(separator: " • ")
-        let songs = playlistShelfSongs(root) ?? collectSongsDeep(root)
+        let songs = assignDiscNumbers(playlistShelfSongs(root) ?? collectSongsDeep(root))
         return CollectionPage(
             title: title,
             subtitle: subtitle,
@@ -194,6 +194,31 @@ public enum InnertubeParser {
             description: parseDescription(root),
             songs: songs
         )
+    }
+
+    /**
+     * Disc numbers for an album's track list, from the track numbers alone.
+     * YouTube Music carries no disc field: a multi-disc album lists its tracks
+     * in order with the numbers restarting at 1 for each disc, so a restart
+     * (a number no larger than the previous numbered track) starts a new disc.
+     * Rows without a number keep the current disc. When no row carries a
+     * number at all, nothing is inferred and the songs come back unchanged.
+     */
+    static func assignDiscNumbers(_ songs: [Song]) -> [Song] {
+        guard songs.contains(where: { $0.trackNumber != nil }) else { return songs }
+        var disc = 1
+        var previousNumber: Int?
+        return songs.map { song in
+            var song = song
+            if let number = song.trackNumber {
+                if let previous = previousNumber, number <= previous {
+                    disc += 1
+                }
+                previousNumber = number
+            }
+            song.discNumber = disc
+            return song
+        }
     }
 
     /** A playlist page's own tracks, without the "Suggestions" YouTube adds under them. */
@@ -309,7 +334,10 @@ public enum InnertubeParser {
             albumId: credits.albumId ?? fallback.albumId,
             albumName: credits.albumName ?? fallback.albumName,
             isVideo: rowType == "video" || thumbs.isNotSquare,
-            isExplicit: renderer.hasExplicitBadge ? true : nil
+            isExplicit: renderer.hasExplicitBadge ? true : nil,
+            // The catalogue's own row number ("index" runs). Absent in search and
+            // radio rows, where track order is meaningless.
+            trackNumber: Int(renderer.o("index").runs())
         )
     }
 

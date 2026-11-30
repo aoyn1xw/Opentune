@@ -41,6 +41,37 @@ actor ArtworkImageCache {
         cache.object(forKey: url as NSURL)
     }
 
+    /**
+     * A thumbnail of [data] at the pixel size the YouTube image URL asks for
+     * (`w…-h…`), falling back to a full decode when the URL carries no size.
+     * Thumbnailing at decode time is what keeps a 160px row from holding a
+     * 1200px bitmap in memory.
+     */
+    nonisolated static func downsampled(data: Data, url: URL) -> UIImage? {
+        // The size YouTube's URL asks for (`w…-h…`); a plain string search,
+        // not a max over every digit run in the URL (ids carry big numbers).
+        let maxPixels: Int? = {
+            let string = url.absoluteString
+            guard let range = string.range(of: #"w(\d+)-h(\d+)"#, options: .regularExpression) else { return nil }
+            let sizePart = String(string[range]).dropFirst()
+            let numbers = sizePart.split(separator: "-").compactMap { Int($0.dropFirst()) }
+            return numbers.max()
+        }()
+        guard let maxPixels, maxPixels > 0 else { return UIImage(data: data) }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: thumbnail)
+    }
+
     func image(for url: URL) async -> UIImage? {
         if let hit = cache.object(forKey: url as NSURL) {
             return hit
@@ -55,7 +86,10 @@ actor ArtworkImageCache {
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     return nil
                 }
-                guard let image = UIImage(data: data) else { return nil }
+                // Decode at the size the URL asks for, never full resolution: a
+                // 160px row and a 1200px player image of the same art are
+                // different URLs, and each must cost only the pixels it draws.
+                guard let image = Self.downsampled(data: data, url: url) else { return nil }
                 let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
                 cache.setObject(image, forKey: url as NSURL, cost: max(1, cost))
                 return image
@@ -203,80 +237,84 @@ struct SongRow: View {
     }
 
     var body: some View {
-        Button {
-            Haptics.selection()
-            onTap()
-        } label: {
-            HStack(spacing: AppSpacing.sm) {
-                if let isSelected {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.subtle)
-                        .accessibilityHidden(true)
-                }
+        HStack(spacing: AppSpacing.sm) {
+            Button {
+                Haptics.selection()
+                onTap()
+            } label: {
+                HStack(spacing: AppSpacing.sm) {
+                    if let isSelected {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.subtle)
+                            .accessibilityHidden(true)
+                    }
 
-                if let number {
-                    Text("\(number)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.subtle)
-                        .frame(minWidth: 28)
-                } else {
-                    ZStack {
-                        Artwork(url: song.thumbnailUrl)
-                            .frame(width: artworkSize, height: artworkSize)
-                        if isPlaying {
-                            RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
-                                .fill(.black.opacity(0.45))
+                    if let number {
+                        Text("\(number)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.subtle)
+                            .frame(minWidth: 28)
+                    } else {
+                        ZStack {
+                            Artwork(url: song.thumbnailUrl)
                                 .frame(width: artworkSize, height: artworkSize)
-                            NowPlayingBars(playing: player.isPlaying)
+                            if isPlaying {
+                                RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
+                                    .fill(.black.opacity(0.45))
+                                    .frame(width: artworkSize, height: artworkSize)
+                                NowPlayingBars(playing: player.isPlaying)
+                            }
                         }
                     }
-                }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.primaryText)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title)
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                            .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.primaryText)
 
-                    HStack(spacing: 5) {
-                        if library.isDownloaded(song) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(AppTheme.accent)
-                                .accessibilityLabel("Downloaded")
+                        HStack(spacing: 5) {
+                            if library.isDownloaded(song) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.accent)
+                                    .accessibilityLabel("Downloaded")
+                            }
+                            SubtitleLine(text: subtitleText, explicit: song.isExplicit == true)
                         }
-                        SubtitleLine(text: subtitleText, explicit: song.isExplicit == true)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if let fraction = library.downloading[song.videoId] {
+                        ZStack {
+                            Circle().stroke(AppTheme.separator, lineWidth: 2.5)
+                            Circle().trim(from: 0, to: max(0.03, fraction))
+                                .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(.easeOut(duration: 0.3), value: fraction)
+                        }
+                        .frame(width: 18, height: 18)
+                        .accessibilityLabel("Downloading, \(Int(fraction * 100)) percent")
                     }
                 }
-
-                Spacer(minLength: 0)
-
-                if let fraction = library.downloading[song.videoId] {
-                    ZStack {
-                        Circle().stroke(AppTheme.separator, lineWidth: 2.5)
-                        Circle().trim(from: 0, to: max(0.03, fraction))
-                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .animation(.easeOut(duration: 0.3), value: fraction)
-                    }
-                    .frame(width: 18, height: 18)
-                    .accessibilityLabel("Downloading, \(Int(fraction * 100)) percent")
-                }
-
-                if isSelected == nil {
-                    SongMenu(song: song, inPlaylist: inPlaylist)
-                        .foregroundStyle(AppTheme.subtle)
-                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilitySummary)
+            .accessibilityHint(isSelected != nil ? "Double tap to toggle selection" : "Double tap to play")
+            .accessibilityAddTraits(isSelected == true ? [.isSelected] : [])
+
+            // The menu is a sibling of the play button, not inside it: the old
+            // combined element swallowed it, so VoiceOver could never reach it.
+            if isSelected == nil {
+                SongMenu(song: song, inPlaylist: inPlaylist)
+                    .foregroundStyle(AppTheme.subtle)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
-        .accessibilityHint(isSelected != nil ? "Double tap to toggle selection" : "Double tap to play")
-        .accessibilityAddTraits(isSelected == true ? [.isSelected] : [])
     }
 
     private var accessibilitySummary: String {
@@ -306,93 +344,124 @@ struct SongMenu: View {
 
     var body: some View {
         Menu {
-            Button {
-                Haptics.impact(.light)
-                player.playNext(song)
-            } label: {
-                Label("Play next", systemImage: "text.insert")
+            Section("Playback") {
+                Button {
+                    Haptics.impact(.light)
+                    player.playNext(song)
+                } label: {
+                    Label("Play next", systemImage: "text.insert")
+                }
+
+                Button {
+                    Haptics.impact(.light)
+                    player.addToQueue(song)
+                } label: {
+                    Label("Add to queue", systemImage: "text.append")
+                }
+
+                Button {
+                    Haptics.impact(.light)
+                    player.play([song])
+                } label: {
+                    if song.isLocalTrack {
+                        Label("Play", systemImage: "play")
+                    } else {
+                        // Labelled radio because Player.play(_:from:) appends a
+                        // radio queue after a lone song; if that changes, so must this.
+                        Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                }
+
+                if !song.isLocalTrack {
+                    Button {
+                        Haptics.impact(.light)
+                        player.play([song])
+                        NotificationCenter.default.post(name: .openTuneShowLyrics, object: nil)
+                    } label: {
+                        Label("View Lyrics", systemImage: "music.note")
+                    }
+                }
             }
 
-            Button {
-                Haptics.impact(.light)
-                player.addToQueue(song)
-            } label: {
-                Label("Add to queue", systemImage: "text.append")
+            Section("Library") {
+                Button {
+                    Haptics.impact(.light)
+                    library.toggleLike(song)
+                } label: {
+                    library.isLiked(song)
+                        ? Label("Remove from Favorites", systemImage: "heart.slash")
+                        : Label("Favorite", systemImage: "heart")
+                }
+
+                Button { choosingPlaylist = true } label: {
+                    Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+
+                if let inPlaylist {
+                    Button(role: .destructive) {
+                        library.remove(song.videoId, from: inPlaylist)
+                    } label: {
+                        Label("Remove from playlist", systemImage: "minus.circle")
+                    }
+                }
+
+                if library.isLiked(song) || library.isDownloaded(song) {
+                    Button(role: .destructive) {
+                        if library.isLiked(song) { library.toggleLike(song) }
+                        if library.isDownloaded(song) { library.removeDownload(song.videoId) }
+                    } label: {
+                        Label("Remove from Library", systemImage: "trash")
+                    }
+                }
             }
 
-            Button {
-                Haptics.impact(.light)
-                player.play([song])
-            } label: {
+            Section("Offline") {
                 if song.isLocalTrack {
-                    Label("Play", systemImage: "play")
+                    // Imported files are already on the device: no download, but their tags can be edited.
+                    Button { editingInfo = true } label: {
+                        Label("Edit Info", systemImage: "pencil")
+                    }
+                } else if library.isDownloaded(song) {
+                    Button(role: .destructive) {
+                        library.removeDownload(song.videoId)
+                    } label: {
+                        Label("Remove download", systemImage: "trash")
+                    }
+                } else if library.downloading[song.videoId] != nil {
+                    Button {
+                        library.cancelDownload(song.videoId)
+                    } label: {
+                        Label("Stop downloading", systemImage: "xmark.circle")
+                    }
                 } else {
-                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                    Button {
+                        library.download(song)
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle")
+                    }
                 }
             }
 
-            Button {
-                Haptics.impact(.light)
-                library.toggleLike(song)
-            } label: {
-                library.isLiked(song)
-                    ? Label("Remove from liked", systemImage: "heart.slash")
-                    : Label("Like", systemImage: "heart")
-            }
+            Section("Navigate") {
+                if let openRoute, let artistId = song.artistId {
+                    Button { openRoute(.artist(browseId: artistId)) } label: {
+                        Label("Go to artist", systemImage: "person")
+                    }
+                }
 
-            Button { choosingPlaylist = true } label: {
-                Label("Add to playlist", systemImage: "text.badge.plus")
-            }
-
-            if let inPlaylist {
-                Button(role: .destructive) {
-                    library.remove(song.videoId, from: inPlaylist)
-                } label: {
-                    Label("Remove from playlist", systemImage: "minus.circle")
-                }
-            }
-
-            if song.isLocalTrack {
-                // Imported files are already on the device: no download, but their tags can be edited.
-                Button { editingInfo = true } label: {
-                    Label("Edit Info", systemImage: "pencil")
-                }
-            } else if library.isDownloaded(song) {
-                Button(role: .destructive) {
-                    library.removeDownload(song.videoId)
-                } label: {
-                    Label("Remove download", systemImage: "trash")
-                }
-            } else if library.downloading[song.videoId] != nil {
-                Button {
-                    library.cancelDownload(song.videoId)
-                } label: {
-                    Label("Stop downloading", systemImage: "xmark.circle")
-                }
-            } else {
-                Button {
-                    library.download(song)
-                } label: {
-                    Label("Download", systemImage: "arrow.down.circle")
-                }
-            }
-
-            if let openRoute, let artistId = song.artistId {
-                Button { openRoute(.artist(browseId: artistId)) } label: {
-                    Label("Go to artist", systemImage: "person")
-                }
-            }
-
-            if let openRoute, let albumId = song.albumId {
-                Button { openRoute(.collection(browseId: albumId, title: song.albumName)) } label: {
-                    Label("Go to album", systemImage: "square.stack")
+                if let openRoute, let albumId = song.albumId {
+                    Button { openRoute(.collection(browseId: albumId, title: song.albumName)) } label: {
+                        Label("Go to album", systemImage: "square.stack")
+                    }
                 }
             }
 
             if !song.isLocalTrack {
                 // A local file has no public link to share.
-                ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
-                    Label("Share", systemImage: "square.and.arrow.up")
+                Section("Share") {
+                    ShareLink(item: shareURL, subject: Text(song.title), message: Text(verbatim: "\(song.title) — \(song.artist)")) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
                 }
             }
         } label: {
@@ -464,36 +533,97 @@ struct PlaylistCover: View {
     var body: some View {
         let covers = playlist.covers
         let custom = Library.customArtworkURL(for: playlist)
-        GeometryReader { geo in
-            let half = geo.size.width / 2
-            Group {
-                if let custom {
-                    Artwork(url: custom.absoluteString, size: Art.card, corner: 0)
-                } else if covers.count >= 4 {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 0) { tile(covers[0], half); tile(covers[1], half) }
-                        HStack(spacing: 0) { tile(covers[2], half); tile(covers[3], half) }
-                    }
-                } else if let first = covers.first {
-                    Artwork(url: first, size: Art.card, corner: 0)
-                } else {
-                    ZStack {
-                        LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: geo.size.width * 0.32))
-                            .foregroundStyle(.white.opacity(0.8))
+        Group {
+            if let custom {
+                Artwork(url: custom.absoluteString, size: Art.card, corner: 0)
+            } else if covers.count >= 4 {
+                MosaicGridLayout {
+                    ForEach(Array(covers.prefix(4).enumerated()), id: \.offset) { _, url in
+                        Artwork(url: url, size: Art.row, corner: 0)
                     }
                 }
+            } else if let first = covers.first {
+                Artwork(url: first, size: Art.card, corner: 0)
+            } else {
+                ZStack {
+                    LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    // One oversized glyph, clipped by the tile: it reads as a
+                    // large note at any tile size without measuring the tile.
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 100, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
+}
 
-    private func tile(_ url: String, _ side: CGFloat) -> some View {
-        Artwork(url: url, size: Art.row, corner: 0).frame(width: side, height: side).clipped()
+/**
+ * Four square covers in a 2×2 grid, each at half the proposed size. The
+ * layout pass — not a GeometryReader per tile — does the measuring, so a
+ * long playlist list doesn't pay a layout pass per row.
+ */
+struct MosaicGridLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
     }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let half = CGSize(width: bounds.width / 2, height: bounds.height / 2)
+        for (index, subview) in subviews.enumerated() {
+            let origin = CGPoint(
+                x: bounds.minX + (index % 2 == 1 ? half.width : 0),
+                y: bounds.minY + (index >= 2 ? half.height : 0)
+            )
+            subview.place(at: origin, proposal: ProposedViewSize(half))
+        }
+    }
+}
+
+/**
+ * One chip treatment for every filter row in the app (Library categories and
+ * Search scopes were two different components with two selected states).
+ * Selected is the accent pill; unselected is the card surface.
+ */
+struct FilterChip: View {
+    let title: String
+    var isSelected: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.selection()
+            action()
+        } label: {
+            Text(LocalizedStringKey(title))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSelected ? .white : AppTheme.primaryText)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    isSelected ? AnyShapeStyle(AppTheme.accent) : AnyShapeStyle(AppTheme.card),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/**
+ * Normalizes any picked image to a bounded JPEG so covers stay small on disk.
+ * One helper for every cover picker (TrackMetadataEditor and
+ * PlaylistArtworkMenu used to carry identical copies).
+ */
+func normalizedCoverJPEG(_ data: Data) -> Data? {
+    guard let image = UIImage(data: data) else { return nil }
+    let maxSide: CGFloat = 1200
+    let scale = min(1, maxSide / max(image.size.width, image.size.height))
+    let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+    let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+    return resized.jpegData(compressionQuality: 0.88)
 }
 
 func songCount(_ n: Int) -> String { String(localized: "\(n) songs", comment: "Number of songs; pluralized in the string catalog") }

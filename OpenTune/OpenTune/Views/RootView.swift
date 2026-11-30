@@ -69,9 +69,6 @@ struct RootView: View {
     /** The single sheet router: one sheet at a time, last request wins, no races
         between competing `.sheet` modifiers (the old code stacked four). */
     @State private var activeSheet: RootSheet?
-    /** Last sidebar destination that wrote `library.tab`, so a re-appearance (e.g. coming
-        back from a pushed detail) does not overwrite a section picked inside Library. */
-    @State private var lastSidebarSection: AppTab?
 
     /// Every sheet RootView can present. The player id is constant on purpose: the lyrics
     /// flag only matters at presentation time, matching the old behavior where asking for
@@ -276,18 +273,10 @@ struct RootView: View {
                 .bottomScrollClearance()
         } else {
             RoutedStack {
-                LibraryView()
-                    .onAppear {
-                        // LibraryView only reads its section from the `library.tab`
-                        // default, so the section still goes through UserDefaults —
-                        // but only once per sidebar selection, never on re-appearance.
-                        // Proper fix (Library slice): give LibraryView an initial-section
-                        // parameter instead of persisted state.
-                        if lastSidebarSection != tab, let section = tab.librarySection {
-                            lastSidebarSection = tab
-                            UserDefaults.standard.set(section.rawValue, forKey: "library.tab")
-                        }
-                    }
+                // The section is a parameter now, not a UserDefaults write on
+                // appear: coming back from a pushed detail no longer
+                // overwrites a section picked inside Library.
+                LibraryView(initialSection: tab.librarySection)
             }
             .bottomScrollClearance()
         }

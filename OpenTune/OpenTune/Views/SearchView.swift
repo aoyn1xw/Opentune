@@ -49,6 +49,7 @@ struct SearchView: View {
 
     @State private var query = ""
     @State private var scope: SearchScope = .all
+    @FocusState private var searchFocused: Bool
     @State private var results: [SearchResult] = []
     @State private var suggestions: [String] = []
     @State private var searching = false
@@ -181,23 +182,29 @@ struct SearchView: View {
                             if loadingMore {
                                 ProgressView()
                             } else {
-                                Button("Load more results") { loadMore() }
-                                    .liquidGlassButton()
+                                // The row must exist for auto-pagination's
+                                // onAppear; idle, it takes no space.
+                                Color.clear.frame(height: 1)
                             }
                             Spacer()
                         }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        // Auto-pagination only: the old explicit button was
+                        // unreachable (auto-load fired first) and could fire
+                        // twice on scroll-back.
                         .onAppear { loadMore() }
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .bottomScrollClearance()
         }
         .background(AppTheme.background)
         .navigationTitle("Search")
         .searchable(text: $query, prompt: "Songs, albums, artists")
+        .searchFocused($searchFocused)
         .searchSuggestions {
             if scope != .inLibrary {
                 ForEach(matchingRecentSearches, id: \.self) { s in
@@ -214,7 +221,12 @@ struct SearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { _ in
             DispatchQueue.main.async { consumePendingQuery() }
         }
-        .onAppear { consumePendingQuery() }
+        .onAppear {
+            consumePendingQuery()
+            // Search opens from Discover's toolbar to be typed in: focus the
+            // field so the keyboard is already up.
+            searchFocused = true
+        }
         .onChange(of: query) { q in
             if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 cancelInFlightSearch()
@@ -267,23 +279,9 @@ struct SearchView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: AppSpacing.xs) {
                 ForEach(SearchScope.allCases) { item in
-                    let isSelected = scope == item
-                    Button {
-                        Haptics.selection()
+                    FilterChip(title: item.rawValue, isSelected: scope == item) {
                         scope = item
-                    } label: {
-                        Text(LocalizedStringKey(item.rawValue))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? .white : AppTheme.primaryText)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(
-                                isSelected ? AnyShapeStyle(AppTheme.accent) : AnyShapeStyle(AppTheme.card),
-                                in: Capsule()
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             .padding(.horizontal)
@@ -295,7 +293,8 @@ struct SearchView: View {
     private var recentSearchesSection: some View {
         if !library.searches.isEmpty {
             Section {
-                ForEach(library.searches, id: \.self) { s in
+                // Eight, not all twenty: the full list pushed results off the first screen.
+                ForEach(Array(library.searches.prefix(8)), id: \.self) { s in
                     Button {
                         Haptics.selection()
                         query = s
@@ -418,30 +417,33 @@ struct SearchView: View {
     private func row(_ r: SearchResult) -> some View {
         switch r {
         case let .topTrack(song):
+            // A compact row at SongRow scale, not an 84pt glass card: the
+            // old card dwarfed every track row beneath it.
             Button {
                 Haptics.selection()
                 player.play([song])
             } label: {
-                HStack(spacing: 14) {
-                    Artwork(url: song.thumbnailUrl, size: Art.card, corner: 10)
-                        .frame(width: 84, height: 84)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Top result")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
+                HStack(spacing: AppSpacing.sm) {
+                    Artwork(url: song.thumbnailUrl)
+                        .frame(width: 50, height: 50)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
-                            .font(.title3.weight(.bold))
+                            .font(.body.weight(.medium))
                             .foregroundStyle(AppTheme.primaryText)
-                            .lineLimit(2)
-                        SubtitleLine(text: song.artist, explicit: song.isExplicit == true)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text("Top result")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                            SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .caption)
+                        }
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Image(systemName: "play.circle.fill")
-                        .font(.system(size: 40))
+                        .font(.system(size: 28))
                         .foregroundStyle(AppTheme.accent)
                 }
-                .padding(AppSpacing.sm)
-                .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), interactive: true)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Top result: \(song.title) by \(song.artist)"))
@@ -454,7 +456,9 @@ struct SearchView: View {
         case let .browse(item):
             Button {
                 Haptics.selection()
-                openRoute?(item.type == .artist || item.browseId.hasPrefix("UC") ? .artist(browseId: item.browseId) : .collection(browseId: item.browseId, title: item.title))
+                // Route through BrowseType.of, like every other browse tap —
+                // never the "UC" string-prefix heuristic.
+                openRoute?(Route.of(browseId: item.browseId, title: item.title))
             } label: {
                 HStack(spacing: AppSpacing.sm) {
                     Artwork(url: item.thumbnailUrl, circle: item.type == .artist)

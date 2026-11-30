@@ -20,6 +20,19 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var genre: String?
     /** Optional release year metadata. */
     public var releaseYear: Int?
+    /**
+     * The track's number on its album, from the catalogue's row index when the
+     * source carries one; nil where the source doesn't say (search results,
+     * radio, local imports). Positional numbering is not stored here — views
+     * number positionally only within a disc when this is nil.
+     */
+    public var trackNumber: Int? = nil
+    /**
+     * The disc this track belongs to on a multi-disc album (1-based), inferred
+     * from track-number restarts in the album's track list; 1 (or nil) for
+     * single-disc albums and for sources without track numbers.
+     */
+    public var discNumber: Int? = nil
 
     public var id: String { videoId }
     public var isLocalTrack: Bool { localFileName != nil }
@@ -27,7 +40,8 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     public init(
         videoId: String, title: String, artist: String, thumbnailUrl: String? = nil, durationText: String? = nil,
         artistId: String? = nil, albumId: String? = nil, albumName: String? = nil, isVideo: Bool = false, isExplicit: Bool? = nil,
-        localFileName: String? = nil, genre: String? = nil, releaseYear: Int? = nil
+        localFileName: String? = nil, genre: String? = nil, releaseYear: Int? = nil,
+        trackNumber: Int? = nil, discNumber: Int? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -42,6 +56,8 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
         self.localFileName = localFileName
         self.genre = genre
         self.releaseYear = releaseYear
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
     }
 
     /** "3:20" as milliseconds, or 0. */
