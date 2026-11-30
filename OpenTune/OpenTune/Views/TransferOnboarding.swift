@@ -61,7 +61,7 @@ struct TransferOnboardingSheet: View {
     }
 }
 
-/** Home's card while the library has no playlists: opens OpenShare transfer. */
+/** Empty-library transfer entry point: opens OpenShare transfer. Shown from Library's creation menu, not on Home. */
 struct TransferOnboardingCard: View {
     @EnvironmentObject private var openShare: OpenShareCenter
 

@@ -38,15 +38,8 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: AppSpacing.lg) {
-                header
-
                 if !isOnline {
                     offlineBanner
-                }
-
-                if library.playlists.isEmpty {
-                    TransferOnboardingCard()
-                        .padding(.horizontal, AppSpacing.md)
                 }
 
                 if !recentlyPlayedEntries.isEmpty {
@@ -54,66 +47,50 @@ struct HomeView: View {
                 }
 
                 if !heavyRotationSongs.isEmpty {
-                    shelf(
-                        title: "Heavy Rotation",
-                        strapline: "Your top tracks",
-                        items: heavyRotationSongs.map {
-                            ShelfItem(
-                                title: $0.title,
-                                subtitle: $0.artist,
-                                thumbnailUrl: $0.thumbnailUrl,
-                                videoId: $0.videoId,
-                                browseId: nil,
-                                explicit: $0.isExplicit == true
-                            )
-                        },
-                        songs: heavyRotationSongs
-                    )
+                    ShelfItemSection(title: "Top Tracks", items: items(for: heavyRotationSongs)) { item in
+                        open(item, in: items(for: heavyRotationSongs), songs: heavyRotationSongs)
+                    }
                 }
 
                 if !library.recommendedSongs.isEmpty {
-                    shelf(
-                        title: "Recommended For You",
-                        strapline: "New tracks outside your library",
-                        items: library.recommendedSongs.map {
-                            ShelfItem(
-                                title: $0.title,
-                                subtitle: $0.artist,
-                                thumbnailUrl: $0.thumbnailUrl,
-                                videoId: $0.videoId,
-                                browseId: nil,
-                                explicit: $0.isExplicit == true
-                            )
-                        },
-                        songs: library.recommendedSongs
-                    )
+                    ShelfItemSection(title: "Recommended For You", strapline: "New tracks outside your library", items: items(for: library.recommendedSongs)) { item in
+                        open(item, in: items(for: library.recommendedSongs), songs: library.recommendedSongs)
+                    }
                 }
 
                 ForEach(shelves) { s in
-                    shelf(title: s.title, strapline: s.strapline, items: s.items)
+                    ShelfItemSection(title: s.title, strapline: s.strapline, items: s.items) { item in
+                        open(item, in: s.items, songs: nil)
+                    }
                 }
 
                 if loading && shelves.isEmpty {
-                    LoadingState(message: "Loading your music…")
+                    ProgressView("Loading your music…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, AppSpacing.lg)
                 } else if !isOnline && shelves.isEmpty {
-                    OfflineState(
-                        title: "You're offline",
-                        message: "Connect to the internet to browse YouTube Music shelves, or play your downloads from Library."
+                    ContentUnavailableView(
+                        "You're offline",
+                        systemImage: "wifi.slash",
+                        description: Text("Connect to the internet to browse YouTube Music shelves, or play your downloads from Library.")
                     ) {
-                        Task { await load() }
+                        Button("Try again") { Task { await load() } }
                     }
                 } else if let structuredError, shelves.isEmpty {
-                    ErrorState(message: structuredError.userMessage) {
-                        Task { await load() }
+                    ContentUnavailableView(
+                        "Couldn't load",
+                        systemImage: "wifi.exclamationmark",
+                        description: Text(structuredError.userMessage)
+                    ) {
+                        Button("Try again") { Task { await load() } }
                     }
                 } else if !loading && shelves.isEmpty && library.recent.isEmpty && heavyRotationSongs.isEmpty {
-                    EmptyState(
+                    ContentUnavailableView(
+                        "Nothing here yet",
                         systemImage: "music.note.house",
-                        title: "Nothing here yet",
-                        message: "Pull to refresh or search for something to listen to.",
-                        actionTitle: "Refresh"
+                        description: Text("Pull to refresh or search for something to listen to.")
                     ) {
-                        Task { await load() }
+                        Button("Refresh") { Task { await load() } }
                     }
                 } else if continuation != nil {
                     Color.clear
@@ -129,18 +106,9 @@ struct HomeView: View {
             }
             .padding(.vertical)
         }
+        .bottomScrollClearance()
         .background(AppTheme.background)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink {
-                    AppearanceView()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .accessibilityLabel("Settings")
-                }
-            }
-        }
+        .navigationTitle("Home")
         .refreshable { await load() }
         .sheet(item: $selectedRecentCollection) { collection in
             RecentCollectionSheet(collection: collection)
@@ -162,21 +130,6 @@ struct HomeView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(greeting)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
-            Text("What's playing?")
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(AppTheme.primaryText)
-        }
-        .padding(.horizontal)
-        .padding(.top, AppSpacing.xs)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
     private var offlineBanner: some View {
         HStack(spacing: AppSpacing.sm) {
             Image(systemName: "wifi.slash")
@@ -189,37 +142,21 @@ struct HomeView: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.sm)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
+        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
         .padding(.horizontal)
     }
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<12: return String(localized: "Good morning")
-        case 12..<17: return String(localized: "Good afternoon")
-        case 17..<22: return String(localized: "Good evening")
-        default: return String(localized: "Late night")
-        }
-    }
-
-    private func shelf(title: String, strapline: String = "", items: [ShelfItem], songs: [Song]? = nil) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: title, strapline: strapline)
-                .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(items) { item in
-                        Button {
-                            Haptics.selection()
-                            open(item, in: items, songs: songs)
-                        } label: {
-                            ShelfCard(item: item)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-            }
+    /** Shelf items for a list of songs, in order. */
+    private func items(for songs: [Song]) -> [ShelfItem] {
+        songs.map {
+            ShelfItem(
+                title: $0.title,
+                subtitle: $0.artist,
+                thumbnailUrl: $0.thumbnailUrl,
+                videoId: $0.videoId,
+                browseId: nil,
+                explicit: $0.isExplicit == true
+            )
         }
     }
 
@@ -270,82 +207,70 @@ struct HomeView: View {
     // MARK: - Recently Played Grouping
 
     private var recentlyPlayedShelf: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Recently Played", strapline: "Listen again")
-                .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(recentlyPlayedEntries) { entry in
-                        switch entry {
-                        case .song(let song):
-                            Button {
-                                Haptics.selection()
-                                if let i = library.recent.firstIndex(where: { $0.videoId == song.videoId }) {
-                                    player.play(library.recent, from: i)
-                                } else {
-                                    player.play([song])
-                                }
-                            } label: {
-                                ShelfCard(
-                                    item: ShelfItem(
-                                        title: song.title,
-                                        subtitle: song.artist,
-                                        thumbnailUrl: song.thumbnailUrl,
-                                        videoId: song.videoId,
-                                        browseId: nil,
-                                        explicit: song.isExplicit == true
-                                    )
-                                )
-                                .padding(.top, 6)
-                            }
-                            .buttonStyle(.plain)
+        ShelfSection(title: "Recently Played", strapline: "Listen again") {
+            ForEach(recentlyPlayedEntries) { entry in
+                switch entry {
+                case .song(let song):
+                    Button {
+                        Haptics.selection()
+                        if let i = library.recent.firstIndex(where: { $0.videoId == song.videoId }) {
+                            player.play(library.recent, from: i)
+                        } else {
+                            player.play([song])
+                        }
+                    } label: {
+                        ShelfCard(
+                            item: ShelfItem(
+                                title: song.title,
+                                subtitle: song.artist,
+                                thumbnailUrl: song.thumbnailUrl,
+                                videoId: song.videoId,
+                                browseId: nil,
+                                explicit: song.isExplicit == true
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
 
-                        case .album(let collection):
+                case .album(let collection):
+                    Button {
+                        Haptics.selection()
+                        if let albumId = collection.albumId {
+                            openRoute?(.collection(browseId: albumId, title: collection.title))
+                        } else {
+                            selectedRecentCollection = collection
+                        }
+                    } label: {
+                        RecentCollectionCard(collection: collection)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if let albumId = collection.albumId {
                             Button {
-                                Haptics.selection()
-                                if let albumId = collection.albumId {
-                                    openRoute?(.collection(browseId: albumId, title: collection.title))
-                                } else {
-                                    selectedRecentCollection = collection
-                                }
+                                openRoute?(.collection(browseId: albumId, title: collection.title))
                             } label: {
-                                RecentCollectionCard(collection: collection)
+                                Label("Open Album", systemImage: "rectangle.stack")
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                if let albumId = collection.albumId {
-                                    Button {
-                                        openRoute?(.collection(browseId: albumId, title: collection.title))
-                                    } label: {
-                                        Label("Open Album", systemImage: "rectangle.stack")
-                                    }
-                                }
-                                Button {
-                                    selectedRecentCollection = collection
-                                } label: {
-                                    Label("View Played Tracks", systemImage: "list.bullet")
-                                }
-                                Button {
-                                    player.play(collection.songs, from: 0)
-                                } label: {
-                                    Label("Play Recent Tracks", systemImage: "play.fill")
-                                }
-                                Button {
-                                    player.play(collection.songs.shuffled(), from: 0)
-                                } label: {
-                                    Label("Shuffle Recent Tracks", systemImage: "shuffle")
-                                }
-                            }
+                        }
+                        Button {
+                            selectedRecentCollection = collection
+                        } label: {
+                            Label("View Played Tracks", systemImage: "list.bullet")
+                        }
+                        Button {
+                            player.play(collection.songs, from: 0)
+                        } label: {
+                            Label("Play Recent Tracks", systemImage: "play.fill")
+                        }
+                        Button {
+                            player.play(collection.songs.shuffled(), from: 0)
+                        } label: {
+                            Label("Shuffle Recent Tracks", systemImage: "shuffle")
                         }
                     }
                 }
-                .padding(.horizontal)
             }
         }
-    }
-
-    private static func albumKey(for song: Song) -> String? {
-        RecentlyPlayedEntry.albumKey(for: song)
     }
 }
 
@@ -437,50 +362,33 @@ struct RecentCollectionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .top) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.subtle.opacity(0.18))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 10)
-                    .padding(.horizontal, 10)
-                    .offset(y: -6)
-
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(AppTheme.subtle.opacity(0.28))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 10)
-                    .padding(.horizontal, 5)
-                    .offset(y: -3)
-
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if let width {
-                            Artwork(url: collection.thumbnailUrl, size: Art.card, corner: 10)
-                                .frame(width: width, height: width)
-                        } else {
-                            Artwork(url: collection.thumbnailUrl, size: Art.card, corner: 10)
-                                .aspectRatio(1, contentMode: .fit)
-                        }
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let width {
+                        Artwork(url: collection.thumbnailUrl, size: Art.card, corner: 10)
+                            .frame(width: width, height: width)
+                    } else {
+                        Artwork(url: collection.thumbnailUrl, size: Art.card, corner: 10)
+                            .aspectRatio(1, contentMode: .fit)
                     }
-
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.stack.fill")
-                            .font(.caption2.weight(.semibold))
-                        Text("\(collection.songs.count)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
-                    )
-                    .padding(8)
                 }
+
+                HStack(spacing: 4) {
+                    Image(systemName: "square.stack.fill")
+                        .font(.caption2.weight(.semibold))
+                    Text("\(collection.songs.count)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
+                )
+                .padding(8)
             }
-            .padding(.top, 6)
 
             Text(collection.title)
                 .font(.subheadline.weight(.semibold))

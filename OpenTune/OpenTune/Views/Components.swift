@@ -599,6 +599,48 @@ struct SectionTitle: View {
     }
 }
 
+/** One horizontal shelf: section header + horizontally scrolling cards. The single shelf renderer shared by Home and Discover — do not re-implement this pattern per tab. */
+struct ShelfSection<Content: View>: View {
+    let title: String
+    var strapline: String = ""
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.sm) {
+            SectionTitle(title: title, strapline: strapline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: AppSpacing.md) {
+                    content()
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+/** A shelf of tappable media cards — the shared Home/Discover pattern for provider shelves and local song shelves. */
+struct ShelfItemSection: View {
+    let title: String
+    var strapline: String = ""
+    let items: [ShelfItem]
+    var onSelect: (ShelfItem) -> Void
+
+    var body: some View {
+        ShelfSection(title: title, strapline: strapline) {
+            ForEach(items) { item in
+                Button {
+                    Haptics.selection()
+                    onSelect(item)
+                } label: {
+                    ShelfCard(item: item)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
 // MARK: - Share Sheet
 
 /// UIKit share sheet wrapper for imperative sharing flows.

@@ -350,7 +350,10 @@ public enum LibraryIntelligence {
                 generatedPlaylists: unownedMixes,
                 suggestedSmartPlaylist: nil,
                 explanation: explanation,
-                usedFoundationModels: usedFM
+                // FM's queries are not consumed on this path — the mixes come
+                // straight from generatePersonalizedMixes — so the Apple
+                // Intelligence badge must not appear here, even if FM ran.
+                usedFoundationModels: false
             )
         }
 

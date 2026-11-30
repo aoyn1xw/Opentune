@@ -56,10 +56,6 @@ struct DiscoverView: View {
                 intelligenceSection
 
                 if personalizationEnabled {
-                    if !library.recommendedSongs.isEmpty || library.loadingRecommendations {
-                        recommendedSongsSection
-                    }
-
                     if !library.intelligentMixes.isEmpty {
                         mixesSection
                     }
@@ -77,18 +73,9 @@ struct DiscoverView: View {
             }
             .padding(.vertical)
         }
+        .bottomScrollClearance()
         .background(AppTheme.background)
         .navigationTitle("Discover")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink {
-                    AppearanceView()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .accessibilityLabel("Settings")
-                }
-            }
-        }
         .refreshable {
             refreshLocalRecommendations()
             await library.refreshPersonalizedDiscovery(force: true)
@@ -125,10 +112,10 @@ struct DiscoverView: View {
 
     private var intelligenceSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Library Intelligence", strapline: "Discover new tracks or generate a playlist")
+            SectionTitle(title: "Library Intelligence")
                 .padding(.horizontal)
 
-            VStack(alignment: .leading, spacing: AppSpacing.sm) {
+            VStack(alignment: .leading, spacing: AppSpacing.md) {
                 HStack(spacing: AppSpacing.xs) {
                     Image(systemName: "wand.and.stars")
                         .foregroundStyle(AppTheme.accent)
@@ -172,7 +159,7 @@ struct DiscoverView: View {
                 }
                 .padding(.horizontal, AppSpacing.md)
                 .padding(.vertical, AppSpacing.sm)
-                .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), interactive: true)
+                .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous))
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: AppSpacing.xs) {
@@ -184,18 +171,15 @@ struct DiscoverView: View {
                             } label: {
                                 Text(prompt.capitalized)
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primaryText)
-                                    .padding(.horizontal, AppSpacing.sm)
-                                    .padding(.vertical, 6)
-                                    .liquidGlass(in: Capsule(), interactive: true)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
                 }
 
                 if let result = intelligenceResult {
-                    intelligenceResultCard(result)
+                    intelligenceResult(result)
                 }
 
                 if let savedPlaylistBanner {
@@ -209,17 +193,24 @@ struct DiscoverView: View {
         }
     }
 
-    private func intelligenceResultCard(_ result: LibraryQueryResult) -> some View {
+    /** The intelligence result as a plain playlist-like list: title, generated playlists, Play/Save, song rows. No card-in-card nesting. */
+    private func intelligenceResult(_ result: LibraryQueryResult) -> some View {
         let primarySongs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
         let defaultTitle = result.generatedPlaylists.first?.title
             ?? result.suggestedSmartPlaylist?.name
             ?? intelligenceQuery.capitalized
 
         return VStack(alignment: .leading, spacing: AppSpacing.sm) {
+            if !primarySongs.isEmpty {
+                Text(defaultTitle)
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.primaryText)
+            }
+
             HStack(spacing: AppSpacing.xs) {
                 Text(result.explanation)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.primaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
                 Spacer()
                 if result.usedFoundationModels {
                     Label("Apple Intelligence", systemImage: "apple.intelligence")
@@ -231,39 +222,37 @@ struct DiscoverView: View {
             if !result.generatedPlaylists.isEmpty {
                 VStack(alignment: .leading, spacing: AppSpacing.xs) {
                     Text("Ready-Made Playlists")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.subtle)
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.primaryText)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: AppSpacing.sm) {
-                            ForEach(result.generatedPlaylists) { mix in
-                                Button {
-                                    Haptics.selection()
-                                    selectedTrackSet = TrackCollectionSelection(
-                                        title: mix.title,
-                                        subtitle: mix.subtitle,
-                                        songs: mix.songs
-                                    )
-                                } label: {
-                                    HStack(spacing: AppSpacing.xs) {
-                                        Artwork(url: mix.songs.first?.thumbnailUrl, size: Art.row, corner: AppRadius.sm)
-                                            .frame(width: 40, height: 40)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(mix.title)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(AppTheme.primaryText)
-                                                .lineLimit(1)
-                                            Text("\(mix.songs.count) new songs")
-                                                .font(.caption2)
-                                                .foregroundStyle(AppTheme.subtle)
-                                        }
-                                    }
-                                    .padding(AppSpacing.xs)
-                                    .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous), interactive: true)
+                    ForEach(result.generatedPlaylists) { mix in
+                        Button {
+                            Haptics.selection()
+                            selectedTrackSet = TrackCollectionSelection(
+                                title: mix.title,
+                                subtitle: mix.subtitle,
+                                songs: mix.songs
+                            )
+                        } label: {
+                            HStack(spacing: AppSpacing.sm) {
+                                MixCover(songs: mix.songs)
+                                    .frame(width: 40, height: 40)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(mix.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primaryText)
+                                        .lineLimit(1)
+                                    Text("\(mix.songs.count) new songs")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.subtle)
                                 }
-                                .buttonStyle(.plain)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.subtle)
                             }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -280,16 +269,18 @@ struct DiscoverView: View {
                     } label: {
                         Label("Play \(primarySongs.count)", systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .liquidGlassButton(prominent: true)
+                    .buttonStyle(.borderedProminent)
 
                     Button {
                         saveSmartResultAsPlaylist(result)
                     } label: {
                         Label("Save Playlist", systemImage: "plus.rectangle.on.folder")
                             .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .liquidGlassButton(prominent: false)
+                    .buttonStyle(.bordered)
                 }
 
                 VStack(spacing: AppSpacing.xs) {
@@ -313,129 +304,29 @@ struct DiscoverView: View {
                 }
             }
         }
-        .padding(AppSpacing.md)
-        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-    }
-
-    // MARK: - Recommended For You (New Tracks Outside Library)
-
-    private var recommendedSongsSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack(alignment: .firstTextBaseline) {
-                SectionTitle(title: "Recommended For You", strapline: "New tracks outside your library")
-                Spacer()
-                Button {
-                    Haptics.selection()
-                    Task { await library.refreshPersonalizedDiscovery(force: true) }
-                } label: {
-                    if library.loadingRecommendations {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(library.loadingRecommendations)
-                .accessibilityLabel("Refresh recommendations")
-            }
-            .padding(.horizontal)
-
-            if library.recommendedSongs.isEmpty {
-                HStack(spacing: AppSpacing.sm) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Finding new tracks based on your listening…")
-                        .font(.footnote)
-                        .foregroundStyle(AppTheme.subtle)
-                }
-                .padding(AppSpacing.md)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-                .padding(.horizontal)
-            } else {
-                VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    HStack(spacing: AppSpacing.sm) {
-                        Button {
-                            Haptics.impact(.light)
-                            player.play(library.recommendedSongs)
-                        } label: {
-                            Label("Play \(library.recommendedSongs.count)", systemImage: "play.fill")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .liquidGlassButton(prominent: true)
-
-                        Button {
-                            let title = "Recommended For You"
-                            let id = library.createPlaylist(title)
-                            for song in library.recommendedSongs { _ = library.add(song, to: id) }
-                            Haptics.notification(.success)
-                            savedPlaylistBanner = "Saved “\(title)” with \(library.recommendedSongs.count) songs"
-                        } label: {
-                            Label("Save Playlist", systemImage: "plus.rectangle.on.folder")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .liquidGlassButton(prominent: false)
-                    }
-
-                    VStack(spacing: AppSpacing.xs) {
-                        ForEach(Array(library.recommendedSongs.prefix(5).enumerated()), id: \.element.videoId) { idx, song in
-                            SongRow(song: song) {
-                                player.play(library.recommendedSongs, from: idx)
-                            }
-                        }
-                    }
-
-                    if library.recommendedSongs.count > 5 {
-                        Button("See all \(library.recommendedSongs.count) recommendations") {
-                            selectedTrackSet = TrackCollectionSelection(
-                                title: "Recommended For You",
-                                subtitle: "New tracks outside your library",
-                                songs: library.recommendedSongs
-                            )
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
-                    }
-                }
-                .padding(AppSpacing.md)
-                .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-                .padding(.horizontal)
-            }
-        }
     }
 
     // MARK: - Personalized Mixes
 
     private var mixesSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Made For You", strapline: "Personalized mixes")
-                .padding(.horizontal)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(library.intelligentMixes) { mix in
-                        Button {
-                            Haptics.selection()
-                            selectedTrackSet = TrackCollectionSelection(
-                                title: mix.title,
-                                subtitle: mix.subtitle,
-                                songs: mix.songs
-                            )
-                        } label: {
-                            mixCard(
-                                title: mix.title,
-                                subtitle: mix.subtitle,
-                                thumbnailUrl: mix.songs.first?.thumbnailUrl,
-                                count: mix.songs.count
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+        ShelfSection(title: "Made For You", strapline: "Personalized mixes") {
+            ForEach(library.intelligentMixes) { mix in
+                Button {
+                    Haptics.selection()
+                    selectedTrackSet = TrackCollectionSelection(
+                        title: mix.title,
+                        subtitle: mix.subtitle,
+                        songs: mix.songs
+                    )
+                } label: {
+                    mixCard(
+                        title: mix.title,
+                        subtitle: mix.subtitle,
+                        songs: mix.songs,
+                        count: mix.songs.count
+                    )
                 }
-                .padding(.horizontal)
+                .buttonStyle(.plain)
             }
         }
     }
@@ -443,32 +334,24 @@ struct DiscoverView: View {
     // MARK: - Automatic Collections
 
     private var collectionsSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Smart Collections", strapline: "From your listening")
-                .padding(.horizontal)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(collections) { collection in
-                        Button {
-                            Haptics.selection()
-                            selectedTrackSet = TrackCollectionSelection(
-                                title: collection.title,
-                                subtitle: collection.subtitle,
-                                songs: collection.songs
-                            )
-                        } label: {
-                            mixCard(
-                                title: collection.title,
-                                subtitle: collection.subtitle,
-                                thumbnailUrl: collection.songs.first?.thumbnailUrl,
-                                count: collection.songs.count
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+        ShelfSection(title: "Smart Collections", strapline: "From your listening") {
+            ForEach(collections) { collection in
+                Button {
+                    Haptics.selection()
+                    selectedTrackSet = TrackCollectionSelection(
+                        title: collection.title,
+                        subtitle: collection.subtitle,
+                        songs: collection.songs
+                    )
+                } label: {
+                    mixCard(
+                        title: collection.title,
+                        subtitle: collection.subtitle,
+                        songs: collection.songs,
+                        count: collection.songs.count
+                    )
                 }
-                .padding(.horizontal)
+                .buttonStyle(.plain)
             }
         }
     }
@@ -493,11 +376,59 @@ struct DiscoverView: View {
         .padding(.horizontal)
     }
 
-    private func mixCard(title: String, subtitle: String, thumbnailUrl: String?, count: Int) -> some View {
+/** A mix's own artwork: a 2×2 collage of its member tracks' artwork — never one arbitrary member track's thumbnail. */
+private struct MixCover: View {
+    let songs: [Song]
+    var corner: CGFloat = AppRadius.sm
+
+    private var thumbnails: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for song in songs {
+            guard let url = song.thumbnailUrl, !url.isEmpty, seen.insert(url).inserted else { continue }
+            out.append(url)
+            if out.count == 4 { break }
+        }
+        return out
+    }
+
+    var body: some View {
+        let thumbs = thumbnails
+        GeometryReader { geo in
+            let half = geo.size.width / 2
+            Group {
+                if thumbs.count >= 2 {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) { tile(thumbs[0], half); tile(thumbs[1 % thumbs.count], half) }
+                        HStack(spacing: 0) { tile(thumbs[2 % thumbs.count], half); tile(thumbs[3 % thumbs.count], half) }
+                    }
+                } else if let first = thumbs.first {
+                    Artwork(url: first, size: Art.card, corner: 0)
+                } else {
+                    ZStack {
+                        LinearGradient(colors: [AppTheme.accent.opacity(0.55), AppTheme.card], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: geo.size.width * 0.32))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+    }
+
+    private func tile(_ url: String, _ side: CGFloat) -> some View {
+        Artwork(url: url, size: Art.row, corner: 0).frame(width: side, height: side).clipped()
+    }
+}
+
+    private func mixCard(title: String, subtitle: String, songs: [Song], count: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
-                Artwork(url: thumbnailUrl, size: Art.card, corner: AppRadius.md)
-                    .frame(width: 156, height: 156)
+                MixCover(songs: songs)
+                    .frame(width: 150, height: 150)
 
                 Text("\(count)")
                     .font(.caption2.weight(.bold).monospacedDigit())
@@ -518,7 +449,7 @@ struct DiscoverView: View {
                 .foregroundStyle(AppTheme.subtle)
                 .lineLimit(2)
         }
-        .frame(width: 156, alignment: .leading)
+        .frame(width: 150, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(count) songs. \(subtitle)")
     }
@@ -579,40 +510,32 @@ struct DiscoverView: View {
     @ViewBuilder
     private var browseShelvesSection: some View {
         if loadingShelves && browseShelves.isEmpty {
-            LoadingState(message: "Finding new music…")
+            ProgressView("Finding new music…")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, AppSpacing.lg)
         } else if !isOnline && browseShelves.isEmpty {
-            OfflineState(
-                title: "Explore is offline",
-                message: "Your local Library Intelligence and downloaded mixes still work offline."
+            ContentUnavailableView(
+                "Explore is offline",
+                systemImage: "wifi.slash",
+                description: Text("Your local Library Intelligence and downloaded mixes still work offline.")
             ) {
-                Task { await loadBrowseShelves() }
+                Button("Try again") { Task { await loadBrowseShelves() } }
             }
         } else if let shelfError, browseShelves.isEmpty {
-            ErrorState(message: shelfError.userMessage) {
-                Task { await loadBrowseShelves() }
+            ContentUnavailableView(
+                "Couldn't load",
+                systemImage: "wifi.exclamationmark",
+                description: Text(shelfError.userMessage)
+            ) {
+                Button("Try again") { Task { await loadBrowseShelves() } }
             }
         } else {
             ForEach(browseShelves) { shelf in
-                VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    SectionTitle(title: shelf.title, strapline: shelf.strapline)
-                        .padding(.horizontal)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(shelf.items) { item in
-                                Button {
-                                    Haptics.selection()
-                                    if let browseId = item.browseId {
-                                        openRoute?(.of(browseId: browseId, title: item.title))
-                                    } else if let song = item.song {
-                                        player.play([song])
-                                    }
-                                } label: {
-                                    ShelfCard(item: item)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal)
+                ShelfItemSection(title: shelf.title, strapline: shelf.strapline, items: shelf.items) { item in
+                    if let browseId = item.browseId {
+                        openRoute?(.of(browseId: browseId, title: item.title))
+                    } else if let song = item.song {
+                        player.play([song])
                     }
                 }
             }
@@ -733,7 +656,7 @@ private struct TrackCollectionDetailView: View {
                             Label("Play", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
                         }
-                        .liquidGlassButton(prominent: true)
+                        .buttonStyle(.borderedProminent)
 
                         Button {
                             Haptics.impact(.light)
@@ -742,18 +665,15 @@ private struct TrackCollectionDetailView: View {
                             Label("Shuffle", systemImage: "shuffle")
                                 .frame(maxWidth: .infinity)
                         }
-                        .liquidGlassButton(prominent: false)
+                        .buttonStyle(.bordered)
 
                         Button {
-                            let id = library.createPlaylist(title)
-                            for song in songs { _ = library.add(song, to: id) }
-                            Haptics.notification(.success)
-                            savedBanner = true
+                            saveAsPlaylist()
                         } label: {
                             Label("Save", systemImage: "plus.rectangle.on.folder")
                                 .frame(maxWidth: .infinity)
                         }
-                        .liquidGlassButton(prominent: false)
+                        .buttonStyle(.bordered)
                     }
 
                     if savedBanner {
@@ -784,18 +704,14 @@ private struct TrackCollectionDetailView: View {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button("Close") { dismiss() }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    let id = library.createPlaylist(title)
-                    for song in songs { _ = library.add(song, to: id) }
-                    Haptics.notification(.success)
-                    savedBanner = true
-                } label: {
-                    Image(systemName: "plus.rectangle.on.folder")
-                        .accessibilityLabel("Save as playlist")
-                }
-            }
         }
+    }
+
+    private func saveAsPlaylist() {
+        let id = library.createPlaylist(title)
+        for song in songs { _ = library.add(song, to: id) }
+        Haptics.notification(.success)
+        savedBanner = true
     }
 }
 
