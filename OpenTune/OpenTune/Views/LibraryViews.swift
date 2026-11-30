@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
-    @EnvironmentObject private var transfer: MusicTransferService
     @EnvironmentObject private var openShare: OpenShareCenter
     @Environment(\.openRoute) private var openRoute
 
@@ -291,11 +290,6 @@ struct LibraryView: View {
                     Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
                 }
                 Button {
-                    transfer.presentation = .wizard(TransferWizardSeed())
-                } label: {
-                    Label("Import from Another Service…", systemImage: "arrow.down.circle")
-                }
-                Button {
                     editingSmartPlaylist = nil
                     showSmartPlaylistEditor = true
                 } label: {
@@ -309,11 +303,6 @@ struct LibraryView: View {
 
                 Divider()
 
-                Button {
-                    transfer.presentation = .hub
-                } label: {
-                    Label("Transfer Music…", systemImage: "arrow.left.arrow.right.circle")
-                }
                 Button {
                     showAudioImporter = true
                 } label: {
@@ -494,16 +483,6 @@ struct LibraryView: View {
             .listRowSeparator(.hidden)
             .accessibilityHint("Recreates a Spotify or Apple Music playlist in OpenTune from its link")
 
-            Button {
-                transfer.presentation = .wizard(TransferWizardSeed())
-            } label: {
-                Label("Import from Another Service…", systemImage: "arrow.left.arrow.right.circle")
-                    .frame(maxWidth: .infinity)
-            }
-            .liquidGlassButton(prominent: false)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
             if !library.folders.isEmpty {
                 Section("Folders") {
                     ForEach(library.folders) { folder in
@@ -585,9 +564,9 @@ struct LibraryView: View {
                 .listRowSeparator(.hidden)
 
                 Button {
-                    transfer.presentation = .hub
+                    openShare.present()
                 } label: {
-                    Label("Transfer Music from Another Service", systemImage: "arrow.left.arrow.right.circle")
+                    Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
                         .frame(maxWidth: .infinity)
                 }
                 .liquidGlassButton(prominent: false)
@@ -629,11 +608,6 @@ struct LibraryView: View {
                 library.duplicatePlaylist(playlist.id)
             } label: {
                 Label("Duplicate", systemImage: "doc.on.doc")
-            }
-            Button {
-                transfer.presentation = .wizard(TransferWizardSeed(mergeIntoPlaylistID: playlist.id))
-            } label: {
-                Label("Import into This Playlist…", systemImage: "text.badge.plus")
             }
             Button {
                 exportingPlaylist = ExportingPlaylist(id: playlist.id)
@@ -1355,7 +1329,6 @@ struct LocalPlaylistView: View {
     @State private var descriptionText = ""
     @State private var confirmDelete = false
     @State private var showExport = false
-    @EnvironmentObject private var transfer: MusicTransferService
 
     var body: some View {
         Group {
@@ -1438,11 +1411,6 @@ struct LocalPlaylistView: View {
                                 Haptics.notification(.success)
                             } label: {
                                 Label("Duplicate Playlist", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                transfer.presentation = .wizard(TransferWizardSeed(mergeIntoPlaylistID: id))
-                            } label: {
-                                Label("Import into This Playlist…", systemImage: "text.badge.plus")
                             }
                             Button {
                                 showExport = true

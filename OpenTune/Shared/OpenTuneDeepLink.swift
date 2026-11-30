@@ -10,11 +10,11 @@ import Foundation
 /// - `opentune://play/<videoId>?title=&artist=`
 /// - `opentune://search?q=<query>`
 /// - `opentune://library`
-/// - `opentune://transfer`                  opens OpenTune Transfer (playlist import)
-/// - `opentune://transfer/center`           opens the Transfer Center
-/// - `opentune://transfer/unmatched`        opens Unmatched Music
+/// - `opentune://transfer`                  opens the OpenShare transfer interface
+/// - `opentune://transfer/center`           legacy destination; opens OpenShare
+/// - `opentune://transfer/unmatched`        legacy destination; opens OpenShare
 enum OpenTuneDeepLink: Equatable, Sendable {
-    /** Where an `opentune://transfer…` link lands. */
+    /** Where an `opentune://transfer…` link lands. Legacy destinations (hub/center/unmatched) all open OpenShare now. */
     enum TransferDestination: String, Equatable, Sendable {
         case hub, center, unmatched
     }

@@ -122,7 +122,7 @@ enum ShareError: Error {
     }
 }
 
-/** The App Group folder the app reads when it becomes active (see MusicTransferService). */
+/** The App Group folder the app reads when it becomes active (see PendingTransferPickup: the app opens shared items with OpenShare). */
 enum PendingTransferInbox {
     static let appGroupID = "group.com.opentune.ios"
 

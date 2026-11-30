@@ -10,7 +10,7 @@ extension Notification.Name {
     static let openTuneFocusSearch = Notification.Name("com.opentune.ios.focusSearch")
     /// userInfo carries `"playlistId": String`.
     static let openTuneOpenPlaylist = Notification.Name("com.opentune.ios.openPlaylist")
-    /** Opens OpenTune Transfer; `userInfo["destination"]` is a `TransferDestination` raw value. */
+    /** Opens the OpenShare transfer interface; `userInfo["destination"]` is a `TransferDestination` raw value, kept for older links — every destination opens OpenShare. */
     static let openTuneOpenTransfer = Notification.Name("com.opentune.ios.openTransfer")
 }
 

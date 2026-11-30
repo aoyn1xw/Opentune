@@ -54,7 +54,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
-        # OpenTune Transfer › Spotify. Set per build (e.g. in a local, untracked xcconfig or CI secret);
+        # OpenShare › Spotify. Set per build (e.g. in a local, untracked xcconfig or CI secret);
         # an empty client id disables direct Spotify import and offers the data-export route instead.
         SPOTIFY_CLIENT_ID: ""
         SPOTIFY_REDIRECT_URI: "opentune://spotify-auth"

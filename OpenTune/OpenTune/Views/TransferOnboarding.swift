@@ -4,7 +4,6 @@ import SwiftUI
 /** The one-time first-launch offer to bring music from another service. */
 struct TransferOnboardingSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let start: () -> Void
     let startOpenShare: () -> Void
 
     var body: some View {
@@ -18,15 +17,14 @@ struct TransferOnboardingSheet: View {
                     Text("Bring Your Music")
                         .font(.largeTitle.bold())
                         .multilineTextAlignment(.center)
-                    Text("Move playlists and liked songs from Apple Music, Spotify, a playlist link, a file or a pasted list into OpenTune. You review anything OpenTune isn't sure about before it's added.")
+                    Text("Move playlists from Spotify or Apple Music into OpenTune. OpenShare reads the playlist from its link or a file, finds each song in OpenTune's catalog, and creates the playlist for you.")
                         .font(.body)
                         .foregroundStyle(AppTheme.subtle)
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                        Label("Apple Music library playlists", systemImage: "music.note")
-                        Label("Spotify sign-in or Spotify data export", systemImage: "archivebox")
-                        Label("CSV, M3U, XSPF, JSON and text files", systemImage: "doc.text")
                         Label("Public playlist links", systemImage: "link")
+                        Label("Playlist files: CSV, M3U, XSPF, JSON and text", systemImage: "doc.text")
+                        Label("OpenShare playlist files", systemImage: "square.and.arrow.down")
                     }
                     .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -37,18 +35,12 @@ struct TransferOnboardingSheet: View {
                 LiquidGlassContainer {
                     VStack(spacing: AppSpacing.sm) {
                         Button {
-                            start()
-                        } label: {
-                            Text("Transfer Music").frame(maxWidth: .infinity)
-                        }
-                        .liquidGlassButton(prominent: true)
-                        .keyboardShortcut(.defaultAction)
-                        Button {
                             startOpenShare()
                         } label: {
                             Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol).frame(maxWidth: .infinity)
                         }
-                        .liquidGlassButton()
+                        .liquidGlassButton(prominent: true)
+                        .keyboardShortcut(.defaultAction)
                         Button {
                             dismiss()
                         } label: {
@@ -69,14 +61,14 @@ struct TransferOnboardingSheet: View {
     }
 }
 
-/** Home's card while the library has no playlists: opens Transfer. */
+/** Home's card while the library has no playlists: opens OpenShare transfer. */
 struct TransferOnboardingCard: View {
-    @EnvironmentObject private var transfer: MusicTransferService
+    @EnvironmentObject private var openShare: OpenShareCenter
 
     var body: some View {
         Button {
             Haptics.selection()
-            transfer.presentation = .hub
+            openShare.present()
         } label: {
             HStack(spacing: AppSpacing.sm) {
                 Image(systemName: "arrow.left.arrow.right.circle.fill")
@@ -102,6 +94,6 @@ struct TransferOnboardingCard: View {
         }
         .buttonStyle(.plain)
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous), interactive: true)
-        .accessibilityHint("Opens Transfer Music")
+        .accessibilityHint("Opens OpenShare transfer")
     }
 }

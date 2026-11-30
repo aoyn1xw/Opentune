@@ -60,7 +60,6 @@ enum AppTab: String, CaseIterable, Identifiable {
 struct RootView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
-    @EnvironmentObject private var transfer: MusicTransferService
     @EnvironmentObject private var openShare: OpenShareCenter
     @AppStorage("transfer.onboardingShown") private var transferOnboardingShown = false
     @State private var showTransferOnboarding = false
@@ -133,18 +132,11 @@ struct RootView: View {
                         }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { note in
-                let raw = note.userInfo?["destination"] as? String ?? ""
+            .onReceive(NotificationCenter.default.publisher(for: .openTuneOpenTransfer)) { _ in
+                // Every transfer deep link opens OpenShare now; the old hub/center/unmatched
+                // destinations no longer exist (retired with the old transfer stack).
                 showPlayer = false
-                transfer.open(OpenTuneDeepLink.TransferDestination(rawValue: raw) ?? .hub)
-            }
-            .onChange(of: transfer.presentation) { value in
-                if value != nil { showPlayer = false }
-            }
-            .sheet(item: $transfer.presentation) { presentation in
-                transferSheet(presentation)
-                    .environmentObject(transfer)
-                    .environmentObject(transfer.spotifyAuth)
+                openShare.present()
             }
             .onChange(of: openShare.presentation?.id) { value in
                 if value != nil { showPlayer = false }
@@ -156,19 +148,8 @@ struct RootView: View {
             .sheet(isPresented: $showTransferOnboarding) {
                 TransferOnboardingSheet {
                     showTransferOnboarding = false
-                    transfer.presentation = .hub
-                } startOpenShare: {
-                    showTransferOnboarding = false
                     openShare.present()
                 }
-            }
-            .alert("Couldn't Open", isPresented: Binding(
-                get: { transfer.incomingError != nil },
-                set: { if !$0 { transfer.incomingError = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(transfer.incomingError ?? "")
             }
             .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { note in
                 PendingSearchQuery.set(note.userInfo?["query"] as? String)
@@ -180,7 +161,7 @@ struct RootView: View {
                 // First launch with an empty library: offer to bring music from another service, once.
                 if !transferOnboardingShown {
                     transferOnboardingShown = true
-                    if library.playlists.isEmpty && library.liked.isEmpty && transfer.presentation == nil {
+                    if library.playlists.isEmpty && library.liked.isEmpty {
                         showTransferOnboarding = true
                     }
                 }
@@ -264,34 +245,6 @@ struct RootView: View {
         case "light": return .light
         case "dark": return .dark
         default: return nil
-        }
-    }
-
-    @ViewBuilder
-    private func transferSheet(_ presentation: TransferPresentation) -> some View {
-        switch presentation {
-        case .hub:
-            RoutedStack { TransferHubView(showsDoneButton: true) }
-        case .center:
-            RoutedStack {
-                TransferCenterView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { transfer.presentation = nil }
-                        }
-                    }
-            }
-        case .unmatched:
-            RoutedStack {
-                UnmatchedMusicView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { transfer.presentation = nil }
-                        }
-                    }
-            }
-        case .wizard(let seed):
-            TransferWizardView(seed: seed)
         }
     }
 

@@ -600,17 +600,14 @@ final class Library: ObservableObject {
     }
 }
 
-// MARK: - OpenTune Transfer
+// MARK: - OpenShare destination writes
 
 /**
- * The library writes an import makes. Each one is a single store write and a
- * single refresh, so a large import doesn't recompute the library per song.
+ * The playlist writes OpenShare's destination adapter makes. Each one is a
+ * single store write and a single refresh, so a large import doesn't
+ * recompute the library per song.
  */
-extension Library: TransferLibraryWriting {
-    var allPlaylists: [LocalPlaylist] { playlists }
-
-    func playlist(withID id: String) -> LocalPlaylist? { playlist(id) }
-
+extension Library {
     func createImportedPlaylist(name: String, description: String?, songs: [Song], folderName: String?) -> String {
         var folderId: String?
         if let folderName {
@@ -630,15 +627,6 @@ extension Library: TransferLibraryWriting {
 
     func setSongs(_ songs: [Song], forPlaylist id: String) {
         store.setPlaylistSongs(id, songs)
-        refresh()
-    }
-
-    func deleteImportedPlaylist(id: String) {
-        deletePlaylist(id)
-    }
-
-    func setLiked(_ liked: Bool, song: Song) {
-        guard store.setLiked(liked, song: song) else { return }
         refresh()
     }
 }

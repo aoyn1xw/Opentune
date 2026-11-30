@@ -1,7 +1,7 @@
 import Foundation
 
 /**
- * OpenTune's catalog search as one service. The Search tab, OpenTune Transfer's matcher and the
+ * OpenTune's catalog search as one service. The Search tab and the
  * OpenShare destination adapter all go through it, so every caller sees the same YouTube Music
  * results, caches and request policy (`MusicRepository`).
  */

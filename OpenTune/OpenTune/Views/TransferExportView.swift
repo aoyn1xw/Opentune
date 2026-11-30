@@ -22,7 +22,6 @@ extension TransferExportFormat {
 
 /** Exports chosen playlists (or all) in a portable format, or the whole library as a backup. */
 struct TransferExportView: View {
-    @EnvironmentObject private var transfer: MusicTransferService
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     /** Playlists chosen before opening (Library › playlist › Export…). */
@@ -111,12 +110,12 @@ struct TransferExportView: View {
                 Button {
                     let groups = exportGroups
                     if groups.count == 1 {
-                        document = TransferExportDocument(data: transfer.export(groups[0], format: format))
+                        document = TransferExportDocument(data: TransferExporter.export(groups[0], format: format))
                         exportType = format.contentType
                         exportName = (TransferExporter.suggestedFilename(for: groups[0], format: format) as NSString).deletingPathExtension
                     } else {
                         document = TransferExportDocument(files: groups.map {
-                            (TransferExporter.suggestedFilename(for: $0, format: format), transfer.export($0, format: format))
+                            (TransferExporter.suggestedFilename(for: $0, format: format), TransferExporter.export($0, format: format))
                         })
                         exportType = .folder
                         exportName = "OpenTune Playlists"
@@ -216,7 +215,7 @@ struct TransferExportView: View {
                 let sub = folder.appendingPathComponent("\(index)", isDirectory: true)
                 try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
                 let url = sub.appendingPathComponent(TransferExporter.suggestedFilename(for: group, format: format))
-                try transfer.export(group, format: format).write(to: url, options: .atomic)
+                try TransferExporter.export(group, format: format).write(to: url, options: .atomic)
                 urls.append(url)
             }
             shareURLs = urls
@@ -224,5 +223,52 @@ struct TransferExportView: View {
             shareURLs = []
             message = error.localizedDescription
         }
+    }
+}
+
+/** Raw bytes, or a folder of named files, as a document for `fileExporter`. */
+struct TransferExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    static var writableContentTypes: [UTType] {
+        var types: [UTType] = [.commaSeparatedText, .json, .plainText, .xml, .folder, .data]
+        if let m3u = UTType("public.m3u-playlist") { types.append(m3u) }
+        for ext in ["m3u8", "xspf"] { if let t = UTType(filenameExtension: ext) { types.append(t) } }
+        return types
+    }
+
+    var data: Data
+    /** When set, the document is a folder holding these files (name → contents). */
+    var files: [(name: String, data: Data)]?
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(files: [(name: String, data: Data)]) {
+        self.data = Data()
+        self.files = files
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        guard let files else { return FileWrapper(regularFileWithContents: data) }
+        var wrappers: [String: FileWrapper] = [:]
+        for file in files {
+            var name = file.name
+            var n = 2
+            while wrappers[name] != nil {
+                let base = (file.name as NSString).deletingPathExtension
+                let ext = (file.name as NSString).pathExtension
+                name = "\(base) (\(n)).\(ext)"
+                n += 1
+            }
+            let wrapper = FileWrapper(regularFileWithContents: file.data)
+            wrapper.preferredFilename = name
+            wrappers[name] = wrapper
+        }
+        return FileWrapper(directoryWithFileWrappers: wrappers)
     }
 }

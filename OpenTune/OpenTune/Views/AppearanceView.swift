@@ -7,7 +7,6 @@ import UIKit
 struct AppearanceView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var library: Library
-    @EnvironmentObject private var transfer: MusicTransferService
     @EnvironmentObject private var openShare: OpenShareCenter
 
     // General
@@ -77,7 +76,6 @@ struct AppearanceView: View {
             playbackSection
             audioSection
             downloadsSection
-            transferSection
             openShareSection
             discoverySection
             privacySection
@@ -368,44 +366,6 @@ struct AppearanceView: View {
                 Label("Clear all downloads", systemImage: "trash")
             }
             .disabled(library.downloads.isEmpty)
-        }
-    }
-
-    /** OpenTune Transfer: import from other services, the Transfer Center, Unmatched Music, export, connections. */
-    private var transferSection: some View {
-        Section {
-            NavigationLink {
-                TransferHubView()
-            } label: {
-                Label("Transfer Music", systemImage: "arrow.left.arrow.right.circle")
-            }
-            NavigationLink {
-                TransferCenterView()
-            } label: {
-                Label("Transfer Center", systemImage: "list.bullet.rectangle")
-                    .badge(transfer.sessions.filter { $0.status == .running || $0.status == .awaitingReview || $0.status == .interrupted }.count)
-            }
-            NavigationLink {
-                UnmatchedMusicView()
-            } label: {
-                Label("Unmatched Music", systemImage: "questionmark.square.dashed")
-                    .badge(transfer.unmatched.count)
-            }
-            NavigationLink {
-                TransferExportView()
-            } label: {
-                Label("Export Playlists", systemImage: "square.and.arrow.up")
-            }
-            ForEach(transfer.providers.filter { $0.id == .appleMusic || $0.id == .spotify }) { descriptor in
-                LabeledContent(descriptor.displayName) {
-                    Text(descriptor.accountName ?? descriptor.availability.badgeTitle)
-                        .foregroundStyle(AppTheme.subtle)
-                }
-            }
-        } header: {
-            Text("Transfer Music")
-        } footer: {
-            Text("Connected services can be disconnected in the Transfer Center.")
         }
     }
 

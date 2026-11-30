@@ -23,15 +23,17 @@
 
 ## OpenTune Transfer
 
-- Core: `OpenTuneCore/Sources/OpenTuneCore/Transfer/` (models/contracts, Parsers, Matching,
-  Persistence, Coordinator, Spotify, AppleMusic, Links). App: `OpenTune/OpenTune/Transfer/`.
-  Share extension: `OpenTune/OpenTuneShare` (hands items to the app via the App Group `PendingTransfers/`).
-- Spotify is off unless a build sets `SPOTIFY_CLIENT_ID`, `SPOTIFY_ACCESS_MODE`
-  (`disabled`/`development`/`production`) and optionally `SPOTIFY_REDIRECT_URI`, e.g.
-  `xcodebuild … SPOTIFY_CLIENT_ID=<id> SPOTIFY_ACCESS_MODE=development`. Never commit a client id
-  tied to someone's account; never add a client secret (PKCE only).
-- Apple Music catalog lookups need the MusicKit App Service enabled for `com.opentune.ios`.
-- Persisted transfer models change additively only (optional fields), like the library.
+- Retired 2026-11-30: the old transfer stack was deleted — `OpenTuneCore/Sources/OpenTuneCore/Transfer/`
+  (models/contracts, Parsers, Matching, Persistence, Coordinator, Spotify, AppleMusic, Links),
+  `OpenTune/OpenTune/Transfer/` (`MusicTransferService`, wizard/hub/center/session views, the old
+  Spotify/Apple Music providers and auth), and its tests. Transfers go through OpenShareSDK only;
+  see that section. Playlist export (`TransferExporter`, `TransferExportView`) was kept: it is
+  export-only, not part of the transfer pipeline.
+- Share extension: `OpenTune/OpenTuneShare` hands items to the app via the App Group `PendingTransfers/`;
+  the app picks them up (`PendingTransferPickup`) and opens them with `OpenShareCenter`.
+- `SpotifyConfiguration` in the Core package root is a temporary shim keeping only what
+  `OpenShareCenter` still reads; the provider-removal slice deletes it outright when Spotify
+  OAuth registration goes away.
 
 ## OpenShareSDK
 
@@ -41,7 +43,7 @@
 - The SDK owns the transfer UI (`OpenShareTransferView` → `OSSLinkURLView`, `OSProgressLoadingView`,
   `OSTransferFinishedView`). OpenTune only configures and presents it: `OpenTune/OpenTune/OpenShare/`
   (`OpenTuneDestinationAdapter`, `OpenShareCenter`). Don't rebuild those screens in the app.
-- Catalog search goes through `MusicCatalogSearch` (OpenTuneCore) for the Search tab, OpenTune Transfer and the
+- Catalog search goes through `MusicCatalogSearch` (OpenTuneCore) for the Search tab and the
   OpenShare adapter alike.
 - Only `TransferEngine` mutates an `OpenShareTransferSession`; a track is Done only after the destination accepted
   its insertion. Session and document models change additively, like the library.

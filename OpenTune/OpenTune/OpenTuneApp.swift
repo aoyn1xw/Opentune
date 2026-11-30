@@ -8,7 +8,6 @@ import UIKit
 struct OpenTuneApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
-    @StateObject private var transfer: MusicTransferService
     @StateObject private var openShare: OpenShareCenter
     @Environment(\.scenePhase) private var scenePhase
 
@@ -17,7 +16,6 @@ struct OpenTuneApp: App {
         let player = Player(library: library)
         _library = StateObject(wrappedValue: library)
         _player = StateObject(wrappedValue: player)
-        _transfer = StateObject(wrappedValue: MusicTransferService(library: library))
         _openShare = StateObject(wrappedValue: OpenShareCenter(library: library))
         AppPlaybackBridge.shared.register(player: player, library: library)
         SpotlightIndexer.shared.indexLibrary(library)
@@ -42,25 +40,29 @@ struct OpenTuneApp: App {
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(player.progress)
-                .environmentObject(transfer)
-                .environmentObject(transfer.spotifyAuth)
                 .environmentObject(openShare)
                 .tint(Theme.accent)
                 .onOpenURL { url in
-                    // opentune:// links go to the bridge (which routes opentune://transfer…);
-                    // files opened in OpenTune and shared playlist links go to Transfer.
+                    // opentune:// links go to the bridge (which routes opentune://transfer… to OpenShare);
+                    // files opened in OpenTune and shared playlist links go to OpenShare.
                     if url.scheme?.lowercased() == OpenTuneDeepLink.scheme {
                         AppPlaybackBridge.shared.handle(url: url)
-                    } else if OpenShareCenter.handles(url) {
+                    } else if url.isFileURL {
                         openShare.open(file: url)
-                    } else {
-                        transfer.handleIncoming(url: url)
+                        removeIfInInbox(url)
+                    } else if url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" {
+                        openShare.present(.link(url.absoluteString))
                     }
                 }
-                .task { await transfer.launch() }
-                .task { await openShare.launch() }
+                .task {
+                    await openShare.launch()
+                    await PendingTransferPickup.consumeNext(openShare: openShare)
+                }
                 .onChange(of: scenePhase) { phase in
-                    transfer.scenePhaseChanged(phase)
+                    // Becoming active again: pick up anything the share extension left behind.
+                    if phase == .active {
+                        Task { await PendingTransferPickup.consumeNext(openShare: openShare) }
+                    }
                 }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     SpotlightIndexer.shared.handleUserActivity(activity, player: player, library: library)
@@ -81,4 +83,11 @@ struct OpenTuneApp: App {
                 }
         }
     }
+}
+
+/** "Open in OpenTune" copies land in Documents/Inbox; once OpenShare has copied the file they aren't needed. */
+private func removeIfInInbox(_ url: URL) {
+    guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    let inbox = documents.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+    if url.standardizedFileURL.path.hasPrefix(inbox + "/") { try? FileManager.default.removeItem(at: url) }
 }
