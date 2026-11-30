@@ -17,6 +17,10 @@ struct PlaybackActivityAttributes: ActivityAttributes {
         var sleepAtSongEnd: Bool
         /// Artwork file name inside the App Group widget directory.
         var artworkFile: String?
+        /// The user's accent preset as sRGB components, so the activity tints
+        /// like the widgets. Nil (activities started before this field existed,
+        /// or an unresolvable preset) falls back to crimson.
+        var accentRGB: WidgetAccentRGB? = nil
     }
 }
 #endif

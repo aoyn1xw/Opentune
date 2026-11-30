@@ -146,23 +146,27 @@ struct SingContentView: View {
                 viewModel.deleteModel(descriptor)
             }
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("sing-delete-\(descriptor.id.rawValue)")
         case .downloading:
             Button("Cancel") {
                 viewModel.cancelDownload(descriptor)
             }
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("sing-cancel-download-\(descriptor.id.rawValue)")
         case .failed:
             Button("Retry") {
                 viewModel.download(descriptor)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!descriptor.downloadable)
+            .accessibilityIdentifier("sing-retry-download-\(descriptor.id.rawValue)")
         case .notDownloaded, nil:
             Button("Download") {
                 viewModel.download(descriptor)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!descriptor.downloadable)
+            .accessibilityIdentifier("sing-download-\(descriptor.id.rawValue)")
         }
     }
 }

@@ -562,6 +562,7 @@ struct OSSLinkURLView: View {
             .controlSize(.large)
             .disabled(!coordinator.canStart)
             .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("transfer-start")
             .accessibilityHint(coordinator.canStart ? "Starts the transfer" : "Enter a supported playlist link first")
         }
         .padding(.horizontal, OSMetrics.spacingL)

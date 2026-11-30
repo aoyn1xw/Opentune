@@ -2303,7 +2303,7 @@ struct LocalPlaylistView: View {
                                 Spacer()
                                 Text("Review")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.textAccent)
                                 Image(systemName: "chevron.forward")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.subtle)

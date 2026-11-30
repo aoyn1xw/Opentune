@@ -11,7 +11,7 @@ struct SleepTimerLiveActivity: Widget {
             SleepTimerLockScreenView(state: context.state)
                 .padding(16)
                 .activityBackgroundTint(Color.black.opacity(0.55))
-                .activitySystemActionForegroundColor(WidgetStyle.accent)
+                .activitySystemActionForegroundColor(context.state.accent)
                 .widgetURL(OpenTuneDeepLink.nowPlaying.url)
         } dynamicIsland: { context in
             let state = context.state
@@ -22,7 +22,7 @@ struct SleepTimerLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     SleepCountdownLabel(state: state)
                         .font(.title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(WidgetStyle.accent)
+                        .foregroundStyle(state.accent)
                         .frame(maxWidth: 80, alignment: .trailing)
                 }
                 DynamicIslandExpandedRegion(.center) {
@@ -49,18 +49,28 @@ struct SleepTimerLiveActivity: Widget {
                 }
             } compactLeading: {
                 Image(systemName: "moon.zzz.fill")
-                    .foregroundStyle(WidgetStyle.accent)
+                    .foregroundStyle(state.accent)
             } compactTrailing: {
                 SleepCountdownLabel(state: state)
                     .font(.caption.monospacedDigit())
                     .frame(maxWidth: 48)
             } minimal: {
                 Image(systemName: "moon.zzz.fill")
-                    .foregroundStyle(WidgetStyle.accent)
+                    .foregroundStyle(state.accent)
             }
             .widgetURL(OpenTuneDeepLink.nowPlaying.url)
-            .keylineTint(WidgetStyle.accent)
+            .keylineTint(state.accent)
         }
+    }
+}
+
+extension PlaybackActivityAttributes.ContentState {
+    /// The user's accent preset for this activity, falling back to crimson
+    /// when the activity predates the accent field or the preset couldn't be
+    /// resolved — mirrors `WidgetStyle.accent(for:)` for widgets.
+    var accent: Color {
+        guard let rgb = accentRGB else { return WidgetStyle.accent }
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 }
 
@@ -97,7 +107,7 @@ struct SleepTimerLockScreenView: View {
                     .lineLimit(1)
                 Label(state.sleepAtSongEnd ? "Stops after this song" : "Music stops in", systemImage: "moon.zzz.fill")
                     .font(.caption)
-                    .foregroundStyle(WidgetStyle.accent)
+                    .foregroundStyle(state.accent)
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 8) {

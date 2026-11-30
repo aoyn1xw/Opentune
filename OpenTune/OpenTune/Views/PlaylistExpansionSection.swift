@@ -68,7 +68,7 @@ struct PlaylistExpansionSection: View {
                         Label("Refresh recommendations", systemImage: "arrow.clockwise")
                     }
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.accent)
+                    .foregroundStyle(AppTheme.textAccent)
                 }
             } header: {
                 Text("Add to \(playlist.name)")

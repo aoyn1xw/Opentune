@@ -250,7 +250,7 @@ struct StatisticsView: View {
                         HStack(spacing: AppSpacing.sm) {
                             Text("\(index + 1)")
                                 .font(.subheadline.weight(.bold).monospacedDigit())
-                                .foregroundStyle(index < 3 ? AppTheme.accent : AppTheme.subtle)
+                                .foregroundStyle(index < 3 ? AppTheme.textAccent : AppTheme.subtle)
                                 .frame(width: 24, alignment: .center)
 
                             VStack(alignment: .leading, spacing: 2) {

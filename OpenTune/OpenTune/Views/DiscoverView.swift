@@ -219,7 +219,7 @@ struct DiscoverView: View {
                 if result.usedFoundationModels {
                     Label("Apple Intelligence", systemImage: "apple.intelligence")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                 }
             }
 
@@ -334,7 +334,7 @@ struct DiscoverView: View {
                         )
                     }
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
+                    .foregroundStyle(AppTheme.textAccent)
                 }
             }
         }

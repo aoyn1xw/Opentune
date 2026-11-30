@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import OpenTuneCore
+import UIKit
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -17,12 +18,22 @@ final class LiveActivityController {
     private var sleepStartedAt: Date?
     private var lastState: AnyHashable?
     private var activityStorage: Any?
+    private var defaultsObserver: NSObjectProtocol?
 
     private init() {}
 
     func attach(player: Player) {
         self.player = player
         cancellables.removeAll()
+        // An accent-preset change doesn't publish on Player, so nothing else
+        // would re-sync the activity — observe defaults changes and let
+        // sync()'s lastState check absorb the noise.
+        if defaultsObserver == nil {
+            defaultsObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in self?.sync() }
+        }
         // Adopt (or clean up) an activity left over from a previous launch.
         let existing = Activity<PlaybackActivityAttributes>.activities
         activityStorage = existing.first
@@ -68,7 +79,8 @@ final class LiveActivityController {
             sleepStartedAt: sleepStartedAt,
             sleepEndsAt: player.sleepAt,
             sleepAtSongEnd: player.sleepAtSongEnd && player.sleepAt == nil,
-            artworkFile: artworkFile
+            artworkFile: artworkFile,
+            accentRGB: Self.accentRGB()
         )
         // Stale shortly after the timer should have fired, in case the app is suspended.
         let stale = player.sleepAt?.addingTimeInterval(60)
@@ -96,6 +108,15 @@ final class LiveActivityController {
         lastState = nil
         let id = activity.id
         Task { await Self.endActivity(id: id) }
+    }
+
+    /// The user's accent preset as sRGB components for the activity (mirrors
+    /// `WidgetSnapshotPublisher.accentRGB()`). Nil when the color can't be
+    /// resolved — the activity falls back to crimson.
+    private static func accentRGB() -> WidgetAccentRGB? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard AppTheme.currentPreset.uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return WidgetAccentRGB(red: Double(r), green: Double(g), blue: Double(b))
     }
 
     // Activities are looked up by id inside these nonisolated helpers so the non-Sendable

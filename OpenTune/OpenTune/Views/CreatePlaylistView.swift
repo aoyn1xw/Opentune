@@ -138,7 +138,7 @@ struct CreatePlaylistView: View {
                             Haptics.notification(.success)
                         }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                     }
                 } header: {
                     Text("Recommended for you")

@@ -263,7 +263,7 @@ struct SongRow: View {
                     if let number {
                         Text("\(number)")
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.subtle)
+                            .foregroundStyle(isPlaying ? AppTheme.textAccent : AppTheme.subtle)
                             .frame(minWidth: 28)
                     } else {
                         ZStack {
@@ -282,7 +282,7 @@ struct SongRow: View {
                         Text(song.title)
                             .font(.body.weight(.medium))
                             .lineLimit(1)
-                            .foregroundStyle(isPlaying ? AppTheme.accent : AppTheme.primaryText)
+                            .foregroundStyle(isPlaying ? AppTheme.textAccent : AppTheme.primaryText)
 
                         HStack(spacing: 5) {
                             if library.isDownloaded(song) {
@@ -752,7 +752,7 @@ struct ShelfSection<Content: View>: View {
                 if let seeAll {
                     Button("See All") { seeAll() }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                         .accessibilityLabel("See all \(title)")
                 }
             }

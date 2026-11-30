@@ -123,7 +123,7 @@ struct HomeView: View {
                             Task { await loadMore() }
                         }
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, AppSpacing.md)
                     } else {
@@ -557,7 +557,7 @@ struct RecentCollectionSheet: View {
                                 .lineLimit(1)
                             Text("\(songCount(collection.songs.count)) recently played")
                                 .font(.caption)
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                         }
                     }
                     .padding(.vertical, AppSpacing.xs)

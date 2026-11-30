@@ -553,6 +553,7 @@ struct PlayerView: View {
                 .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Shuffle")
+            .accessibilityIdentifier("now-playing-shuffle")
             .accessibilityValue(player.shuffled ? Text("On") : Text("Off"))
 
             Spacer(minLength: 4)
@@ -567,6 +568,7 @@ struct PlayerView: View {
                     .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Previous track")
+            .accessibilityIdentifier("now-playing-previous-track")
 
             Spacer(minLength: 4)
 
@@ -592,6 +594,7 @@ struct PlayerView: View {
                 }
             }
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("now-playing-play-pause")
             .accessibilityValue(player.isBuffering && !player.isPlaying ? Text("Loading") : Text(""))
 
             Spacer(minLength: 4)
@@ -606,6 +609,7 @@ struct PlayerView: View {
                     .frame(width: 50, height: 50)
             }
             .accessibilityLabel("Next track")
+            .accessibilityIdentifier("now-playing-next-track")
 
             Spacer(minLength: 4)
 
@@ -623,6 +627,7 @@ struct PlayerView: View {
                 .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Repeat")
+            .accessibilityIdentifier("now-playing-repeat")
             .accessibilityValue(
                 player.repeatMode == .off
                     ? Text("Off")

@@ -342,6 +342,7 @@ struct MiniPlayer: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                        .accessibilityIdentifier("mini-player-play-pause")
 
                         Button {
                             Haptics.impact(.light)
@@ -354,6 +355,7 @@ struct MiniPlayer: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Next track")
+                        .accessibilityIdentifier("mini-player-next-track")
                     }
                 }
                 .padding(.horizontal, AppSpacing.sm)

@@ -31,7 +31,7 @@ struct CollectionView: View {
                     if downloadedAllBanner {
                         Label("Queued \(page.songs.count) songs for download", systemImage: "arrow.down.circle.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(AppTheme.textAccent)
                             .padding(.bottom, AppSpacing.sm)
                     }
 
@@ -303,7 +303,7 @@ struct ArtistView: View {
                                     openRoute?(.collection(browseId: more, title: page.name))
                                 }
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                             }
                         }
                         .padding(.horizontal)

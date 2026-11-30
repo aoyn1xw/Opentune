@@ -195,7 +195,7 @@ struct SearchView: View {
                                     loadMore()
                                 }
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                             } else {
                                 // The row must exist for auto-pagination's
                                 // onAppear; idle, it takes no space.
@@ -225,6 +225,7 @@ struct SearchView: View {
         }
         .navigationTitle("Search")
         .searchable(text: $query, prompt: scope == .inLibrary ? "Search your library" : "Songs, albums, artists")
+        .accessibilityIdentifier("search-field")
         .searchFocused($searchFocused)
         .searchSuggestions {
             if scope != .inLibrary {
@@ -369,6 +370,7 @@ struct SearchView: View {
                     FilterChip(title: item.rawValue, isSelected: scope == item) {
                         scope = item
                     }
+                    .accessibilityIdentifier("search-scope-\(item.rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))")
                 }
             }
             .padding(.horizontal)
@@ -521,7 +523,7 @@ struct SearchView: View {
                         HStack(spacing: 5) {
                             Text("Top result")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.textAccent)
                             SubtitleLine(text: song.artist, explicit: song.isExplicit == true, font: .caption)
                         }
                     }

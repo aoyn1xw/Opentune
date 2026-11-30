@@ -97,7 +97,7 @@ struct AudioSettingsSheet: View {
                     Spacer()
                     Text(formatDb(player.eqPreampDb))
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.textAccent)
                 }
                 Slider(
                     value: Binding(
@@ -135,7 +135,7 @@ struct AudioSettingsSheet: View {
                     .accessibilityValue(formatDb(currentDb))
                     Text(formatDb(currentDb))
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(currentDb == 0 ? AppTheme.subtle : AppTheme.accent)
+                        .foregroundStyle(currentDb == 0 ? AppTheme.subtle : AppTheme.textAccent)
                         .frame(width: 52, alignment: .trailing)
                 }
             }
@@ -241,7 +241,7 @@ struct AudioSettingsSheet: View {
                     Spacer()
                     Text(balanceLabel(player.stereoBalance))
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(abs(player.stereoBalance) > 0.02 ? AppTheme.accent : AppTheme.subtle)
+                        .foregroundStyle(abs(player.stereoBalance) > 0.02 ? AppTheme.textAccent : AppTheme.subtle)
                     if abs(player.stereoBalance) > 0.02 {
                         Button("Center") {
                             Haptics.selection()
