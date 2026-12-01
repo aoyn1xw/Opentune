@@ -20,7 +20,8 @@ struct CollectionView: View {
     @State private var motionEditor = MotionArtworkEditorModel()
 
     private var shareURL: URL {
-        URL(string: "https://music.youtube.com/browse/\(browseId)")!
+        let encoded = browseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? browseId
+        return URL(string: "https://music.youtube.com/browse/\(encoded)") ?? URL(string: "https://music.youtube.com")!
     }
 
     var body: some View {
@@ -248,7 +249,8 @@ struct ArtistView: View {
     @State private var headerTint: Color?
 
     private var shareURL: URL {
-        URL(string: "https://music.youtube.com/channel/\(browseId)")!
+        let encoded = browseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? browseId
+        return URL(string: "https://music.youtube.com/channel/\(encoded)") ?? URL(string: "https://music.youtube.com")!
     }
 
     var body: some View {

@@ -49,10 +49,10 @@ package actor SyncLinkStore {
     }
 
     private func persist(_ value: State) throws {
-        state = value
         do {
             try FileManager.default.createDirectory(at: storage.syncDirectory, withIntermediateDirectories: true)
             try encoder.encode(value).write(to: linksURL, options: .atomic)
+            state = value
         } catch {
             throw OpenShareError.storage("The sync links couldn't be saved.")
         }

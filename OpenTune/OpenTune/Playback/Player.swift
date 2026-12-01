@@ -1026,6 +1026,7 @@ final class Player: ObservableObject {
         radioAdvancePending = false
         pendingRadioSeedVideoId = nil
         pendingRadioSeedPosition = 0
+        finishListening(.replaced)
         queueState.replace(songs, start: start)
         load()
         if songs.count == 1 { extendWithRadio() }
@@ -1071,6 +1072,7 @@ final class Player: ObservableObject {
         recordSkipIfEarly()
         if let cur = current { recordQueueHistory(cur) }
         recordPlaybackEvent(.queueTransition, song: current, message: "Jumped to track \(i + 1) of \(queue.count)", detail: queue[i].title)
+        finishListening(.replaced)
         queueState.jump(to: i)
         load()
     }
@@ -1122,10 +1124,14 @@ final class Player: ObservableObject {
     func undoQueueChange() {
         guard let snapshot = queueUndoSnapshot else { return }
         let playingId = queueState.currentEntry?.id
+        let currentChanged = snapshot.currentEntry?.id != playingId
+        if currentChanged {
+            finishListening(.replaced)
+        }
         queueUndoSnapshot = nil
         canUndoQueue = false
         queueState = snapshot
-        if queueState.currentEntry?.id != playingId {
+        if currentChanged {
             load()
         } else {
             queueChanged()
@@ -1260,6 +1266,11 @@ final class Player: ObservableObject {
         }
     }
 
+    func resume() {
+        guard !isPlaying else { return }
+        toggle()
+    }
+
     func toggle() {
         if isPlaying {
             pause()
@@ -1306,10 +1317,11 @@ final class Player: ObservableObject {
         cancelCrossfade()
         recordSkipIfEarly()
         let outgoing = current
-        if queueState.advance(repeatMode: repeatMode) {
+        if queueState.nextIndex(repeatMode: repeatMode) != nil {
+            finishListening(.skippedNext)
+            _ = queueState.advance(repeatMode: repeatMode)
             if let outgoing { recordQueueHistory(outgoing) }
             recordPlaybackEvent(.queueTransition, song: outgoing, message: "Advanced to next track", detail: current.map { "now playing: \($0.title)" })
-            finishListening(.skippedNext)
             load()
         } else if autoplay {
             extendWithRadio(thenAdvance: true)
@@ -1322,8 +1334,9 @@ final class Player: ObservableObject {
             seek(to: 0)
         } else {
             let outgoing = current
-            guard queueState.retreat() else { return seek(to: 0) }
+            guard index > 0, !queueState.isEmpty else { return seek(to: 0) }
             finishListening(.skippedPrevious)
+            _ = queueState.retreat()
             if let outgoing { recordQueueHistory(outgoing) }
             recordPlaybackEvent(.queueTransition, song: outgoing, message: "Went to previous track", detail: current.map { "now playing: \($0.title)" })
             load()
@@ -1571,9 +1584,13 @@ final class Player: ObservableObject {
                     if !Self.isRetryableStreamError(error) { break }
                 }
             }
-            guard let self, self.current?.videoId == song.videoId else { return }
+            guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
             self.isBuffering = false
+            self.isPlaying = false
+            self.streamNeedsReload = true
             self.error = lastError.map { "\($0)" } ?? "Couldn't play this song"
+            self.updateNowPlaying()
+            Task { await BackgroundWorkCoordinator.shared.setPlaybackState(active: false, starting: false) }
             self.recordPlaybackEvent(
                 .streamLoadExhausted,
                 song: song,
@@ -1581,6 +1598,7 @@ final class Player: ObservableObject {
                 detail: lastError.map { "\($0)" }
             )
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
             if self.current?.videoId == song.videoId, self.index + 1 < self.queue.count { self.next() }
         }
     }
@@ -2521,7 +2539,7 @@ final class Player: ObservableObject {
                 }
                 self.queueChanged()
                 self.recordPlaybackEvent(.radioAppended, song: seed, message: "Radio added \(added) song\(added == 1 ? "" : "s")", detail: nil)
-                self.firePendingRadioAdvanceIfNeeded()
+                self.firePendingRadioAdvanceIfNeeded(addedCount: added)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.recordPlaybackEvent(.radioFailed, song: seed, message: "Radio fetch failed", detail: "\(error)")
@@ -2530,14 +2548,14 @@ final class Player: ObservableObject {
         }
     }
 
-    private func firePendingRadioAdvanceIfNeeded() {
+    private func firePendingRadioAdvanceIfNeeded(addedCount: Int) {
         guard radioAdvancePending else { return }
         radioAdvancePending = false
         let seedVideoId = pendingRadioSeedVideoId
         pendingRadioSeedVideoId = nil
         let seedPosition = pendingRadioSeedPosition
         pendingRadioSeedPosition = 0
-        guard let seedVideoId, current?.videoId == seedVideoId, index == queue.count - 1,
+        guard let seedVideoId, current?.videoId == seedVideoId, index + addedCount == queue.count - 1,
               position >= seedPosition - 1 else {
             recordPlaybackEvent(.radioAdvanceSkipped, song: current, message: "Pending radio advance dropped: listener moved on", detail: seedVideoId)
             return
@@ -2545,7 +2563,9 @@ final class Player: ObservableObject {
         cancelCrossfade()
         recordSkipIfEarly()
         let outgoing = current
-        if queueState.advance(repeatMode: repeatMode) {
+        if queueState.nextIndex(repeatMode: repeatMode) != nil {
+            finishListening(.skippedNext)
+            _ = queueState.advance(repeatMode: repeatMode)
             if let outgoing { recordQueueHistory(outgoing) }
             recordPlaybackEvent(.queueTransition, song: outgoing, message: "Radio landed; advanced to the next song", detail: current.map { "now playing: \($0.title)" })
             load(autoplay: isPlaying || position >= max(0, duration - 1))
@@ -2908,7 +2928,7 @@ final class Player: ObservableObject {
 
     private func configureRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.toggle() }; return .success }
+        c.playCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.resume() }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.pause() }; return .success }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.toggle() }; return .success }
         c.nextTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.next() }; return .success }

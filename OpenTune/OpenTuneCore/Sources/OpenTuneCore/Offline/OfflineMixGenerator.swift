@@ -197,7 +197,8 @@ public enum OfflineMixGenerator {
             guard !song.videoId.isEmpty, seen.insert(song.videoId).inserted else { continue }
             let remembered = useMemory ? input.memory.tracks[song.videoId] : nil
             let localLast = input.lastPlayed[song.videoId]
-            let lastPlayed: Date? = switch (localLast, remembered?.lastPlayedAt) {
+            let rememberedLast = (remembered?.plays ?? 0) > 0 ? remembered?.lastPlayedAt : nil
+            let lastPlayed: Date? = switch (localLast, rememberedLast) {
             case let (a?, b?): max(a, b)
             case let (a?, nil): a
             case let (nil, b?): b

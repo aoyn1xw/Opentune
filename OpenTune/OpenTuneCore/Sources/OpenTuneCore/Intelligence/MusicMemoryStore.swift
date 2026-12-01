@@ -116,8 +116,6 @@ public actor MusicMemoryStore {
     public func handle(_ event: ListeningEvent) {
         ensureLoaded()
         guard state.isEnabled else { return }
-        let before = state.updatedAt
-        let count = state.tracks.count
         switch event {
         case let .session(session):
             guard session.countsAsPlay || session.isSkip else { return }
@@ -128,7 +126,6 @@ public actor MusicMemoryStore {
         case let .historyCleared(at):
             state.clearListeningHistory(at: at)
         }
-        guard state.updatedAt != before || state.tracks.count != count else { return }
         changed()
     }
 

@@ -283,3 +283,32 @@ private func memoryTemporaryDirectory() -> URL {
     #expect(await reopened.migrateIfNeeded(from: library) == 0)
     #expect(await reopened.snapshot().totalPlays == 2)
 }
+
+@Test func musicMemoryDoesNotRewindDecayAndPersistsSameTimestampLike() async {
+    var snapshot = MusicMemorySnapshot()
+    let recent = memoryEpoch
+    let song = memorySong("decay-keep", artist: "Keep Artist")
+    snapshot.record(memorySession(song, at: recent))
+    let initialAffinity = snapshot.artistAffinity["keep artist"] ?? 0
+    #expect(initialAffinity > 0)
+
+    // A backdated event >24h older must not rewind decayedAt and trigger massive decay later.
+    snapshot.decayAffinities(to: recent.addingTimeInterval(-365 * 86_400))
+    snapshot.decayAffinities(to: recent.addingTimeInterval(3_600))
+    #expect((snapshot.artistAffinity["keep artist"] ?? 0) == initialAffinity)
+
+    let directory = memoryTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bus = ListeningEventBus()
+    let store = MusicMemoryStore(directory: directory, bus: bus, debounce: .milliseconds(10))
+    await store.handle(.session(memorySession(song, at: recent)))
+    let beforeLike = await store.snapshot()
+    let endedAt = beforeLike.updatedAt
+
+    // Like change at exact same timestamp as updatedAt must still publish & persist.
+    await store.handle(.likeChanged(song: song, liked: true, at: endedAt))
+    #expect(await store.snapshot().tracks[song.videoId]?.isLiked == true)
+    await store.flush()
+    let reopened = MusicMemoryStore(directory: directory, bus: ListeningEventBus())
+    #expect(await reopened.snapshot().tracks[song.videoId]?.isLiked == true)
+}

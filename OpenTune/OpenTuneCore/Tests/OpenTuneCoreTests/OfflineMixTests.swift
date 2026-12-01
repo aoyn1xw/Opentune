@@ -226,6 +226,29 @@ private func temporaryFolder() throws -> URL {
         #expect(mixIds.count == 8)
     }
 
+    @Test func notPlayedLatelyIncludesLikedNeverPlayedDownload() {
+        let ids = (0..<8).map { "l\($0)" }
+        var memory = MusicMemorySnapshot()
+        let unplayedLiked = offlineSong("l0")
+        memory.setLiked(true, song: unplayedLiked, at: offlineNow)
+        let recentSong = offlineSong("l1")
+        memory.record(ListeningSession(
+            song: recentSong, startedAt: offlineNow.addingTimeInterval(-3_600),
+            endedAt: offlineNow.addingTimeInterval(-3_400), listenedMs: 200_000,
+            trackDurationMs: 200_000, endReason: .finished
+        ))
+        let input = OfflineMixInput(
+            tracks: verifiedTracks(ids),
+            memory: memory,
+            likedIds: ["l0"],
+            now: offlineNow
+        )
+        let mix = OfflineMixGenerator.mix(.notPlayedLately, input: input, seed: 5, moodScore: neutralMood)
+        let mixIds = mix?.songs.map(\.videoId) ?? []
+        #expect(mixIds.contains("l0"))
+        #expect(!mixIds.contains("l1"))
+    }
+
     @Test func artistsAreSpreadWhenPossible() {
         let songs = ["a1", "a2", "a3", "b1", "b2", "c1"].map { offlineSong($0, artist: String($0.prefix(1))) }
         let spread = OfflineMixGenerator.spreadArtists(songs)

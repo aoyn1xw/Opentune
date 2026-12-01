@@ -450,7 +450,7 @@ public struct MusicMemorySnapshot: Codable, Sendable, Equatable {
 
     public mutating func decayAffinities(to date: Date) {
         guard decayedAt != .distantPast, date >= decayedAt else {
-            if decayedAt == .distantPast || date < decayedAt.addingTimeInterval(-86_400) { decayedAt = date }
+            if decayedAt == .distantPast { decayedAt = date }
             return
         }
         let elapsed = date.timeIntervalSince(decayedAt)

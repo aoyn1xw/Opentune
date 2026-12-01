@@ -36,6 +36,8 @@ struct OpenSharePublicPageFetcher: Sendable {
         body: Data? = nil, headers: [String: String] = [:]
     ) async throws -> Data {
         var current = url
+        var activeBody = body
+        var activeHeaders = headers
         var retriedAfterRateLimit = false
         for _ in 0...OpenShareLimits.maxRedirects {
             try Task.checkCancellation()
@@ -43,11 +45,11 @@ struct OpenSharePublicPageFetcher: Sendable {
                 throw OpenShareError.invalidURL(reason: "The page wasn't fetched because \(problem).")
             }
             var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-            request.httpMethod = body == nil ? "GET" : "POST"
-            request.httpBody = body
+            request.httpMethod = activeBody == nil ? "GET" : "POST"
+            request.httpBody = activeBody
             request.httpShouldHandleCookies = false
             request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
-            for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+            for (field, value) in activeHeaders { request.setValue(value, forHTTPHeaderField: field) }
 
             let result: (data: Data, response: HTTPURLResponse)
             do {
@@ -66,6 +68,14 @@ struct OpenSharePublicPageFetcher: Sendable {
                 guard let location = result.response.value(forHTTPHeaderField: "Location"),
                       let next = URL(string: location, relativeTo: current)?.absoluteURL
                 else { throw OpenShareError.network("The page was redirected nowhere.") }
+                if next.host?.lowercased() != current.host?.lowercased()
+                    || next.scheme?.lowercased() != current.scheme?.lowercased()
+                    || next.port != current.port {
+                    activeHeaders = activeHeaders.filter { $0.key.caseInsensitiveCompare("Authorization") != .orderedSame }
+                }
+                if result.response.statusCode == 301 || result.response.statusCode == 302 || result.response.statusCode == 303 {
+                    activeBody = nil
+                }
                 current = next
             case 401, 403:
                 throw OpenShareError.privateOrInaccessible("This playlist")
