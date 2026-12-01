@@ -156,17 +156,23 @@ final class StageAudioUnit: AUAudioUnit {
                 let source = list[min(i, list.count - 1)]
                 if output[i].mData == nil {
                     output[i].mData = source.mData
-                } else if let destination = output[i].mData, let data = source.mData, destination != data {
-                    memcpy(destination, data, Int(min(output[i].mDataByteSize, source.mDataByteSize)))
+                    output[i].mDataByteSize = byteSize
+                } else {
+                    if let destination = output[i].mData, let data = source.mData, destination != data {
+                        memcpy(destination, data, Int(min(output[i].mDataByteSize, source.mDataByteSize)))
+                    }
+                    output[i].mDataByteSize = min(output[i].mDataByteSize, byteSize)
                 }
-                output[i].mDataByteSize = min(output[i].mDataByteSize, byteSize)
             }
             guard state.processes, output.count > 0, let left = output[0].mData else { return noErr }
+            let availableFrames = Int(output[0].mDataByteSize) / MemoryLayout<Float>.size
+            let renderFrames = min(Int(frameCount), availableFrames)
+            guard renderFrames > 0 else { return noErr }
             let right = output.count > 1 ? output[1].mData : nil
             relay.render(
                 left: left.assumingMemoryBound(to: Float.self),
                 right: right?.assumingMemoryBound(to: Float.self),
-                frames: Int(frameCount)
+                frames: renderFrames
             )
             return noErr
         }

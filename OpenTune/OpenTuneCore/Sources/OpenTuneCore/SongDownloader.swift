@@ -384,12 +384,15 @@ public enum SongDownloader {
             func adoptFreshStream(_ fresh: Innertube.Stream) throws {
                 guard !fresh.isHLS else { throw Failure.notAFile }
                 let freshTotal = resolvedContentLength(for: fresh)
-                if let freshTotal, let existingTotal = total, freshTotal != existingTotal {
+                let streamChanged = fresh.mimeType != stream.mimeType
+                    || freshTotal == nil
+                    || (freshTotal != nil && total != nil && freshTotal != total)
+                if written > 0, streamChanged {
                     try handle.truncate(atOffset: 0)
                     try handle.seek(toOffset: 0)
                     written = 0
                     total = freshTotal
-                } else if let freshTotal {
+                } else if freshTotal != nil || written == 0 {
                     total = freshTotal
                 }
                 stream = fresh
@@ -410,6 +413,7 @@ public enum SongDownloader {
                         try await adoptFreshStream(resolveFreshStream())
                         continue
                     } catch let error as Failure where error.isRangeNotSatisfiable {
+                        guard written > 0 else { throw error }
                         try handle.truncate(atOffset: 0)
                         try handle.seek(toOffset: 0)
                         written = 0

@@ -33,6 +33,7 @@ struct CreatePlaylistView: View {
     @State private var searching = false
     @State private var customArtworkData: Data?
     @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
     @State private var showImagePlayground = false
     @State private var isEditingSelection = false
     @State private var errorMessage: String?
@@ -104,6 +105,7 @@ struct CreatePlaylistView: View {
                     photoItem = nil
                 }
             }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .imagePlaygroundSheet(isPresented: $showImagePlayground) { url in
                 if let data = try? Data(contentsOf: url), let normalized = normalizedCoverJPEG(data) {
                     customArtworkData = normalized
@@ -145,8 +147,8 @@ struct CreatePlaylistView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.subtle)
             } else {
-                ForEach(selected) { song in
-                    songRow(song) { EmptyView() }
+                ForEach(selected.indexed) { entry in
+                    songRow(entry.song) { EmptyView() }
                 }
                 .onDelete { offsets in selected.remove(atOffsets: offsets) }
                 .onMove { from, to in selected.move(fromOffsets: from, toOffset: to) }
@@ -218,8 +220,8 @@ struct CreatePlaylistView: View {
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.subtle)
                 } else {
-                    ForEach(recommendations) { song in
-                        recommendationRow(song, added: selectedIds.contains(song.videoId))
+                    ForEach(recommendations.indexed) { entry in
+                        recommendationRow(entry.song, added: selectedIds.contains(entry.song.videoId))
                     }
                     if recommendations.contains(where: { !selectedIds.contains($0.videoId) }) {
                         Button {
@@ -275,8 +277,8 @@ struct CreatePlaylistView: View {
                     .accessibilityLabel("Clear search")
                 }
             }
-            ForEach(searchResults) { song in
-                recommendationRow(song, added: selectedIds.contains(song.videoId))
+            ForEach(searchResults.indexed) { entry in
+                recommendationRow(entry.song, added: selectedIds.contains(entry.song.videoId))
             }
         } header: {
             Text("Search")
@@ -290,7 +292,9 @@ struct CreatePlaylistView: View {
                 .shadow(color: .black.opacity(0.2), radius: 14, y: 8)
                 .overlay(alignment: .bottomTrailing) {
                     Menu {
-                        PhotosPicker(selection: $photoItem, matching: .images) {
+                        Button {
+                            showPhotoPicker = true
+                        } label: {
                             Label("Choose from Photos", systemImage: "photo.on.rectangle")
                         }
                         if supportsImagePlayground {

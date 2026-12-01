@@ -551,8 +551,8 @@ final class Library: ObservableObject {
         store.loadSession()
     }
 
-    func exportBackup() -> Data {
-        store.exportBackup()
+    func exportBackup() throws -> Data {
+        try store.exportBackup()
     }
 
     func importBackup(_ data: Data) throws {

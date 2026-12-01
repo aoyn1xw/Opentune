@@ -599,6 +599,7 @@ package actor TransferEngine {
                 while inFlight < options.maxConcurrentSearches, pendingCursor < pendingTargets.count { addNext() }
             }
         }
+        acceptsRequeue = false
         while let task = commitTask { await task.value }
         if let fatalError { throw fatalError }
     }

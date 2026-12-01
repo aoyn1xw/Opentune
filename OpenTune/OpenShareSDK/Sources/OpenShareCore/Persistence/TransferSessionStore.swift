@@ -168,13 +168,26 @@ package actor TransferSessionStore {
     }
 
     package func delete(_ id: String) {
+        deleteSessionFiles(id, includeHistoryAndDocument: true)
+    }
+
+    private func deleteSessionFiles(_ id: String, includeHistoryAndDocument: Bool) {
         closeJournal(for: id)
         let manager = FileManager.default
         if let loaded = load(id)?.session {
-            if let name = loaded.documentFileName, let url = storage.documentURL(fileName: name) { try? manager.removeItem(at: url) }
-            if case let .custom(fileName) = loaded.artworkSelection, let url = storage.artworkURL(fileName: fileName) { try? manager.removeItem(at: url) }
+            if includeHistoryAndDocument, let name = loaded.documentFileName, let url = storage.documentURL(fileName: name) {
+                try? manager.removeItem(at: url)
+            }
+            if case let .custom(fileName) = loaded.artworkSelection, let url = storage.artworkURL(fileName: fileName) {
+                try? manager.removeItem(at: url)
+            }
         }
-        for url in [checkpointURL(id), journalURL(id), historyURL(id), storage.documentURL(fileName: "\(id).openshare")] {
+        var urls = [checkpointURL(id), journalURL(id)]
+        if includeHistoryAndDocument {
+            urls.append(historyURL(id))
+            urls.append(storage.documentURL(fileName: "\(id).openshare"))
+        }
+        for url in urls {
             if let url { try? manager.removeItem(at: url) }
         }
     }
@@ -215,7 +228,7 @@ package actor TransferSessionStore {
         let terminal = allSessions().filter(\.status.isTerminal)
         guard terminal.count > OpenShareLimits.maxStoredTerminalSessions else { return }
         for old in terminal.dropFirst(OpenShareLimits.maxStoredTerminalSessions) {
-            delete(old.id)
+            deleteSessionFiles(old.id, includeHistoryAndDocument: false)
         }
     }
 
