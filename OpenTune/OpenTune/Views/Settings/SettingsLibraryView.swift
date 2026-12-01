@@ -9,6 +9,7 @@ struct LibrarySettingsView: View {
     @AppStorage("discovery.personalizationEnabled") private var personalizationEnabled = true
 
     @State private var exportURL: URL?
+    @State private var errorMessage: String?
     @State private var confirmResetProfile = false
 
     private var appleIntelligenceAvailable: Bool {
@@ -70,6 +71,14 @@ struct LibrarySettingsView: View {
         }
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Couldn't Export Backup", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
         .sheet(item: Binding(
             get: { exportURL.map { SettingsExportFile(url: $0) } },
             set: { if $0 == nil { exportURL = nil } }
@@ -86,11 +95,16 @@ struct LibrarySettingsView: View {
     }
 
     private func exportLibraryBackup() {
-        let data = library.exportBackup()
-        let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try? data.write(to: url, options: .atomic)
-        exportURL = url
+        exportURL = nil
+        do {
+            let data = try library.exportBackup()
+            let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
 

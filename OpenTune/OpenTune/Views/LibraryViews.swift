@@ -245,9 +245,15 @@ struct LibraryView: View {
             contentType: .json,
             defaultFilename: "OpenTune-Library-Backup"
         ) { result in
-            if case .success = result {
+            switch result {
+            case .success:
                 Haptics.notification(.success)
                 statusBanner = "Library backup exported."
+            case .failure(let error):
+                statusBanner = nil
+                if (error as? CocoaError)?.code != .userCancelled {
+                    errorMessage = "Couldn't export backup: \(error.localizedDescription)"
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -341,8 +347,13 @@ struct LibraryView: View {
                 Divider()
 
                 Button {
-                    backupDocument = LibraryBackupDocument(data: library.exportBackup())
-                    showBackupExporter = true
+                    statusBanner = nil
+                    do {
+                        backupDocument = LibraryBackupDocument(data: try library.exportBackup())
+                        showBackupExporter = true
+                    } catch {
+                        errorMessage = "Couldn't export backup: \(error.localizedDescription)"
+                    }
                 } label: {
                     Label("Export Backup", systemImage: "square.and.arrow.up")
                 }
@@ -1925,6 +1936,7 @@ struct ImportedListView: View {
     }
 
     private func handleBackupImport(_ result: Result<[URL], Error>) {
+        statusBanner = nil
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }

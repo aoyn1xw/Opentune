@@ -11,6 +11,7 @@ struct TransferExportView: View {
 
     @State private var showBackupExporter = false
     @State private var backupDocument = LibraryBackupDocument(data: Data())
+    @State private var errorMessage: String?
 
     var body: some View {
         OpenShareExportView(configuration: openShare.configuration, preselectedPlaylistIDs: preselected)
@@ -23,8 +24,12 @@ struct TransferExportView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button {
-                            backupDocument = LibraryBackupDocument(data: library.exportBackup())
-                            showBackupExporter = true
+                            do {
+                                backupDocument = LibraryBackupDocument(data: try library.exportBackup())
+                                showBackupExporter = true
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
                         } label: {
                             Label("Back Up Entire Library", systemImage: "externaldrive")
                         }
@@ -39,7 +44,22 @@ struct TransferExportView: View {
                 contentType: .json,
                 defaultFilename: "OpenTune-Library-Backup"
             ) { result in
-                if case .success = result { Haptics.notification(.success) }
+                switch result {
+                case .success:
+                    Haptics.notification(.success)
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+            .alert("Couldn't Export Backup", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
             }
     }
 }

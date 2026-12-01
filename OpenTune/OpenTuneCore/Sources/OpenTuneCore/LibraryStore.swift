@@ -863,19 +863,29 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    public func exportBackup() -> Data {
-        queue.sync {
+    public func exportBackup() throws -> Data {
+        try queue.sync {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            return (try? encoder.encode(doc)) ?? Data()
+            return try encoder.encode(doc)
         }
     }
 
     public func importBackup(_ data: Data) throws {
         let decoded = try JSONDecoder().decode(Document.self, from: data)
-        queue.sync {
+        try queue.sync {
+            do {
+                try writeDocumentLocked(decoded)
+            } catch {
+                _lastSaveError = error
+                throw error
+            }
+            // Commit the restored state only after its atomic write succeeds.
             doc = decoded
-            save()
+            pendingSaveWorkItem?.cancel()
+            pendingSaveWorkItem = nil
+            isDirty = false
+            _lastSaveError = nil
         }
     }
 
@@ -1015,13 +1025,8 @@ public final class LibraryStore: @unchecked Sendable {
 
     @discardableResult
     private func saveLocked() -> Bool {
-        if libraryLoadFailed, corruptLibraryBackupURL == nil {
-            _lastSaveError = NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library file couldn't be read, and its backup couldn't be written, so nothing was saved."])
-            return false
-        }
         do {
-            let data = try JSONEncoder().encode(doc)
-            try data.write(to: file, options: .atomic)
+            try writeDocumentLocked(doc)
             isDirty = false
             _lastSaveError = nil
             return true
@@ -1029,5 +1034,13 @@ public final class LibraryStore: @unchecked Sendable {
             _lastSaveError = error
             return false
         }
+    }
+
+    private func writeDocumentLocked(_ document: Document) throws {
+        if libraryLoadFailed, corruptLibraryBackupURL == nil {
+            throw NSError(domain: "LibraryStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "The library file couldn't be read, and its backup couldn't be written, so nothing was saved."])
+        }
+        let data = try JSONEncoder().encode(document)
+        try data.write(to: file, options: .atomic)
     }
 }
