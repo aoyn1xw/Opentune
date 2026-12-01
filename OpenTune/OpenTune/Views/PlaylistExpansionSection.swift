@@ -20,45 +20,74 @@ struct PlaylistExpansionSection: View {
                     .prefix(PlaylistSuggestionStore.pageSize)
             )
             let loading = suggestions.isLoading(playlistId)
-            Section {
+            VStack(alignment: .leading, spacing: AppSpacing.sm) {
+                header(playlist, visible: visible, loading: loading)
+
                 if visible.isEmpty {
                     if loading {
                         ProgressView()
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, AppSpacing.sm)
                     } else {
                         Text("No recommendations for this playlist right now.")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.subtle)
                     }
                 } else {
-                    ForEach(visible) { song in
-                        row(song, in: playlist)
-                    }
-                    Button {
-                        refresh(visible)
-                    } label: {
-                        HStack(spacing: AppSpacing.xs) {
-                            if loading {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            Text("Refresh recommendations")
+                    VStack(spacing: AppSpacing.sm) {
+                        ForEach(visible) { song in
+                            row(song, in: playlist)
                         }
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.textAccent)
-                    .disabled(loading)
                 }
-            } header: {
-                Text("Add to \(playlist.name)")
             }
+            .padding(AppSpacing.md)
+            .intelligenceCard()
             .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: AppSpacing.md, leading: AppSpacing.md, bottom: AppSpacing.md, trailing: AppSpacing.md))
             .task(id: playlistId) {
                 if suggestions.candidates(for: playlist, excluding: dismissedIds).count < PlaylistSuggestionStore.pageSize {
                     await suggestions.generate(for: playlistId, merge: .append)
                 }
             }
+        }
+    }
+
+    private func header(_ playlist: LocalPlaylist, visible: [Song], loading: Bool) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            IntelligenceSymbol(size: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Add to \(playlist.name)")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.primaryText)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Picked from what's already in this playlist")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.subtle)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                refresh(visible)
+            } label: {
+                Group {
+                    if loading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(AppTheme.primaryText)
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .background(Color.primary.opacity(0.07), in: Circle())
+            .disabled(loading || visible.isEmpty)
+            .accessibilityLabel("Refresh recommendations")
         }
     }
 

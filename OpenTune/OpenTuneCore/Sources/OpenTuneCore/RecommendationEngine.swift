@@ -85,6 +85,13 @@ public struct IntelligentMix: Codable, Identifiable, Hashable, Sendable {
 public protocol RecommendationCatalogSource: Sendable {
     func radio(after song: Song) async throws -> [Song]
     func searchSongs(_ query: String) async throws -> [Song]
+    func searchSongCatalog(_ query: String) async throws -> [Song]
+}
+
+public extension RecommendationCatalogSource {
+    func searchSongCatalog(_ query: String) async throws -> [Song] {
+        try await searchSongs(query)
+    }
 }
 
 public struct InnertubeRecommendationSource: RecommendationCatalogSource {
@@ -96,6 +103,15 @@ public struct InnertubeRecommendationSource: RecommendationCatalogSource {
 
     public func searchSongs(_ query: String) async throws -> [Song] {
         try await MusicCatalogSearch.shared.songs(query)
+    }
+
+    public func searchSongCatalog(_ query: String) async throws -> [Song] {
+        if let page = try? await MusicCatalogSearch.shared.page(query, params: MusicCatalogSearch.songsParams) {
+            let songs = MusicCatalogSearch.songs(from: page.results)
+            if !songs.isEmpty { return songs }
+        }
+        try Task.checkCancellation()
+        return try await searchSongs(query)
     }
 }
 
@@ -675,7 +691,8 @@ public enum RecommendationEngine {
     ) async -> (mixes: [IntelligentMix], freshRecommendations: [Song]) {
         let profile = buildTasteProfile(from: store, now: now)
         let pool = await fetchFreshCandidates(for: profile, source: source)
-        let freshAll = pool.rankedAll
+        let memory = await MusicMemoryStore.shared.snapshot()
+        let freshAll = personalize(pool.rankedAll, memory: memory, now: now)
 
         var personalized: [IntelligentMix] = []
         var usedTypes = Set<IntelligentMixType>()
@@ -765,5 +782,20 @@ public enum RecommendationEngine {
         }
 
         return (personalized, Array(freshAll.prefix(limitPerMix)))
+    }
+
+    public static func personalize(_ songs: [Song], memory: MusicMemorySnapshot, now: Date = Date()) -> [Song] {
+        guard memory.isEnabled, !memory.isEmpty else { return songs }
+        var buckets: [(song: Song, bucket: Int, order: Int)] = []
+        buckets.reserveCapacity(songs.count)
+        for (order, song) in songs.enumerated() {
+            if let track = memory.tracks[song.videoId], track.feedback < 0 { continue }
+            if (memory.artistAffinity[MusicMemorySnapshot.artistKey(for: song)] ?? 0) <= -0.6 { continue }
+            buckets.append((song, Int((memory.preference(for: song, now: now) * 5).rounded()), order))
+        }
+        buckets.sort { (lhs: (song: Song, bucket: Int, order: Int), rhs: (song: Song, bucket: Int, order: Int)) -> Bool in
+            lhs.bucket == rhs.bucket ? lhs.order < rhs.order : lhs.bucket > rhs.bucket
+        }
+        return buckets.map(\.song)
     }
 }

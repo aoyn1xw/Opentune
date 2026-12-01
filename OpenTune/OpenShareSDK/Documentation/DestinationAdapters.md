@@ -519,3 +519,42 @@ playlist was created, and `onOpenPlaylist` to post OpenTune's own "open playlist
 The entry points are buttons labelled "Transfer Playlists with Open Share" in the library views
 and in Settings, each calling `openShare.present()`. Settings also links to
 `OpenShareHistoryView(configuration: openShare.configuration)`.
+
+## Playlist library capability
+
+Export, Sync and Merge need to read and update playlists that already exist in the host library.
+That is a separate, optional protocol, so existing adapters keep compiling:
+
+```swift
+public protocol OpenSharePlaylistLibrary: OpenShareDestination {
+    func libraryPlaylists() async throws -> [OpenShareLibraryPlaylist]
+    func libraryPlaylist(id: String) async throws -> OpenShareLibraryPlaylistContents
+    func replaceTracks(inPlaylist playlistID: String, with tracks: [OpenShareCatalogTrack]) async throws
+    func updatePlaylist(id: String, _ update: OpenSharePlaylistUpdate) async throws
+}
+```
+
+| Requirement | Used by | Notes |
+| --- | --- | --- |
+| `libraryPlaylists()` | Export, Sync, Merge | Id, name, description, track count and an artwork reference (an `https` URL) for each playlist. |
+| `libraryPlaylist(id:)` | Export, Sync, Merge | `playlist.tracks` and `catalogTracks` must have the same count and order. Give every track a unique `id` per occurrence so duplicates survive, and fill in identifiers, durations, artwork references and source metadata where known. `catalogTracks[i]` is the track the host would accept back in `insert` or `replaceTracks`. Never include file paths or audio. |
+| `replaceTracks(inPlaylist:with:)` | Sync | Replace the whole track list in **one write**: either all of it is stored or the playlist is unchanged. The default implementation throws `unsupportedOperation`; Sync then only supports plans that add songs without removing or reordering, using `insert`. |
+| `updatePlaylist(id:_:)` | Sync | Rename, set the description (`updatesDescription`), set the cover. The default throws `unsupportedOperation`. |
+
+`OpenShareDestination.playlistLibrary` returns the adapter as a library when it adopts the
+protocol; `requirePlaylistLibrary()` throws `unsupportedOperation` otherwise.
+
+Creating a playlist with artwork is already part of `OpenShareDestination.createPlaylist(_:)`
+(`OpenSharePlaylistCreationRequest.artwork`); Merge uses it with `OpenSharePlaylistArtwork.custom(_:)`.
+
+Sync relies on two existing capabilities: `.rollback` (restore the previous contents with a second
+`replaceTracks` when the read-back does not match) and `.duplicateTracks` (whether the same song
+may appear twice).
+
+### OpenTune
+
+`OpenTuneDestinationAdapter` adopts `OpenSharePlaylistLibrary`: `libraryPlaylists()` and
+`libraryPlaylist(id:)` read `Library.playlists` on the main actor and build the Open Share models
+off it; `replaceTracks` calls `Library.setSongs(_:forPlaylist:)` once and then confirms the
+persisted order with `LibraryStore.persistedSongIDs`; `updatePlaylist` maps to
+`renamePlaylist`, `setPlaylistDescription` and `setPlaylistArtwork`.

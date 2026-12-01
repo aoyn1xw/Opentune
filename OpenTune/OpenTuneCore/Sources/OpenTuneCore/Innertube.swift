@@ -17,6 +17,13 @@ public actor Innertube {
         var deviceModel: String?
         var androidSdkVersion: Int?
 
+        var tag: String { "\(name)/\(version)" }
+
+        static let visionOS = PlayerClient(
+            name: "VISIONOS", version: "1.02", id: "101",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            osName: "visionOS", osVersion: "26.5.23O471", deviceMake: "Apple", deviceModel: "RealityDevice17,1"
+        )
         static let iosLegacy = PlayerClient(
             name: "IOS", version: "20.10.4", id: "5",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
@@ -54,6 +61,8 @@ public actor Innertube {
         public let durationMs: Int64?
         public var contentLength: Int64? = nil
         public let resolvedAt: Date
+        public var clientName: String? = nil
+        public var servesWholeFile: Bool = false
 
         public init(
             url: URL,
@@ -126,12 +135,14 @@ public actor Innertube {
     static let musicBase = "https://music.youtube.com/youtubei/v1"
     static let youtubeBase = "https://www.youtube.com/youtubei/v1"
 
-    private static let allPlayerClients: [PlayerClient] = [.iosRecent, .ios, .iosLegacy, .androidVR, .android]
+    private static let allPlayerClients: [PlayerClient] = [.visionOS, .iosRecent, .ios, .iosLegacy, .androidVR, .android]
+    private static let restrictedClientCooldown: TimeInterval = 1_800
     private static let streamRequests = AsyncRequestDeduplicator<String, Stream>()
 
     private let session: URLSession
     private var visitorData: String?
     private var preferredClientIndex = 0
+    private var restrictedClients: [String: Date] = [:]
     private var streamCache: [String: Stream] = [:]
     private var streamOrder: [String] = []
     private static let maxCachedStreams = 48
@@ -152,6 +163,21 @@ public actor Innertube {
     public func invalidateStream(_ videoId: String) {
         streamCache.removeValue(forKey: videoId)
         streamOrder.removeAll { $0 == videoId }
+    }
+
+    public func reportStreamBlocked(_ videoId: String) {
+        if let stream = streamCache[videoId], !stream.isHLS, !stream.servesWholeFile, stream.isUsable(),
+           let client = stream.clientName {
+            restrictedClients[client] = Date().addingTimeInterval(Self.restrictedClientCooldown)
+        }
+        invalidateStream(videoId)
+    }
+
+    private func isRestricted(_ client: PlayerClient, at now: Date = Date()) -> Bool {
+        guard let until = restrictedClients[client.tag] else { return false }
+        if until > now { return true }
+        restrictedClients[client.tag] = nil
+        return false
     }
 
     public func clearStreamCache() {
@@ -225,14 +251,18 @@ public actor Innertube {
     }
 
     private func resolveStream(_ videoId: String, preferDirectFile: Bool) async throws -> Stream {
+        await ensureVisitorData()
         let clients = Self.allPlayerClients
         let startIdx = min(max(0, preferredClientIndex), max(0, clients.count - 1))
         var orderedIndices = [startIdx]
         for idx in clients.indices where idx != startIdx {
             orderedIndices.append(idx)
         }
+        let open = orderedIndices.filter { !isRestricted(clients[$0]) }
+        orderedIndices = open + orderedIndices.filter { !open.contains($0) }
 
         var fallbackHLS: Stream?
+        var fallbackPartial: Stream?
         var lastError: Error = Failure.noStream
         for (attemptOffset, clientIdx) in orderedIndices.enumerated() {
             if attemptOffset > 0 {
@@ -246,10 +276,23 @@ public actor Innertube {
                 if let status, status != "OK" {
                     throw Failure.unplayable(response.o("playabilityStatus").s("reason") ?? status)
                 }
-                if let picked = Self.pickStream(response, client: client) {
-                    if preferDirectFile && picked.isHLS {
-                        if fallbackHLS == nil { fallbackHLS = picked }
-                        continue
+                if var picked = Self.pickStream(response, client: client) {
+                    if picked.isHLS {
+                        if preferDirectFile {
+                            if fallbackHLS == nil { fallbackHLS = picked }
+                            continue
+                        }
+                    } else {
+                        let whole = await servesWholeFile(picked)
+                        if whole == false {
+                            restrictedClients[client.tag] = Date().addingTimeInterval(Self.restrictedClientCooldown)
+                            if fallbackPartial == nil { fallbackPartial = picked }
+                            if fallbackHLS == nil, let hls = Self.pickHLS(response, client: client) { fallbackHLS = hls }
+                            lastError = Failure.badResponse(403)
+                            continue
+                        }
+                        picked.servesWholeFile = whole == true
+                        restrictedClients[client.tag] = nil
                     }
                     preferredClientIndex = clientIdx
                     rememberStream(picked, for: videoId)
@@ -263,11 +306,42 @@ public actor Innertube {
                 lastError = error
             }
         }
-        if let fallbackHLS {
-            rememberStream(fallbackHLS, for: videoId)
-            return fallbackHLS
+        if preferDirectFile {
+            if fallbackPartial != nil { throw Failure.badResponse(403) }
+            if let fallbackHLS {
+                rememberStream(fallbackHLS, for: videoId)
+                return fallbackHLS
+            }
+        } else if let fallback = fallbackHLS ?? fallbackPartial {
+            rememberStream(fallback, for: videoId)
+            return fallback
         }
         throw lastError
+    }
+
+    private func servesWholeFile(_ stream: Stream) async -> Bool? {
+        guard !stream.isHLS, let length = stream.contentLength, length > 4 else { return nil }
+        var request = URLRequest(url: stream.url, timeoutInterval: 6)
+        for (key, value) in stream.headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.setValue("bytes=\(length - 2)-\(length - 1)", forHTTPHeaderField: "Range")
+        guard let (_, response) = try? await OpenTuneNetwork.mediaSession.data(for: request),
+              let code = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        if code == 403 || code == 410 { return false }
+        return (200..<300).contains(code) ? true : nil
+    }
+
+    private func ensureVisitorData() async {
+        guard visitorData == nil else { return }
+        let body: [String: Any] = ["context": ["client": ["clientName": "WEB_REMIX", "clientVersion": Self.webRemixVersion, "hl": language, "gl": region]]]
+        let headers = [
+            "Origin": "https://music.youtube.com",
+            "Referer": "https://music.youtube.com/",
+            "User-Agent": Self.webUserAgent,
+            "X-YouTube-Client-Name": "67",
+            "X-YouTube-Client-Version": Self.webRemixVersion,
+        ]
+        guard let json = try? await post("\(Self.musicBase)/visitor_id", body: body, headers: headers, query: [:], timeout: 6, interactive: true, retry: .quick) else { return }
+        if visitorData == nil { visitorData = json.o("responseContext").s("visitorData") }
     }
 
     static func pickStream(_ response: JSON, client: PlayerClient) -> Stream? {
@@ -283,14 +357,24 @@ public actor Innertube {
         let pool = mp4Audio.isEmpty ? audio : mp4Audio
         if let best = pool.max(by: { ($0["bitrate"]?.doubleValue ?? 0) < ($1["bitrate"]?.doubleValue ?? 0) }),
            let s = Optional(best).s("url"), let url = URL(string: s) {
-            return Stream(url: url, headers: headers, isHLS: false, mimeType: Optional(best).s("mimeType"),
-                          bitrate: best["bitrate"]?.doubleValue.map { Int($0) }, loudnessDb: loudness, durationMs: durationMs,
-                          contentLength: Optional(best).s("contentLength").flatMap { Int64($0) })
+            var stream = Stream(url: url, headers: headers, isHLS: false, mimeType: Optional(best).s("mimeType"),
+                                bitrate: best["bitrate"]?.doubleValue.map { Int($0) }, loudnessDb: loudness, durationMs: durationMs,
+                                contentLength: Optional(best).s("contentLength").flatMap { Int64($0) })
+            stream.clientName = client.tag
+            return stream
         }
-        if let hls = data.s("hlsManifestUrl"), let url = URL(string: hls) {
-            return Stream(url: url, headers: headers, isHLS: true, mimeType: "application/x-mpegURL", bitrate: nil, loudnessDb: loudness, durationMs: durationMs)
-        }
-        return nil
+        return pickHLS(response, client: client)
+    }
+
+    static func pickHLS(_ response: JSON, client: PlayerClient) -> Stream? {
+        let data = response.o("streamingData")
+        guard let hls = data.s("hlsManifestUrl"), let url = URL(string: hls) else { return nil }
+        let loudness = response.o("playerConfig").o("audioConfig")?["loudnessDb"]?.doubleValue
+        let durationMs = response.o("videoDetails").s("lengthSeconds").flatMap { Int64($0) }.map { $0 * 1000 }
+        var stream = Stream(url: url, headers: ["User-Agent": client.userAgent], isHLS: true, mimeType: "application/x-mpegURL",
+                            bitrate: nil, loudnessDb: loudness, durationMs: durationMs)
+        stream.clientName = client.tag
+        return stream
     }
 
     private func postMusic(

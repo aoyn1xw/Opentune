@@ -177,3 +177,16 @@ let options = OpenShareTransferOptions(matchingPolicy: policy)
 
 Tightening the thresholds lowers tiers; it never invents a match the rules did not allow.
 Loosening them raises nothing above what the rules allow either — the rules are the ceiling.
+
+## The policy in Sync and Merge
+
+Sync and Merge use the same engine and the same `OpenShareMatchingPolicy`
+(`OpenShareConfiguration.options.matchingPolicy`):
+
+- New source songs found by a sync and songs from playlist links in a merge are searched and
+  classified by `OpenShareMatchingEngine` exactly like songs in a transfer. Only accepted matches
+  (`exact`, and `highConfidence` when `acceptsHighConfidence` is on) are written.
+- When a playlist is linked manually, existing songs are mapped to source songs with
+  `OpenShareTrackVerificationEngine.verify(_:candidates:)` under the same policy.
+- Duplicate detection in a merge reads the scorer's evidence rather than its score; see
+  [Merge](Merge.md#identity-rules).

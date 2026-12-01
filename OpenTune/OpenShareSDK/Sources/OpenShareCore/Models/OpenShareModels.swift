@@ -27,6 +27,8 @@ public struct OpenShareProviderID: RawRepresentable, Codable, Hashable, Sendable
         case .spotify: return "Spotify"
         case .appleMusic: return "Apple Music"
         case .file: return "File"
+        case .merge: return "Merged Playlists"
+        case .library: return "Library"
         default: return rawValue
         }
     }

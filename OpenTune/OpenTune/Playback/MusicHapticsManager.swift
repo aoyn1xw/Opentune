@@ -19,6 +19,26 @@ public enum MusicHapticsUnavailableReason: String, Sendable {
     case noHapticTrackForRecording
     case noLocalAudio
     case backgrounded
+    case preparing
+    case streamingOnCellular
+    case analysisFailed
+    case nothingPlaying
+}
+
+public enum MusicHapticsStrength: String, CaseIterable, Identifiable, Sendable {
+    case light
+    case medium
+    case strong
+
+    public var id: String { rawValue }
+
+    var scale: Float {
+        switch self {
+        case .light: return 0.55
+        case .medium: return 0.8
+        case .strong: return 1
+        }
+    }
 }
 
 @MainActor
@@ -26,17 +46,41 @@ public final class MusicHapticsManager: ObservableObject {
 
     public static let systemEnabledKey = "haptics.music.enabled"
     public static let audioReactiveEnabledKey = "haptics.audioReactive.enabled"
+    public static let streamedSongsKey = "haptics.audioReactive.streamedSongs"
+    public static let strengthKey = "haptics.audioReactive.strength"
 
     @Published public private(set) var isSupported: Bool
     @Published public var isEnabled: Bool {
-        didSet { UserDefaults.standard.set(isEnabled, forKey: Self.systemEnabledKey) }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            UserDefaults.standard.set(isEnabled, forKey: Self.systemEnabledKey)
+            trackDidChange()
+        }
     }
     @Published public private(set) var systemSettingOn: Bool
     @Published public private(set) var currentTrackHasISRC: Bool = false
     @Published public private(set) var systemHapticTrackAvailable: Bool?
     @Published public private(set) var isSystemHapticTrackPlaying: Bool = false
     @Published public var isAudioReactiveEnabled: Bool {
-        didSet { UserDefaults.standard.set(isAudioReactiveEnabled, forKey: Self.audioReactiveEnabledKey) }
+        didSet {
+            guard isAudioReactiveEnabled != oldValue else { return }
+            UserDefaults.standard.set(isAudioReactiveEnabled, forKey: Self.audioReactiveEnabledKey)
+            reevaluate()
+        }
+    }
+    @Published public var analyzesStreamedSongs: Bool {
+        didSet {
+            guard analyzesStreamedSongs != oldValue else { return }
+            UserDefaults.standard.set(analyzesStreamedSongs, forKey: Self.streamedSongsKey)
+            timelineFailure = nil
+            reevaluate()
+        }
+    }
+    @Published public var strength: MusicHapticsStrength {
+        didSet {
+            UserDefaults.standard.set(strength.rawValue, forKey: Self.strengthKey)
+            timelinePlayer.strength = strength.scale
+        }
     }
     @Published public private(set) var isAudioReactiveActive: Bool = false
     @Published public private(set) var activeMode: MusicHapticsMode = .none
@@ -51,22 +95,53 @@ public final class MusicHapticsManager: ObservableObject {
 
     private var availabilityCache: [String: Bool] = [:]
     private var pendingAvailabilityISRC: String?
+    private var isrcTask: Task<Void, Never>?
+    private var isrcLookupPending = false
+    private var trackedVideoId: String?
 
-    private var fallback: AudioReactiveHaptics?
+    private let timelinePlayer: HapticTimelinePlayer
+    private var timelineTask: Task<Void, Never>?
+    private var timelineVideoId: String?
+    private var timeline: [HapticEvent]?
+    private var timelineFailure: MusicHapticsUnavailableReason?
 
     init(player: Player, library: Library) {
         self.player = player
         self.library = library
+        let defaults = UserDefaults.standard
         self.isSupported = CHHapticEngine.capabilitiesForHardware().supportsHaptics
-        self.isEnabled = UserDefaults.standard.object(forKey: Self.systemEnabledKey) as? Bool ?? true
-        self.isAudioReactiveEnabled = UserDefaults.standard.object(forKey: Self.audioReactiveEnabledKey) as? Bool ?? false
+        self.isEnabled = defaults.object(forKey: Self.systemEnabledKey) as? Bool ?? true
+        self.isAudioReactiveEnabled = defaults.object(forKey: Self.audioReactiveEnabledKey) as? Bool ?? true
+        self.analyzesStreamedSongs = defaults.object(forKey: Self.streamedSongsKey) as? Bool ?? true
+        let savedStrength = defaults.string(forKey: Self.strengthKey).flatMap(MusicHapticsStrength.init(rawValue:)) ?? .strong
+        self.strength = savedStrength
         self.systemSettingOn = MAMusicHapticsManager.shared.isActive
+        self.timelinePlayer = HapticTimelinePlayer(
+            positionProvider: { [weak player] in player?.precisePosition ?? 0 },
+            rateProvider: { [weak player] in player?.speed ?? 1 }
+        )
+        timelinePlayer.strength = savedStrength.scale
 
         player.$isPlaying
+            .removeDuplicates()
             .sink { [weak self] _ in Task { @MainActor in self?.reevaluate() } }
             .store(in: &cancellables)
         player.$queueState
+            .map { $0.current?.videoId }
+            .removeDuplicates()
             .sink { [weak self] _ in Task { @MainActor in self?.trackDidChange() } }
+            .store(in: &cancellables)
+        library.$downloads
+            .map { Set($0.map(\.song.videoId)) }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.timeline == nil else { return }
+                    self.timelineFailure = nil
+                    self.reevaluate()
+                }
+            }
             .store(in: &cancellables)
 
         notificationTokens.append(
@@ -118,26 +193,61 @@ public final class MusicHapticsManager: ObservableObject {
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
-        fallback?.stop()
+        isrcTask?.cancel()
+        timelineTask?.cancel()
+        timelinePlayer.stop()
         cancellables.removeAll()
     }
 
+    private var usesSystemHaptics: Bool { isSupported && isEnabled && systemSettingOn }
+
     private func trackDidChange() {
-        let isrc = player.currentSongISRC
-        currentTrackHasISRC = isrc != nil
+        let song = player.current
+        trackedVideoId = song?.videoId
+        isrcTask?.cancel()
+        isrcTask = nil
+        isrcLookupPending = false
+        pendingAvailabilityISRC = nil
+        currentTrackHasISRC = false
         systemHapticTrackAvailable = nil
         isSystemHapticTrackPlaying = false
+        if timelineVideoId != song?.videoId {
+            timelineTask?.cancel()
+            timelineTask = nil
+            timeline = nil
+            timelineFailure = nil
+            timelineVideoId = song?.videoId
+        }
         stopFallback()
 
-        if let isrc, let videoId = player.current?.videoId {
-            if let cached = availabilityCache[videoId] {
-                systemHapticTrackAvailable = cached
-            } else {
-                pendingAvailabilityISRC = isrc
-                MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: isrc) { [weak self] available in
-                    Task { @MainActor in self?.availabilityDidReturn(isrc: isrc, available: available) }
-                }
+        if let song, usesSystemHaptics, !song.isLocalTrack {
+            isrcLookupPending = true
+            let videoId = song.videoId
+            isrcTask = Task { [weak self] in
+                let isrc = await ISRCResolver.shared.isrc(for: song)
+                guard !Task.isCancelled, let self, self.trackedVideoId == videoId else { return }
+                self.isrcDidResolve(isrc, videoId: videoId)
             }
+        }
+        reevaluate()
+    }
+
+    private func isrcDidResolve(_ isrc: String?, videoId: String) {
+        isrcLookupPending = false
+        currentTrackHasISRC = isrc != nil
+        player.setISRC(isrc, for: videoId)
+        guard let isrc else {
+            reevaluate()
+            return
+        }
+        if let cached = availabilityCache[videoId] {
+            systemHapticTrackAvailable = cached
+            reevaluate()
+            return
+        }
+        pendingAvailabilityISRC = isrc
+        MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: isrc) { [weak self] available in
+            Task { @MainActor in self?.availabilityDidReturn(isrc: isrc, available: available) }
         }
         reevaluate()
     }
@@ -157,7 +267,7 @@ public final class MusicHapticsManager: ObservableObject {
 
     private func systemSettingDidChange() {
         systemSettingOn = MAMusicHapticsManager.shared.isActive
-        reevaluate()
+        trackDidChange()
     }
 
     private func systemPlaybackStatusChanged(code: String, playing: Bool) {
@@ -171,7 +281,6 @@ public final class MusicHapticsManager: ObservableObject {
 
     private func didEnterBackground() {
         isForeground = false
-        stopFallback()
         reevaluate()
     }
 
@@ -180,155 +289,144 @@ public final class MusicHapticsManager: ObservableObject {
         reevaluate()
     }
 
+    private var systemDecisionPending: Bool {
+        usesSystemHaptics && (isrcLookupPending || pendingAvailabilityISRC != nil)
+    }
+
     private func reevaluate() {
         guard isSupported else {
-            stopFallback()
-            activeMode = .none
-            unavailableReason = .deviceUnsupported
+            finish(.none, reason: .deviceUnsupported)
             return
         }
         guard isEnabled else {
-            stopFallback()
-            activeMode = .none
-            unavailableReason = .appDisabled
+            finish(.none, reason: .appDisabled)
+            return
+        }
+        guard let song = player.current else {
+            finish(.none, reason: .nothingPlaying)
+            return
+        }
+        if usesSystemHaptics, systemHapticTrackAvailable == true {
+            finish(player.isPlaying ? .system : .none, reason: nil)
+            return
+        }
+        if systemDecisionPending {
+            finish(.none, reason: .preparing)
             return
         }
 
-        if systemSettingOn, currentTrackHasISRC {
-            if systemHapticTrackAvailable == true {
-                stopFallback()
-                activeMode = player.isPlaying ? .system : .none
-                unavailableReason = nil
-                return
-            } else if systemHapticTrackAvailable == false {
-                tryFallback(reasonIfUnavailable: .noHapticTrackForRecording)
-                return
-            }
-            stopFallback()
-            activeMode = .none
-            unavailableReason = nil
-            return
-        }
-
+        let systemReason: MusicHapticsUnavailableReason
         if !systemSettingOn {
-            tryFallback(reasonIfUnavailable: .systemSettingOff)
+            systemReason = .systemSettingOff
+        } else if !currentTrackHasISRC {
+            systemReason = .noISRCOnTrack
         } else {
-            tryFallback(reasonIfUnavailable: .noISRCOnTrack)
+            systemReason = .noHapticTrackForRecording
         }
-    }
-
-    private func tryFallback(reasonIfUnavailable: MusicHapticsUnavailableReason) {
-        guard isAudioReactiveEnabled, player.isPlaying, isForeground,
-              let song = player.current,
-              let fileURL = library.offline(song.videoId)?.url else {
-            stopFallback()
-            activeMode = .none
-            if isAudioReactiveEnabled, player.isPlaying, isForeground, player.current != nil {
-                unavailableReason = .noLocalAudio
-            } else if !isForeground {
-                unavailableReason = .backgrounded
-            } else {
-                unavailableReason = reasonIfUnavailable
-            }
+        guard isAudioReactiveEnabled else {
+            finish(.none, reason: systemReason)
             return
         }
-        if startFallback(fileURL: fileURL) {
+        guard isForeground else {
+            finish(.none, reason: .backgrounded)
+            return
+        }
+        guard player.isPlaying else {
+            finish(.none, reason: timeline == nil ? timelineFailure : nil)
+            return
+        }
+        guard let timeline else {
+            prepareTimeline(for: song)
+            finish(.none, reason: timelineFailure ?? .preparing)
+            return
+        }
+        if timelinePlayer.start(events: timeline) {
+            isAudioReactiveActive = true
             activeMode = .audioReactive
             unavailableReason = nil
         } else {
-            activeMode = .none
-            unavailableReason = reasonIfUnavailable
+            finish(.none, reason: .analysisFailed)
         }
     }
 
-    private func startFallback(fileURL: URL) -> Bool {
-        if fallback == nil {
-            fallback = AudioReactiveHaptics(positionProvider: { [weak self] in
-                self?.player.position ?? 0
-            })
+    private func finish(_ mode: MusicHapticsMode, reason: MusicHapticsUnavailableReason?) {
+        stopFallback()
+        if activeMode != mode { activeMode = mode }
+        if unavailableReason != reason { unavailableReason = reason }
+    }
+
+    private func prepareTimeline(for song: Song) {
+        guard timelineTask == nil, timelineFailure == nil else { return }
+        let videoId = song.videoId
+        let localFile = library.offline(videoId)?.url
+        let allowStream = analyzesStreamedSongs
+        timelineTask = Task { [weak self] in
+            var failure: MusicHapticsUnavailableReason?
+            var events = await HapticTimelineStore.shared.cached(videoId)
+            if events == nil {
+                if localFile != nil {
+                    events = await HapticTimelineStore.shared.timeline(for: videoId, localFile: localFile)
+                    if events == nil { failure = .analysisFailed }
+                } else if !allowStream || song.isLocalTrack {
+                    failure = .noLocalAudio
+                } else {
+                    let network = await NetworkMonitor.shared.status
+                    if network.isCellular || network.isExpensive || network.isConstrained || ProcessInfo.processInfo.isLowPowerModeEnabled {
+                        failure = .streamingOnCellular
+                    } else {
+                        try? await Task.sleep(for: .seconds(3))
+                        guard !Task.isCancelled else { return }
+                        events = await HapticTimelineStore.shared.timeline(for: videoId, localFile: nil)
+                        if events == nil { failure = .analysisFailed }
+                    }
+                }
+            }
+            guard !Task.isCancelled, let self, self.timelineVideoId == videoId else { return }
+            self.timelineTask = nil
+            self.timeline = events
+            self.timelineFailure = events == nil ? failure ?? .analysisFailed : nil
+            self.reevaluate()
         }
-        guard let fallback, fallback.start(fileURL: fileURL) else {
-            isAudioReactiveActive = false
-            return false
-        }
-        isAudioReactiveActive = true
-        return true
     }
 
     private func stopFallback() {
-        fallback?.stop()
-        isAudioReactiveActive = false
-    }
-}
-
-private actor AudioRMSReader {
-    private var file: AVAudioFile?
-    private var buffer: AVAudioPCMBuffer?
-    private let windowFrames: AVAudioFrameCount
-
-    init(url: URL, windowFrames: AVAudioFrameCount) throws {
-        let opened = try AVAudioFile(forReading: url)
-        self.file = opened
-        self.windowFrames = windowFrames
-        self.buffer = AVAudioPCMBuffer(pcmFormat: opened.processingFormat, frameCapacity: windowFrames)
-    }
-
-    func sampleRMS(at position: Double) -> Double? {
-        guard let file, let buffer else { return nil }
-        let sampleRate = file.processingFormat.sampleRate
-        guard sampleRate > 0 else { return nil }
-        let duration = Double(file.length) / sampleRate
-        guard position >= 0, position < duration else { return nil }
-
-        file.framePosition = AVAudioFramePosition(position * sampleRate)
-        buffer.frameLength = 0
-        do {
-            try file.read(into: buffer)
-        } catch {
-            return nil
-        }
-        guard buffer.frameLength > 0, let floatData = buffer.floatChannelData else { return nil }
-        let channels = Int(buffer.format.channelCount)
-        var sumSquares: Double = 0
-        for channel in 0..<channels {
-            let samples = floatData[channel]
-            for i in 0..<Int(buffer.frameLength) {
-                let s = Double(samples[i])
-                sumSquares += s * s
-            }
-        }
-        let frames = Double(buffer.frameLength * AVAudioFrameCount(channels))
-        guard frames > 0 else { return nil }
-        return sqrt(sumSquares / frames)
+        timelinePlayer.stop()
+        if isAudioReactiveActive { isAudioReactiveActive = false }
     }
 }
 
 @MainActor
-private final class AudioReactiveHaptics {
+private final class HapticTimelinePlayer {
+    private static let tickInterval: TimeInterval = 0.2
+    private static let window: Double = 0.45
+    private static let leadTime: Double = 0.012
 
-    private static let onsetThreshold: Double = 0.22
-    private static let minimumEventInterval: TimeInterval = 0.12
-    private static let windowFrames: AVAudioFrameCount = 2048
-    private static let tickInterval: TimeInterval = 0.1
+    var strength: Float = 1
 
     private let positionProvider: @MainActor () -> Double
+    private let rateProvider: @MainActor () -> Float
     private var engine: CHHapticEngine?
-    private var rmsReader: AudioRMSReader?
+    private var events: [HapticEvent] = []
+    private var cursor = 0
+    private var scheduledThrough: Double = 0
     private var tickTask: Task<Void, Never>?
-    private var envelope: Double = 0
-    private var lastEventAt: Date = .distantPast
-    private var lastPosition: Double = 0
+    private var activePlayers: [any CHHapticPatternPlayer] = []
 
-    init(positionProvider: @escaping @MainActor () -> Double) {
+    init(positionProvider: @escaping @MainActor () -> Double, rateProvider: @escaping @MainActor () -> Float) {
         self.positionProvider = positionProvider
+        self.rateProvider = rateProvider
     }
 
-    func start(fileURL: URL) -> Bool {
+    var isRunning: Bool { tickTask != nil }
+
+    func start(events: [HapticEvent]) -> Bool {
+        if isRunning, self.events == events { return true }
         stop()
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return false }
         do {
-            rmsReader = try AudioRMSReader(url: fileURL, windowFrames: Self.windowFrames)
             let engine = try CHHapticEngine()
+            engine.playsHapticsOnly = true
+            engine.isAutoShutdownEnabled = false
             engine.stoppedHandler = { @Sendable [weak self] _ in
                 Task { @MainActor in self?.engineStopped() }
             }
@@ -338,15 +436,14 @@ private final class AudioReactiveHaptics {
             try engine.start()
             self.engine = engine
         } catch {
-            rmsReader = nil
             engine = nil
             return false
         }
-        envelope = 0
-        lastPosition = positionProvider()
+        self.events = events
+        resync(to: positionProvider())
         tickTask = Task { [weak self] in
             while let self, !Task.isCancelled {
-                await self.tick()
+                self.tick()
                 try? await Task.sleep(for: .seconds(Self.tickInterval))
             }
         }
@@ -356,49 +453,74 @@ private final class AudioReactiveHaptics {
     func stop() {
         tickTask?.cancel()
         tickTask = nil
-        rmsReader = nil
-        envelope = 0
+        for player in activePlayers { try? player.stop(atTime: CHHapticTimeImmediate) }
+        activePlayers.removeAll()
         engine?.stop()
         engine = nil
+        events = []
+        cursor = 0
     }
 
     private func engineStopped() {
-        stop()
+        guard engine != nil else { return }
+        activePlayers.removeAll()
+        try? engine?.start()
+        resync(to: positionProvider())
     }
 
     private func engineReset() {
         guard let engine else { return }
+        activePlayers.removeAll()
         try? engine.start()
+        resync(to: positionProvider())
     }
 
-    private func tick() async {
-        guard let engine, let reader = rmsReader else { return }
+    private func resync(to position: Double) {
+        var low = 0
+        var high = events.count
+        let target = Float(position + Self.leadTime)
+        while low < high {
+            let mid = (low + high) / 2
+            if events[mid].time < target { low = mid + 1 } else { high = mid }
+        }
+        cursor = low
+        scheduledThrough = position
+    }
+
+    private func tick() {
+        guard let engine else { return }
         let position = positionProvider()
-        if position < lastPosition - 1 { envelope = 0 }
-        lastPosition = position
-
-        guard let rms = await reader.sampleRMS(at: position), !Task.isCancelled else { return }
-
-        envelope = max(rms, envelope * 0.92)
-        guard envelope > Self.onsetThreshold else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastEventAt) >= Self.minimumEventInterval else { return }
-        lastEventAt = now
-
-        let intensity = Float(min(1, envelope * 1.3))
-        let event = CHHapticEvent(
-            eventType: .hapticTransient,
-            parameters: [
-                CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
-                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55),
-            ],
-            relativeTime: 0
-        )
+        let rate = Double(max(0.25, rateProvider()))
+        if position < scheduledThrough - Self.window * rate - 0.25 || position > scheduledThrough + 0.25 {
+            for player in activePlayers { try? player.stop(atTime: CHHapticTimeImmediate) }
+            activePlayers.removeAll()
+            resync(to: position)
+        }
+        let horizon = position + Self.window * rate
+        var pattern: [CHHapticEvent] = []
+        while cursor < events.count, Double(events[cursor].time) < horizon {
+            let event = events[cursor]
+            cursor += 1
+            let delay = (Double(event.time) - position) / rate
+            guard delay >= 0 else { continue }
+            pattern.append(CHHapticEvent(
+                eventType: .hapticTransient,
+                parameters: [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: min(1, event.intensity * strength)),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: event.sharpness),
+                ],
+                relativeTime: delay
+            ))
+        }
+        scheduledThrough = horizon
+        if activePlayers.count > 4 { activePlayers.removeFirst(activePlayers.count - 4) }
+        guard !pattern.isEmpty else { return }
         do {
-            let pattern = try CHHapticPattern(events: [event], parameters: [])
-            let player = try engine.makePlayer(with: pattern)
+            let player = try engine.makePlayer(with: try CHHapticPattern(events: pattern, parameters: []))
             try player.start(atTime: CHHapticTimeImmediate)
+            activePlayers.append(player)
         } catch {
+            try? engine.start()
         }
     }
 }

@@ -442,9 +442,9 @@ struct OSSLinkURLView: View {
                 }
                 if isPossiblyTruncatedPreview(summary) {
                     VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
-                        Label("100 songs retrieved — this playlist may contain more.", systemImage: "exclamationmark.triangle.fill")
+                        Label("Transfers run in batches of 100 songs. After the first batch, tap Next Batch to continue until the whole playlist is over.", systemImage: "square.stack.3d.up.fill")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
                             showsPlaylistFileImporter = true
@@ -454,7 +454,7 @@ struct OSSLinkURLView: View {
                         }
                         .osGlassButton()
                         .controlSize(.small)
-                        .accessibilityHint("Import the full playlist from a file instead")
+                        .accessibilityHint("Import the full playlist from a file in one go instead")
                     }
                 }
             }

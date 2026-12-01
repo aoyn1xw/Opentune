@@ -403,7 +403,7 @@ public enum SongDownloader {
                     let data: Data
                     let response: URLResponse
                     do {
-                        (data, response) = try await getWithRetry(url(stream.url, range: range), stream.headers, session)
+                        (data, response) = try await getWithRetry(stream.url, stream.headers, session, byteRange: range)
                     } catch let error as Failure where error.isExpiredOrForbidden {
                         guard let resolveFreshStream, reResolutions < maxStreamReResolutions else { throw error }
                         reResolutions += 1

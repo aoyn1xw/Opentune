@@ -3,7 +3,7 @@ import OpenTuneCore
 
 @MainActor
 final class PlaylistSuggestionStore: ObservableObject {
-    struct Entry: Codable, Equatable {
+    struct Entry: Codable, Equatable, Sendable {
         var pool: [Song]
         var generatedAt: Date
         var variant: Int
@@ -38,6 +38,7 @@ final class PlaylistSuggestionStore: ObservableObject {
 
     private let library: Library
     private let fileURL: URL
+    private var initialLoad: Task<[String: Entry], Never>?
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var didPrewarm = false
     private var saveTask: Task<Void, Never>?
@@ -46,12 +47,22 @@ final class PlaylistSuggestionStore: ObservableObject {
         self.library = library
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OpenTune", isDirectory: true)
-        try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
-        fileURL = caches.appendingPathComponent("playlist-suggestions.json")
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
-            entries = decoded
+        let url = caches.appendingPathComponent("playlist-suggestions.json")
+        fileURL = url
+        initialLoad = Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+            guard let data = try? Data(contentsOf: url) else { return [:] }
+            return (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
         }
+        Task { await loadCachedEntries() }
+    }
+
+    private func loadCachedEntries() async {
+        guard let task = initialLoad else { return }
+        let cached = await task.value
+        guard initialLoad != nil else { return }
+        initialLoad = nil
+        entries = cached
     }
 
     func candidates(for playlist: LocalPlaylist, keeping: Set<String> = [], excluding: Set<String> = []) -> [Song] {
@@ -73,6 +84,8 @@ final class PlaylistSuggestionStore: ObservableObject {
     }
 
     func clearCache() {
+        initialLoad?.cancel()
+        initialLoad = nil
         saveTask?.cancel()
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()
@@ -82,6 +95,7 @@ final class PlaylistSuggestionStore: ObservableObject {
     }
 
     func prewarm() async {
+        await loadCachedEntries()
         guard !didPrewarm else { return }
         didPrewarm = true
         try? await Task.sleep(for: .seconds(2))
@@ -111,6 +125,8 @@ final class PlaylistSuggestionStore: ObservableObject {
     }
 
     func generate(for playlistId: String, merge: Merge, rotate: Bool = false, backgroundPrewarm: Bool = false) async {
+        await loadCachedEntries()
+        guard !Task.isCancelled else { return }
         if let running = inFlight[playlistId] {
             await running.value
             return
@@ -127,7 +143,7 @@ final class PlaylistSuggestionStore: ObservableObject {
                 await LibraryIntelligence.searchWithIntelligence(prompt, in: store, priority: priority)
             }.value
             let fresh = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.loading.remove(playlistId)
             self.inFlight[playlistId] = nil
             guard !fresh.isEmpty else { return }

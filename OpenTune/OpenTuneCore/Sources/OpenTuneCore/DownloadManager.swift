@@ -61,6 +61,16 @@ public actor DownloadManager {
         }
     }
 
+    public static let automaticBatchId = "intelligent-downloads"
+
+    public enum AutomaticGateDecision: Sendable, Equatable {
+        case proceed
+        case wait(reason: String, category: DownloadFailureCategory?)
+        case skip(reason: String, category: DownloadFailureCategory?)
+    }
+
+    public typealias AutomaticGate = @Sendable (_ job: DownloadJob, _ expectedBytes: Int64?) async -> AutomaticGateDecision
+
     public nonisolated var events: AsyncStream<DownloadJob> {
         eventStream()
     }
@@ -74,6 +84,7 @@ public actor DownloadManager {
     private var networkWatchTask: Task<Void, Never>?
     private var resumed = false
     private var backgroundRefreshScheduled = false
+    private var automaticGate: AutomaticGate?
     public var maxConcurrentJobs = defaultMaxConcurrentJobs
 
     #if canImport(UIKit)
@@ -227,9 +238,10 @@ public actor DownloadManager {
         _ song: Song,
         priority: DownloadPriority = .normal,
         batchId: String? = nil,
-        batchTitle: String? = nil
+        batchTitle: String? = nil,
+        origin: DownloadOrigin = .manual
     ) async -> DownloadJob? {
-        guard let prepared = await prepareEnqueue(song, priority: priority, batchId: batchId, batchTitle: batchTitle) else {
+        guard let prepared = await prepareEnqueue(song, priority: priority, batchId: batchId, batchTitle: batchTitle, origin: origin) else {
             return nil
         }
         await jobStore.upsert(prepared, immediate: true)
@@ -242,18 +254,22 @@ public actor DownloadManager {
     public func enqueueAll(
         _ songs: [Song],
         batchTitle: String? = nil,
-        priority: DownloadPriority = .normal
+        priority: DownloadPriority = .normal,
+        origin: DownloadOrigin = .manual
     ) async -> Int {
         guard !songs.isEmpty else { return 0 }
-        let assignedBatchId = songs.count > 1 ? "batch-\(UUID().uuidString.prefix(8).lowercased())" : nil
-        let assignedTitle = songs.count > 1 ? (batchTitle ?? "Batch Download") : nil
+        let automatic = origin == .automatic
+        let assignedBatchId = automatic
+            ? Self.automaticBatchId
+            : (songs.count > 1 ? "batch-\(UUID().uuidString.prefix(8).lowercased())" : nil)
+        let assignedTitle = (automatic || songs.count > 1) ? (batchTitle ?? "Batch Download") : nil
         var seen = Set<String>()
         var toPersist: [DownloadJob] = []
         toPersist.reserveCapacity(songs.count)
 
         for song in songs {
             guard !song.videoId.isEmpty, seen.insert(song.videoId).inserted else { continue }
-            if let job = await prepareEnqueue(song, priority: priority, batchId: assignedBatchId, batchTitle: assignedTitle) {
+            if let job = await prepareEnqueue(song, priority: priority, batchId: assignedBatchId, batchTitle: assignedTitle, origin: origin) {
                 toPersist.append(job)
             }
         }
@@ -270,33 +286,49 @@ public actor DownloadManager {
         _ song: Song,
         priority: DownloadPriority,
         batchId: String?,
-        batchTitle: String?
+        batchTitle: String?,
+        origin: DownloadOrigin
     ) async -> DownloadJob? {
         guard !song.isLocalTrack, !song.videoId.isEmpty else { return nil }
         if store.downloadedFile(song.videoId) != nil {
             return nil
         }
         let now = Date()
+        let manual = origin == .manual
         if var existing = await jobStore.job(id: song.videoId) {
             switch existing.state {
             case .queued, .resolving, .downloading, .verifying:
-                if priority > existing.priority {
-                    existing.priority = priority
-                    existing.updatedAt = now
-                    return existing
+                guard manual else { return nil }
+                let promoted = existing.origin != .manual
+                guard priority > existing.priority || promoted else { return existing }
+                existing.priority = max(existing.priority, priority)
+                if promoted {
+                    existing.origin = .manual
+                    existing.batchId = batchId
+                    existing.batchTitle = batchTitle
                 }
+                existing.updatedAt = now
                 return existing
             case .paused:
+                guard manual else { return nil }
+                let promoted = existing.origin != .manual
                 existing.state = .queued
                 existing.pausedByUser = false
                 existing.lastError = nil
                 existing.failureCategory = nil
                 existing.priority = max(existing.priority, priority)
-                if let batchId { existing.batchId = batchId }
-                if let batchTitle { existing.batchTitle = batchTitle }
+                existing.origin = .manual
+                if promoted {
+                    existing.batchId = batchId
+                    existing.batchTitle = batchTitle
+                } else {
+                    if let batchId { existing.batchId = batchId }
+                    if let batchTitle { existing.batchTitle = batchTitle }
+                }
                 existing.updatedAt = now
                 return existing
             case .failed, .cancelled, .completed:
+                if !manual, existing.state == .failed { return nil }
                 existing.song = song
                 existing.state = .queued
                 existing.attempts = 0
@@ -308,11 +340,159 @@ public actor DownloadManager {
                 existing.priority = priority
                 existing.batchId = batchId
                 existing.batchTitle = batchTitle
+                existing.origin = origin
                 existing.updatedAt = now
                 return existing
             }
         }
-        return DownloadJob(song: song, priority: priority, batchId: batchId, batchTitle: batchTitle)
+        return DownloadJob(song: song, priority: priority, batchId: batchId, batchTitle: batchTitle, origin: origin)
+    }
+
+    public func setAutomaticGate(_ gate: AutomaticGate?) async {
+        automaticGate = gate
+        await pump()
+    }
+
+    public func automaticJobs() async -> [DownloadJob] {
+        await jobStore.all().filter(\.isAutomatic)
+    }
+
+    public func promoteToManual(_ videoIds: Set<String>) async {
+        guard !videoIds.isEmpty else { return }
+        var updated: [DownloadJob] = []
+        let now = Date()
+        for id in videoIds {
+            guard var job = await jobStore.job(id: id), job.isAutomatic else { continue }
+            job.origin = .manual
+            job.batchId = nil
+            job.batchTitle = nil
+            if job.state.isActiveOrQueued { job.priority = max(job.priority, .normal) }
+            job.updatedAt = now
+            updated.append(job)
+        }
+        guard !updated.isEmpty else { return }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+    }
+
+    public func pauseAutomatic(byUser: Bool = true) async {
+        let targets = await jobStore.all().filter { $0.isAutomatic && ($0.state.isActiveOrQueued || (byUser && $0.state == .paused && !$0.pausedByUser)) }
+        for job in targets {
+            if job.state == .paused {
+                var held = job
+                held.pausedByUser = true
+                held.lastError = nil
+                held.failureCategory = nil
+                await updateJob(held, immediate: true)
+            } else {
+                await pause(job.videoId, byUser: byUser, automaticOnly: true)
+            }
+        }
+    }
+
+    public func resumeAutomatic(includingUserPaused: Bool) async {
+        let paused = await jobStore.all().filter { $0.isAutomatic && $0.state == .paused && (includingUserPaused || !$0.pausedByUser) }
+        guard !paused.isEmpty else { return }
+        let now = Date()
+        var updated: [DownloadJob] = []
+        for var job in paused {
+            job.state = .queued
+            job.pausedByUser = false
+            job.lastError = nil
+            job.failureCategory = nil
+            job.updatedAt = now
+            updated.append(job)
+        }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+        await start()
+    }
+
+    public func retryFailedAutomatic() async {
+        let failed = await jobStore.all().filter { $0.isAutomatic && $0.state == .failed }
+        guard !failed.isEmpty else { return }
+        let now = Date()
+        var updated: [DownloadJob] = []
+        for var job in failed {
+            job.state = .queued
+            job.attempts = 0
+            job.lastError = nil
+            job.failureCategory = nil
+            job.pausedByUser = false
+            job.updatedAt = now
+            updated.append(job)
+        }
+        await jobStore.upsertAll(updated)
+        for job in updated { emit(job) }
+        await start()
+    }
+
+    public func cancelAutomatic() async {
+        let targets = await jobStore.all().filter { $0.isAutomatic && ($0.state.isActiveOrQueued || $0.state == .paused) }
+        for job in targets {
+            await cancel(job.videoId)
+        }
+    }
+
+    public func discardPendingAutomatic() async {
+        let targets = await jobStore.all().filter { $0.isAutomatic && ($0.state.isActiveOrQueued || $0.state == .paused) }
+        guard !targets.isEmpty else { return }
+        for job in targets {
+            cancellationBoxes[job.videoId]?.deletePartialOnCancel = true
+            activeTasks[job.videoId]?.cancel()
+            activeTasks[job.videoId] = nil
+            cancellationBoxes[job.videoId] = nil
+            if let partial = partialURL(for: job) {
+                try? FileManager.default.removeItem(at: partial)
+            }
+        }
+        await jobStore.remove(ids: Set(targets.map(\.videoId)))
+        await pump()
+    }
+
+    public func clearSkippedAutomatic(storageOnly: Bool) async {
+        await jobStore.removeAll {
+            $0.isAutomatic && $0.state == .cancelled && (!storageOnly || $0.failureCategory == .insufficientStorage)
+        }
+    }
+
+    private func applyAutomaticGate(to job: inout DownloadJob, expectedBytes: Int64?) async -> Bool {
+        guard job.isAutomatic else { return true }
+        guard let automaticGate else { return false }
+        switch await automaticGate(job, expectedBytes) {
+        case .proceed:
+            guard !Task.isCancelled, let latest = await jobStore.job(id: job.videoId),
+                  latest.state != .paused, latest.state != .cancelled else { return false }
+            job.origin = latest.origin
+            return true
+        case let .wait(reason, category):
+            guard let latest = await jobStore.job(id: job.videoId),
+                  latest.state != .paused && latest.state != .cancelled else { return false }
+            if !latest.isAutomatic {
+                job.origin = .manual
+                return true
+            }
+            job = latest
+            job.state = .paused
+            job.pausedByUser = false
+            job.failureCategory = category
+            job.lastError = reason
+            await updateJob(job, immediate: true)
+            return false
+        case let .skip(reason, category):
+            guard let latest = await jobStore.job(id: job.videoId),
+                  latest.state != .paused && latest.state != .cancelled else { return false }
+            if !latest.isAutomatic {
+                job.origin = .manual
+                return true
+            }
+            job = latest
+            job.state = .cancelled
+            job.failureCategory = category
+            job.lastError = reason
+            await updateJob(job, immediate: true)
+            return false
+        }
     }
 
     public func jobs() async -> [DownloadJob] {
@@ -448,18 +628,18 @@ public actor DownloadManager {
         await pump()
     }
 
-    public func pause(_ videoId: String) async {
-        guard var job = await jobStore.job(id: videoId) else { return }
+    public func pause(_ videoId: String, byUser: Bool = true, automaticOnly: Bool = false) async {
+        guard var job = await jobStore.job(id: videoId), !automaticOnly || job.isAutomatic else { return }
         switch job.state {
         case .queued:
             job.state = .paused
-            job.pausedByUser = true
+            job.pausedByUser = byUser
             job.lastError = nil
             await updateJob(job, immediate: true)
         case .resolving, .downloading, .verifying:
             cancellationBoxes[videoId]?.deletePartialOnCancel = false
             job.state = .paused
-            job.pausedByUser = true
+            job.pausedByUser = byUser
             job.lastError = nil
             await updateJob(job, immediate: true)
             activeTasks[videoId]?.cancel()
@@ -566,21 +746,25 @@ public actor DownloadManager {
         if allowed > 0 {
             while activeTasks.count < allowed {
                 let allJobs = await jobStore.all()
-                guard let next = DownloadScheduler.selectNextQueuedJob(from: allJobs, excluding: Set(activeTasks.keys)) else {
+                let automaticRunning = allJobs.contains { $0.isAutomatic && activeTasks[$0.videoId] != nil }
+                let eligible = (automaticGate == nil || automaticRunning) ? allJobs.filter { !$0.isAutomatic } : allJobs
+                guard let next = DownloadScheduler.selectNextQueuedJob(from: eligible, excluding: Set(activeTasks.keys)) else {
                     break
                 }
-                #if canImport(UIKit)
-                await beginBackgroundTaskIfNeeded()
-                #endif
+                guard activeTasks[next.videoId] == nil else { continue }
                 let jobID = next.videoId
-                let task = Task { [weak self] in
+                let workPriority: BackgroundWorkPriority = next.isAutomatic ? .backgroundRefresh : .userRequested
+                let task = Task(priority: next.isAutomatic ? .utility : nil) { [weak self] in
                     guard let self else { return }
-                    await BackgroundWorkCoordinator.shared.run(lane: .downloads, priority: .userRequested) {
+                    await BackgroundWorkCoordinator.shared.run(lane: .downloads, priority: workPriority) {
                         await self.run(jobID: jobID)
                     }
                     await self.taskFinished(id: jobID)
                 }
                 activeTasks[jobID] = task
+                #if canImport(UIKit)
+                await beginBackgroundTaskIfNeeded()
+                #endif
             }
         }
         if activeTasks.isEmpty {
@@ -635,6 +819,8 @@ public actor DownloadManager {
                 return
             }
 
+            guard await applyAutomaticGate(to: &job, expectedBytes: nil) else { return }
+
             job.state = .resolving
             job.lastError = nil
             await updateJob(job)
@@ -670,6 +856,10 @@ public actor DownloadManager {
             }
 
             let resolvedTotal = SongDownloader.resolvedContentLength(for: stream)
+            if job.isAutomatic {
+                if let latest = await jobStore.job(id: jobID), !latest.isAutomatic { job.origin = .manual }
+                guard await applyAutomaticGate(to: &job, expectedBytes: resolvedTotal ?? 0) else { return }
+            }
             if let free = freeDiskSpace() {
                 let required = (resolvedTotal.map { $0 + Self.diskSpaceReserveBytes }) ?? Self.minimumFreeSpaceBytes
                 if free < required {
@@ -710,7 +900,7 @@ public actor DownloadManager {
                         Task { await self?.noteTransferProgress(id: videoId, transfer: transfer) }
                     },
                     resolveFreshStream: {
-                        await Innertube.shared.invalidateStream(videoId)
+                        await Innertube.shared.reportStreamBlocked(videoId)
                         return try await Innertube.shared.stream(videoId, forceRefresh: true, preferDirectFile: true)
                     },
                     cancellation: cancellation
@@ -739,8 +929,17 @@ public actor DownloadManager {
                     return
                 }
 
+                guard await applyAutomaticGate(to: &job, expectedBytes: verifiedBytes) else {
+                    try? FileManager.default.removeItem(at: destination)
+                    return
+                }
+                guard let latest = await jobStore.job(id: videoId), latest.state == .verifying else {
+                    try? FileManager.default.removeItem(at: destination)
+                    return
+                }
+                job = latest
                 let recorded = store.addDownload(
-                    DownloadedSong(song: job.song, fileName: fileName, bytes: verifiedBytes, loudnessDb: stream.loudnessDb)
+                    DownloadedSong(song: job.song, fileName: fileName, bytes: verifiedBytes, loudnessDb: stream.loudnessDb, origin: job.origin)
                 )
                 guard recorded else {
                     try? FileManager.default.removeItem(at: destination)
@@ -779,7 +978,7 @@ public actor DownloadManager {
                 job.failureCategory = info.category
                 job.lastError = info.message
                 if info.category == .expiredStream {
-                    await Innertube.shared.invalidateStream(videoId)
+                    await Innertube.shared.reportStreamBlocked(videoId)
                 }
                 if info.isRetryable, job.attempts < Self.maxAttemptsPerJob {
                     await updateJob(job)
@@ -819,6 +1018,11 @@ public actor DownloadManager {
     private func updateJob(_ job: DownloadJob, immediate: Bool = false) async {
         var copy = job
         copy.updatedAt = Date()
+        if copy.isAutomatic, let stored = await jobStore.job(id: copy.videoId), !stored.isAutomatic {
+            copy.origin = .manual
+            copy.batchId = stored.batchId
+            copy.batchTitle = stored.batchTitle
+        }
         await jobStore.upsert(copy, immediate: immediate)
         emit(copy)
     }

@@ -22,48 +22,101 @@ enum AppRadius {
     static let pill: CGFloat = 999
 }
 
+@Observable
+final class AccentStore: @unchecked Sendable {
+    static let shared = AccentStore()
+
+    private(set) var preset: AppTheme.AccentPreset
+
+    private init() {
+        let raw = UserDefaults.standard.string(forKey: AppTheme.accentStorageKey)
+        preset = raw.flatMap(AppTheme.AccentPreset.init(rawValue:)) ?? .crimson
+    }
+
+    @MainActor
+    func select(_ preset: AppTheme.AccentPreset) {
+        guard self.preset != preset else { return }
+        self.preset = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: AppTheme.accentStorageKey)
+        NotificationCenter.default.post(name: .openTuneAccentChanged, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let openTuneAccentChanged = Notification.Name("openTuneAccentChanged")
+}
+
 enum AppTheme {
     enum AccentPreset: String, CaseIterable, Identifiable, Codable, Sendable {
         case crimson
-        case indigo
-        case emerald
+        case rose
+        case coral
+        case orange
         case amber
-        case violet
+        case gold
+        case lime
+        case emerald
+        case mint
+        case teal
         case cyan
+        case sky
+        case blue
+        case indigo
+        case violet
+        case purple
+        case magenta
+        case graphite
 
         var id: String { rawValue }
 
         var displayName: String {
             switch self {
-            case .crimson: return "Crimson"
-            case .indigo: return "Indigo"
-            case .emerald: return "Emerald"
-            case .amber: return "Amber"
-            case .violet: return "Violet"
-            case .cyan: return "Cyan"
-            }
-        }
-
-        var color: Color {
-            switch self {
-            case .crimson: return Color(red: 1.0, green: 0.353, blue: 0.396)
-            case .indigo: return Color(red: 0.388, green: 0.400, blue: 0.945)
-            case .emerald: return Color(red: 0.133, green: 0.773, blue: 0.490)
-            case .amber: return Color(red: 0.961, green: 0.620, blue: 0.043)
-            case .violet: return Color(red: 0.659, green: 0.333, blue: 0.969)
-            case .cyan: return Color(red: 0.024, green: 0.714, blue: 0.831)
+            case .crimson: return String(localized: "Crimson")
+            case .rose: return String(localized: "Rose")
+            case .coral: return String(localized: "Coral")
+            case .orange: return String(localized: "Orange")
+            case .amber: return String(localized: "Amber")
+            case .gold: return String(localized: "Gold")
+            case .lime: return String(localized: "Lime")
+            case .emerald: return String(localized: "Emerald")
+            case .mint: return String(localized: "Mint")
+            case .teal: return String(localized: "Teal")
+            case .cyan: return String(localized: "Cyan")
+            case .sky: return String(localized: "Sky")
+            case .blue: return String(localized: "Blue")
+            case .indigo: return String(localized: "Indigo")
+            case .violet: return String(localized: "Violet")
+            case .purple: return String(localized: "Purple")
+            case .magenta: return String(localized: "Magenta")
+            case .graphite: return String(localized: "Graphite")
             }
         }
 
         private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
             switch self {
             case .crimson: return (1.0, 0.353, 0.396)
-            case .indigo: return (0.388, 0.400, 0.945)
-            case .emerald: return (0.133, 0.773, 0.490)
+            case .rose: return (0.957, 0.247, 0.369)
+            case .coral: return (1.0, 0.478, 0.380)
+            case .orange: return (0.976, 0.451, 0.086)
             case .amber: return (0.961, 0.620, 0.043)
-            case .violet: return (0.659, 0.333, 0.969)
+            case .gold: return (0.918, 0.702, 0.031)
+            case .lime: return (0.518, 0.800, 0.086)
+            case .emerald: return (0.133, 0.773, 0.490)
+            case .mint: return (0.204, 0.827, 0.651)
+            case .teal: return (0.078, 0.722, 0.651)
             case .cyan: return (0.024, 0.714, 0.831)
+            case .sky: return (0.220, 0.741, 0.973)
+            case .blue: return (0.231, 0.510, 0.965)
+            case .indigo: return (0.388, 0.400, 0.945)
+            case .violet: return (0.659, 0.333, 0.969)
+            case .purple: return (0.576, 0.200, 0.918)
+            case .magenta: return (0.851, 0.275, 0.937)
+            case .graphite: return (0.557, 0.584, 0.627)
             }
+        }
+
+        var color: Color {
+            Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
         }
 
         var textColor: Color {
@@ -88,8 +141,7 @@ enum AppTheme {
     static let accentStorageKey = "appearance.accentPreset"
 
     static var currentPreset: AccentPreset {
-        let raw = UserDefaults.standard.string(forKey: accentStorageKey) ?? AccentPreset.crimson.rawValue
-        return AccentPreset(rawValue: raw) ?? .crimson
+        AccentStore.shared.preset
     }
 
     static var accent: Color {
@@ -98,6 +150,17 @@ enum AppTheme {
 
     static var textAccent: Color {
         currentPreset.textColor
+    }
+
+    static let intelligenceColors: [Color] = [
+        Color(red: 0.98, green: 0.58, blue: 0.24),
+        Color(red: 0.94, green: 0.33, blue: 0.53),
+        Color(red: 0.58, green: 0.42, blue: 0.96),
+        Color(red: 0.26, green: 0.62, blue: 0.98),
+    ]
+
+    static var intelligenceGradient: LinearGradient {
+        LinearGradient(colors: intelligenceColors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     static let background = Color(.systemGroupedBackground)
@@ -618,5 +681,39 @@ struct ErrorState: View {
             actionTitle: retry != nil ? "Try again" : nil,
             action: retry
         )
+    }
+}
+
+struct IntelligenceSymbol: View {
+    var size: CGFloat = 20
+
+    var body: some View {
+        Image(systemName: "apple.intelligence")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(AppTheme.intelligenceGradient)
+            .accessibilityHidden(true)
+    }
+}
+
+struct IntelligenceCardModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    var cornerRadius: CGFloat = AppRadius.xl
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .liquidGlass(in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(AppTheme.intelligenceGradient, lineWidth: 1)
+                    .opacity(contrast == .increased ? 0.7 : 0.32)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+extension View {
+    func intelligenceCard(cornerRadius: CGFloat = AppRadius.xl) -> some View {
+        modifier(IntelligenceCardModifier(cornerRadius: cornerRadius))
     }
 }

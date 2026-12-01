@@ -37,6 +37,10 @@ struct OpenTuneApp: App {
         GlobalCacheManager.shared.playlistSuggestionStore = suggestions
         registerLyricsBackgroundRefresh(library: library)
         AppPlaybackBridge.shared.register(player: player, library: library)
+        IntelligenceBootstrap.start(library: library, player: player)
+        AudioBootstrap.start(library: library, player: player)
+        ListeningStatisticsManager.shared.start(library: library)
+        IntelligentDownloadCoordinator.shared.start(library: library)
         LiveActivityController.shared.attach(player: player)
         let defaults = UserDefaults.standard
         let lang = defaults.string(forKey: "general.language") ?? Locale.current.language.languageCode?.identifier ?? "en"
@@ -60,13 +64,12 @@ struct OpenTuneApp: App {
                 .environmentObject(haptics)
                 .environmentObject(cacheManager)
                 .environmentObject(downloadObserver)
-                .tint(Theme.accent)
+                .modifier(AppAccentTint())
                 .onOpenURL { url in
                     if url.scheme?.lowercased() == OpenTuneDeepLink.scheme {
                         AppPlaybackBridge.shared.handle(url: url)
                     } else if url.isFileURL {
-                        openShare.open(file: url)
-                        removeIfInInbox(url)
+                        if openShare.open(file: url) { removeIfInInbox(url) }
                     } else if url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" {
                         openShare.present(.link(url.absoluteString))
                     }
@@ -86,7 +89,12 @@ struct OpenTuneApp: App {
                     case .active:
                         Task { await PendingTransferPickup.consumeNext(openShare: openShare) }
                     case .background:
+                        player.flushListeningSessionIfIdle()
                         library.flushPersistence()
+                        IntelligenceBootstrap.handleAppBackground()
+                        ListeningStatisticsManager.shared.flush()
+                        IntelligentDownloadCoordinator.shared.handleAppBackground()
+                        openShare.scheduleBackgroundSync()
                         DownloadManager.scheduleBackgroundRefresh()
                         scheduleLyricsBackgroundRefresh()
                     default:

@@ -23,7 +23,7 @@ struct SettingsCacheStorageView: View {
         Form {
             Section {
                 LabeledContent("Total Disposable Cache") {
-                    Text(ByteCountFormatter.string(fromByteCount: cacheManager.metrics.totalDiskBytes, countStyle: .file))
+                    Text(ByteCountFormatter.string(fromByteCount: cacheManager.metrics.totalDiskBytes + cacheManager.featureDiskBytes, countStyle: .file))
                         .foregroundStyle(AppTheme.primaryText)
                         .fontWeight(.semibold)
                         .monospacedDigit()
@@ -89,7 +89,43 @@ struct SettingsCacheStorageView: View {
                 } label: {
                     Label("Clear All Disposable Caches", systemImage: "trash")
                 }
-                .disabled(cacheManager.isClearing || (cacheManager.metrics.totalDiskBytes == 0 && cacheManager.metrics.totalMemoryBytes == 0))
+                .disabled(cacheManager.isClearing || (cacheManager.metrics.totalDiskBytes == 0 && cacheManager.metrics.totalMemoryBytes == 0 && cacheManager.featureDiskBytes == 0))
+            }
+
+            if !cacheManager.featureMetrics.isEmpty {
+                Section("Listening Features") {
+                    ForEach(cacheManager.featureMetrics) { item in
+                        HStack(spacing: AppSpacing.sm) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.displayName)
+                                    .foregroundStyle(AppTheme.primaryText)
+                                Text("\(item.diskEntries) cached item\(item.diskEntries == 1 ? "" : "s")")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.subtle)
+                            }
+                            Spacer()
+                            Text(ByteCountFormatter.string(fromByteCount: item.diskBytes, countStyle: .file))
+                                .foregroundStyle(AppTheme.subtle)
+                                .monospacedDigit()
+                            if item.diskBytes > 0 || item.memoryEntries > 0 {
+                                Button {
+                                    Task {
+                                        await cacheManager.clearFeatureCache(id: item.id)
+                                        Haptics.notification(.success)
+                                        statusMessage = "Cleared \(item.displayName)."
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.subtle)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(cacheManager.isClearing)
+                                .accessibilityLabel("Clear \(item.displayName)")
+                            }
+                        }
+                    }
+                }
             }
 
             Section {

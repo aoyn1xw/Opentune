@@ -19,47 +19,85 @@ struct SingView: View {
 struct SingContentView: View {
     @EnvironmentObject private var player: Player
     @StateObject private var viewModel = SingViewModel()
+    @State private var confirmDeleteStems = false
+    @State private var modelPendingDeletion: SingModelDescriptor?
+
+    private var availableModels: [SingModelDescriptor] { SingModelCatalog.all.filter(\.downloadable) }
+    private var upcomingModels: [SingModelDescriptor] { SingModelCatalog.all.filter { !$0.downloadable } }
 
     var body: some View {
         List {
-            Section("This Song") {
+            Section {
                 if let song = player.current {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(song.title)
-                            .font(.headline)
-                        Text(song.artist)
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.subtle)
+                    HStack(spacing: AppSpacing.sm) {
+                        Artwork(url: song.thumbnailUrl)
+                            .frame(width: 48, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song.title)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(AppTheme.primaryText)
+                                .lineLimit(1)
+                            Text(song.artist)
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.subtle)
+                                .lineLimit(1)
+                        }
                     }
                     SingVocalLevelControl()
                 } else {
-                    Text("Nothing is playing.")
+                    Label("Play a downloaded song to separate its vocals.", systemImage: "music.mic")
+                        .font(.subheadline)
                         .foregroundStyle(AppTheme.subtle)
                 }
+            } header: {
+                Text("Now Playing")
+            } footer: {
+                Text("Sing lowers or removes the vocals so you can sing along. It works on downloaded songs and runs entirely on this device.")
             }
 
-            Section("Models") {
-                ForEach(SingModelCatalog.all, id: \.id) { descriptor in
+            Section {
+                ForEach(availableModels, id: \.id) { descriptor in
                     modelRow(descriptor)
                 }
+                if availableModels.isEmpty {
+                    Text("No separation model is available yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+            } header: {
+                Text("Separation Model")
+            } footer: {
+                Text("The model is downloaded once and stays on this device until you delete it.")
             }
 
-            Section("Storage") {
-                LabeledContent("Separated stems", value: viewModel.stemsSizeText)
-                LabeledContent("Songs with stems", value: "\(viewModel.stemsCount)")
+            Section {
+                LabeledContent("Songs with separated vocals", value: "\(viewModel.stemsCount)")
+                LabeledContent("Separated audio", value: viewModel.stemsSizeText)
                 LabeledContent("Downloaded models", value: viewModel.modelsSizeText)
                 if viewModel.stemsCount > 0 {
-                    Button("Delete All Stems", role: .destructive) {
-                        viewModel.deleteAllStems()
+                    Button("Delete Separated Audio", role: .destructive) {
+                        confirmDeleteStems = true
+                    }
+                }
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text("Separated audio is kept per song, so a song only needs to be processed once.")
+            }
+
+            if !upcomingModels.isEmpty {
+                Section("Not Available Yet") {
+                    ForEach(upcomingModels, id: \.id) { descriptor in
+                        LabeledContent(descriptor.displayName) {
+                            Text("Coming later")
+                                .foregroundStyle(AppTheme.subtle)
+                        }
                     }
                 }
             }
 
-            Section("About") {
+            Section("Credits") {
                 Text(SingModelCatalog.attributionText)
-                    .font(.footnote)
-                    .foregroundStyle(AppTheme.subtle)
-                Text("Separation runs entirely on this device, on downloaded songs only. Stems are cached per song until the source file or the model changes.")
                     .font(.footnote)
                     .foregroundStyle(AppTheme.subtle)
             }
@@ -70,68 +108,81 @@ struct SingContentView: View {
         .onChange(of: player.current?.videoId) {
             Task { await viewModel.refresh() }
         }
+        .confirmationDialog("Delete all separated audio?", isPresented: $confirmDeleteStems, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { viewModel.deleteAllStems() }
+        } message: {
+            Text("Songs will need to be separated again before you can use Sing with them.")
+        }
+        .confirmationDialog(
+            "Delete this model?",
+            isPresented: Binding(get: { modelPendingDeletion != nil }, set: { if !$0 { modelPendingDeletion = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                if let descriptor = modelPendingDeletion { viewModel.deleteModel(descriptor) }
+                modelPendingDeletion = nil
+            }
+        } message: {
+            Text("You can download it again at any time.")
+        }
     }
 
-    @ViewBuilder
     private func modelRow(_ descriptor: SingModelDescriptor) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        let state = viewModel.modelStates[descriptor.id] ?? .notDownloaded
+        return VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            HStack(spacing: AppSpacing.sm) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(descriptor.displayName)
-                        .font(.headline)
-                    Text(descriptor.shortDescription)
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.subtle)
-                }
-                Spacer()
-                Text(descriptor.license)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(AppTheme.card, in: Capsule())
-            }
-            HStack {
-                if let size = descriptor.totalDownloadSizeBytes {
-                    Text(viewModel.byteCount(size))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryText)
+                    Text(modelSubtitle(descriptor, state: state))
                         .font(.caption)
                         .foregroundStyle(AppTheme.subtle)
                 }
-                Spacer()
-                modelAction(descriptor)
+                Spacer(minLength: 0)
+                modelAction(descriptor, state: state)
             }
-            switch viewModel.modelStates[descriptor.id] {
+            switch state {
             case .downloading(let progress):
-                HStack(spacing: 8) {
-                    ProgressView(value: progress)
-                    Text("\(Int((progress * 100).rounded()))%")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.subtle)
-                        .monospacedDigit()
-                }
-                .accessibilityLabel("Downloading \(descriptor.displayName)")
-                .accessibilityValue("\(Int((progress * 100).rounded())) percent")
+                ProgressView(value: progress)
+                    .accessibilityLabel("Downloading \(descriptor.displayName)")
+                    .accessibilityValue("\(Int((progress * 100).rounded())) percent")
             case .failed(let error):
-                Text(error.localizedDescription)
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.red)
-            case .notDownloaded where !descriptor.downloadable:
-                Text(descriptor.conversionStatus ?? "This model cannot be downloaded yet.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.subtle)
-            default:
+            case .ready, .notDownloaded:
                 EmptyView()
             }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func modelSubtitle(_ descriptor: SingModelDescriptor, state: SingModelManager.ModelState) -> String {
+        let size = descriptor.totalDownloadSizeBytes.map(viewModel.byteCount)
+        switch state {
+        case .ready:
+            return [String(localized: "Downloaded"), size].compactMap { $0 }.joined(separator: " · ")
+        case .downloading(let progress):
+            return String(localized: "Downloading… \(Int((progress * 100).rounded()))%")
+        case .failed:
+            return String(localized: "Download failed")
+        case .notDownloaded:
+            return size ?? String(localized: "Not downloaded")
         }
     }
 
     @ViewBuilder
-    private func modelAction(_ descriptor: SingModelDescriptor) -> some View {
-        switch viewModel.modelStates[descriptor.id] {
+    private func modelAction(_ descriptor: SingModelDescriptor, state: SingModelManager.ModelState) -> some View {
+        switch state {
         case .ready:
-            Button("Delete", role: .destructive) {
-                viewModel.deleteModel(descriptor)
+            Button(role: .destructive) {
+                modelPendingDeletion = descriptor
+            } label: {
+                Image(systemName: "trash")
             }
             .buttonStyle(.bordered)
+            .accessibilityLabel("Delete \(descriptor.displayName)")
             .accessibilityIdentifier("sing-delete-\(descriptor.id.rawValue)")
         case .downloading:
             Button("Cancel") {
@@ -144,14 +195,12 @@ struct SingContentView: View {
                 viewModel.download(descriptor)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!descriptor.downloadable)
             .accessibilityIdentifier("sing-retry-download-\(descriptor.id.rawValue)")
-        case .notDownloaded, nil:
+        case .notDownloaded:
             Button("Download") {
                 viewModel.download(descriptor)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!descriptor.downloadable)
             .accessibilityIdentifier("sing-download-\(descriptor.id.rawValue)")
         }
     }

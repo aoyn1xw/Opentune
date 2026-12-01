@@ -31,7 +31,10 @@ struct OpenSharePublicPageFetcher: Sendable {
         self.sleep = sleep
     }
 
-    func data(for url: URL, maxBytes: Int, timeout: TimeInterval = OpenShareHTTPClient.maxRequestTimeout) async throws -> Data {
+    func data(
+        for url: URL, maxBytes: Int, timeout: TimeInterval = OpenShareHTTPClient.maxRequestTimeout,
+        body: Data? = nil, headers: [String: String] = [:]
+    ) async throws -> Data {
         var current = url
         var retriedAfterRateLimit = false
         for _ in 0...OpenShareLimits.maxRedirects {
@@ -40,9 +43,11 @@ struct OpenSharePublicPageFetcher: Sendable {
                 throw OpenShareError.invalidURL(reason: "The page wasn't fetched because \(problem).")
             }
             var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-            request.httpMethod = "GET"
+            request.httpMethod = body == nil ? "GET" : "POST"
+            request.httpBody = body
             request.httpShouldHandleCookies = false
             request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
+            for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
 
             let result: (data: Data, response: HTTPURLResponse)
             do {
@@ -98,20 +103,25 @@ package struct SpotifyEmbedRetrieval: Sendable, Hashable {
     package var artwork: OpenShareArtwork?
     package var possiblyTruncated: Bool
     package var expectedTotal: Int?
+    package var sourceCursor: Int?
 
-    package init(tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool, expectedTotal: Int? = nil) {
+    package init(
+        tracks: [OpenShareTrack], title: String, artwork: OpenShareArtwork? = nil, possiblyTruncated: Bool,
+        expectedTotal: Int? = nil, sourceCursor: Int? = nil
+    ) {
         self.tracks = tracks
         self.title = title
         self.artwork = artwork
         self.possiblyTruncated = possiblyTruncated
         self.expectedTotal = expectedTotal
+        self.sourceCursor = sourceCursor
     }
 }
 
 public final class SpotifyEmbedProvider: OpenShareProvider {
     public let id: OpenShareProviderID = .spotify
     public let capabilities: OpenShareProviderCapabilities = [
-        .publicPlaylists, .artwork, .explicitFlags, .summaries, .shortLinks,
+        .publicPlaylists, .artwork, .explicitFlags, .summaries, .shortLinks, .batches,
     ]
     public let authorizationRequirement: OpenShareAuthorizationRequirement = .none
     public var urlPatterns: [OpenShareURLPattern] { SpotifyLinkParser.urlPatterns }
@@ -119,6 +129,10 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
     package static let possiblyTruncatedMetadataKey = "possiblyTruncated"
     package static let expectedTotalMetadataKey = "expectedTotal"
     package static let embedTrackLimit = 100
+    package static let nextBatchOffsetMetadataKey = "nextBatchOffset"
+    static let maxBatchBytes = 4 * 1024 * 1024
+    static let batchQueryHash = "bb67e0af06e8d6f52b531f97468ee4acd44cd0f82b988e15c2ea47b1148efc77"
+    static let batchEndpoint = URL(string: "https://api-partner.spotify.com/pathfinder/v2/query")!
     static let maxEmbedPageBytes = 512 * 1024
     static let maxOEmbedBytes = 64 * 1024
 
@@ -153,7 +167,12 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         let retrieved = try await retrieve(reference)
         progress?(OpenShareRetrievalProgress(loadedTracks: retrieved.tracks.count, totalTracks: retrieved.expectedTotal))
         var metadata: OpenShareMetadata?
-        if retrieved.possiblyTruncated { metadata = [Self.possiblyTruncatedMetadataKey: .bool(true)] }
+        if retrieved.possiblyTruncated {
+            metadata = [
+                Self.possiblyTruncatedMetadataKey: .bool(true),
+                Self.nextBatchOffsetMetadataKey: .number(Double(retrieved.sourceCursor ?? retrieved.tracks.count)),
+            ]
+        }
         if let total = retrieved.expectedTotal {
             metadata = (metadata ?? [:]).merging([Self.expectedTotalMetadataKey: .number(Double(total))]) { _, new in new }
         }
@@ -188,9 +207,51 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
         let possiblyTruncated = tracks.count == Self.embedTrackLimit || (expectedTotal.map { tracks.count < $0 } ?? false)
         return SpotifyEmbedRetrieval(
             tracks: tracks, title: page.title ?? "Untitled playlist", artwork: try? await cover,
-            possiblyTruncated: possiblyTruncated, expectedTotal: expectedTotal
+            possiblyTruncated: possiblyTruncated, expectedTotal: expectedTotal, sourceCursor: page.lastRowNumber
         )
     }
+
+    public func playlistBatch(for reference: OpenSharePlaylistReference, offset: Int, limit: Int) async throws -> OpenSharePlaylistBatch {
+        try check(reference)
+        let pageURL = URL(string: "https://open.spotify.com/embed/playlist/\(reference.id)")!
+        let pageData = try await fetcher.data(for: pageURL, maxBytes: Self.maxEmbedPageBytes)
+        guard let html = String(data: pageData, encoding: .utf8), let token = SpotifyBatchParser.sessionToken(in: html) else {
+            throw Self.batchUnavailable
+        }
+        let start = max(0, offset)
+        let count = min(max(1, limit), Self.embedTrackLimit)
+        let query: [String: Any] = [
+            "operationName": "fetchPlaylist",
+            "variables": ["uri": "spotify:playlist:\(reference.id)", "offset": start, "limit": count, "enableWatchFeedEntrypoint": false],
+            "extensions": ["persistedQuery": ["version": 1, "sha256Hash": Self.batchQueryHash]],
+        ]
+        let body = try JSONSerialization.data(withJSONObject: query)
+        let data: Data
+        do {
+            data = try await fetcher.data(
+                for: Self.batchEndpoint, maxBytes: Self.maxBatchBytes, body: body,
+                headers: [
+                    "Authorization": "Bearer \(token)",
+                    "Content-Type": "application/json;charset=UTF-8",
+                    "Accept": "application/json",
+                    "app-platform": "WebPlayer",
+                ]
+            )
+        } catch let error as OpenShareError {
+            switch error {
+            case .rateLimited, .network: throw error
+            default: throw Self.batchUnavailable
+            }
+        }
+        guard let page = SpotifyBatchParser.parse(data, offset: start) else { throw Self.batchUnavailable }
+        let consumed = start + page.itemCount
+        let more = page.itemCount > 0 && (page.total.map { consumed < $0 } ?? (page.itemCount == count))
+        return OpenSharePlaylistBatch(tracks: page.tracks, totalTracks: page.total, nextOffset: more ? consumed : nil)
+    }
+
+    static let batchUnavailable = OpenShareError.unsupportedFormat(
+        "Spotify didn't allow the rest of this playlist to be read. Import a playlist file to bring over the remaining songs."
+    )
 
     private func check(_ reference: OpenSharePlaylistReference) throws {
         guard reference.provider == .spotify, reference.kind == .playlist else {
@@ -224,6 +285,57 @@ public final class SpotifyEmbedProvider: OpenShareProvider {
     }
 }
 
+enum SpotifyBatchParser {
+    struct Page {
+        var tracks: [OpenShareTrack]
+        var itemCount: Int
+        var total: Int?
+    }
+
+    static func sessionToken(in html: String) -> String? {
+        guard let marker = html.range(of: "\"accessToken\":\"") else { return nil }
+        let tail = html[marker.upperBound...]
+        guard let end = tail.firstIndex(of: "\"") else { return nil }
+        let token = String(tail[..<end])
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        guard token.count >= 32, token.count <= 512, token.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return token
+    }
+
+    static func parse(_ data: Data, offset: Int) -> Page? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let playlist = (root["data"] as? [String: Any])?["playlistV2"] as? [String: Any],
+              let content = playlist["content"] as? [String: Any],
+              let items = content["items"] as? [[String: Any]] else { return nil }
+        var tracks: [OpenShareTrack] = []
+        for (index, item) in items.enumerated() {
+            guard let wrapper = item["itemV2"] as? [String: Any],
+                  let track = wrapper["data"] as? [String: Any],
+                  track["__typename"] as? String == "Track",
+                  let rawTitle = track["name"] as? String,
+                  let title = OpenShareProviderText.clean(rawTitle) else { continue }
+            let artistItems = (track["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artists = artistItems.compactMap { (($0["profile"] as? [String: Any])?["name"] as? String).flatMap(OpenShareProviderText.clean) }
+            let durationMs = ((track["trackDuration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.int64Value
+            let isExplicit = ((track["contentRating"] as? [String: Any])?["label"] as? String) == "EXPLICIT"
+            let albumName = ((track["albumOfTrack"] as? [String: Any])?["name"] as? String).flatMap(OpenShareProviderText.clean)
+            let position = offset + index
+            tracks.append(OpenShareTrack(
+                id: "spotify:embed:\(position)",
+                title: title,
+                artists: artists.map { OpenShareArtist(name: $0) },
+                album: albumName.map { OpenShareAlbum(title: $0) },
+                durationMs: durationMs.flatMap { $0 > 0 ? $0 : nil },
+                isExplicit: isExplicit ? true : nil,
+                recordingVersion: isExplicit ? [.explicit] : nil,
+                position: position
+            ))
+        }
+        let total = (content["totalCount"] as? NSNumber)?.intValue
+        return Page(tracks: tracks, itemCount: items.count, total: total)
+    }
+}
+
 enum SpotifyEmbedParser {
     struct Row {
         var title: String
@@ -237,6 +349,7 @@ enum SpotifyEmbedParser {
         var rows: [Row]
         var expectedTotal: Int?
         var sawRowShape: Bool
+        var lastRowNumber: Int?
 
         var isPlaylistPage: Bool { title != nil }
         var hasDurations: Bool { rows.contains { $0.durationMs != nil } }
@@ -283,7 +396,10 @@ enum SpotifyEmbedParser {
             rows.append(Row(title: cleanTitle, artists: artists, durationMs: durationMs, isExplicit: isExplicit))
             index = next
         }
-        return Page(title: title, rows: rows, expectedTotal: songTotal(in: lines.map(\.joined).joined(separator: "\n")), sawRowShape: sawRowShape)
+        return Page(
+            title: title, rows: rows, expectedTotal: songTotal(in: lines.map(\.joined).joined(separator: "\n")),
+            sawRowShape: sawRowShape, lastRowNumber: lastNumber > 0 ? lastNumber : nil
+        )
     }
 
     static func track(_ row: Row, position: Int) -> OpenShareTrack {

@@ -68,12 +68,19 @@ struct GeneralSettingsView: View {
 
 struct AppearanceSettingsView: View {
     @AppStorage("appearance.colorScheme") private var colorSchemeSetting = "system"
-    @AppStorage(AppTheme.accentStorageKey) private var accentPresetRaw = AppTheme.AccentPreset.crimson.rawValue
     @AppStorage("appearance.artworkColors") private var artworkColors = true
     @AppStorage("player.animatedBackground") private var animatedBackgrounds = true
     @AppStorage(Haptics.enabledKey) private var hapticsEnabled = true
     @AppStorage("appearance.font") private var font = "system"
     @AppStorage("appearance.weight") private var weight = "regular"
+    @AppStorage(MotionArtworkPreference.storageKey) private var motionArtwork = MotionArtworkPreference.standard.rawValue
+
+    private var motionArtworkEnabled: Binding<Bool> {
+        Binding(
+            get: { MotionArtworkPreference(stored: motionArtwork).isEnabled },
+            set: { motionArtwork = ($0 ? MotionArtworkPreference.standard : .off).rawValue }
+        )
+    }
 
     var body: some View {
         Form {
@@ -84,20 +91,31 @@ struct AppearanceSettingsView: View {
                     Text("Dark").tag("dark")
                 }
 
-                Picker("Accent color", selection: $accentPresetRaw) {
-                    ForEach(AppTheme.AccentPreset.allCases) { preset in
-                        Label {
-                            Text(preset.displayName)
-                        } icon: {
-                            Image(systemName: "circle.fill")
-                                .foregroundStyle(preset.color)
-                        }
-                        .tag(preset.rawValue)
-                    }
-                }
-
                 Toggle("Artwork-based colors", isOn: $artworkColors)
                 Toggle("Animated backgrounds", isOn: $animatedBackgrounds)
+            }
+
+            Section {
+                Toggle("Motion artwork", isOn: motionArtworkEnabled)
+                    .onChange(of: motionArtwork) {
+                        MotionArtworkManager.shared.preferenceChanged()
+                    }
+            } footer: {
+                Text("Plays a short, silent video loop in place of the cover on album pages and in Now Playing, and offers it to the system Now Playing display. The catalogue OpenTune browses has no animated covers, so motion artwork comes only from a video or animated image you add from an album's More menu, or from a video track inside a file you imported. It stays on this device and needs no network. Apple Music's animated covers aren't offered to other apps through Apple's public APIs. Loops pause with Reduce Motion, Auto-Play Video Previews off, Low Power Mode, or when the device is hot.")
+            }
+
+            Section {
+                AccentSwatchGrid()
+                    .listRowInsets(EdgeInsets(top: AppSpacing.sm, leading: AppSpacing.md, bottom: AppSpacing.sm, trailing: AppSpacing.md))
+            } header: {
+                HStack {
+                    Text("Accent Color")
+                    Spacer()
+                    Text(AppTheme.currentPreset.displayName)
+                        .foregroundStyle(AppTheme.textAccent)
+                }
+            } footer: {
+                Text("The accent applies across the app, widgets and Live Activities as soon as you pick it.")
             }
 
             Section("Text") {
@@ -123,5 +141,40 @@ struct AppearanceSettingsView: View {
         }
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AccentSwatchGrid: View {
+    private let columns = [GridItem(.adaptive(minimum: 44), spacing: AppSpacing.sm)]
+
+    var body: some View {
+        let selected = AppTheme.currentPreset
+        LazyVGrid(columns: columns, spacing: AppSpacing.sm) {
+            ForEach(AppTheme.AccentPreset.allCases) { preset in
+                Button {
+                    Haptics.selection()
+                    withAnimation(.snappy(duration: 0.25)) { AccentStore.shared.select(preset) }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(preset.color.gradient)
+                            .frame(width: 36, height: 36)
+                        if preset == selected {
+                            Circle()
+                                .strokeBorder(preset.color, lineWidth: 2.5)
+                                .frame(width: 46, height: 46)
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 48, height: 48)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(preset.displayName)
+                .accessibilityAddTraits(preset == selected ? [.isSelected] : [])
+            }
+        }
     }
 }

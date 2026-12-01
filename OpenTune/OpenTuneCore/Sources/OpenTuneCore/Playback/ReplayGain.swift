@@ -63,4 +63,18 @@ public enum ReplayGain {
         if let norm { return ReplayGainInfo(gainDb: norm, peak: nil, source: "iTunNORM") }
         return nil
     }
+
+    public static let albumGainKeys = ["replaygain_album_gain"]
+    public static let albumPeakKeys = ["replaygain_album_peak"]
+
+    public static func albumInfo(fromTags tags: [(key: String, value: String)]) -> ReplayGainInfo? {
+        var gain: Double?
+        var peak: Double?
+        for (key, value) in tags {
+            let k = key.lowercased()
+            if gain == nil, albumGainKeys.contains(where: k.contains) { gain = parseGain(value) }
+            if peak == nil, albumPeakKeys.contains(where: k.contains) { peak = parsePeak(value) }
+        }
+        return gain.map { ReplayGainInfo(gainDb: $0, peak: peak, source: "ReplayGain") }
+    }
 }

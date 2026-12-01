@@ -52,6 +52,12 @@ troubleshooting, the integration policy and a full API reference.
 
 - ``OpenShareTransferView``
 - ``OpenShareHistoryView``
+- ``OpenShareExportView``
+- ``OpenShareSyncView``
+- ``OpenShareMergeView``
+- ``OpenShareExportSheet``
+- ``OpenShareSyncSheet``
+- ``OpenShareMergeSheet``
 - ``OpenShareTransferSource``
 
 ### Configuration
@@ -161,7 +167,7 @@ troubleshooting, the integration policy and a full API reference.
 - ``OpenShareMetadata``
 - ``OpenShareJSONValue``
 
-### The OpenShare Document
+### The Open Share Document
 
 - ``OpenShareDocument``
 - ``OpenShareTransferRecord``
@@ -194,3 +200,25 @@ troubleshooting, the integration policy and a full API reference.
 
 - ``OpenShareError``
 - ``OpenShareLimits``
+
+### Export, Sync and Merge
+
+- ``OpenSharePlaylistLibrary``
+- ``OpenShareLibraryPlaylist``
+- ``OpenShareLibraryPlaylistContents``
+- ``OpenSharePlaylistUpdate``
+- ``OpenShareExportFormat``
+- ``OpenShareExportBundle``
+- ``OpenShareExporter``
+- ``OpenShareSyncLink``
+- ``OpenShareSyncPolicy``
+- ``OpenShareSyncPlan``
+- ``OpenShareSyncDecisions``
+- ``OpenShareSyncPreview``
+- ``OpenShareSyncResult``
+- ``OpenShareSyncHistoryEntry``
+- ``OpenSharePlaylistDiff``
+- ``PlaylistMergeEngine``
+- ``OpenShareMergePlan``
+- ``OpenShareMergeOptions``
+- ``OpenShareTrackIdentity``

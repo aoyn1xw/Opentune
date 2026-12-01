@@ -16,6 +16,8 @@ struct CollectionView: View {
     @State private var structuredError: StructuredNetworkError?
     @State private var headerTint: Color?
     @State private var downloadedAllBanner = false
+    @State private var motionTarget: MotionArtworkTarget?
+    @State private var motionEditor = MotionArtworkEditorModel()
 
     private var shareURL: URL {
         URL(string: "https://music.youtube.com/browse/\(browseId)")!
@@ -26,7 +28,13 @@ struct CollectionView: View {
             VStack(spacing: 0) {
                 if let page {
                     DetailHeader(
-                        cover: { Artwork(url: page.thumbnailUrl, size: Art.header, corner: 14) },
+                        cover: {
+                            if let motionTarget {
+                                MotionArtworkView(albumKeys: motionTarget.keys, staticURL: page.thumbnailUrl, size: Art.header, corner: 14)
+                            } else {
+                                Artwork(url: page.thumbnailUrl, size: Art.header, corner: 14)
+                            }
+                        },
                         title: page.title.isEmpty ? initialTitle : page.title,
                         subtitle: page.subtitle,
                         countText: songCount(page.songs.count),
@@ -43,6 +51,8 @@ struct CollectionView: View {
                             downloadedAllBanner = true
                         }
                     )
+
+                    MotionArtworkStatusLabel(model: motionEditor)
 
                     if downloadedAllBanner {
                         Label("Queued \(page.songs.count) songs for download", systemImage: "arrow.down.circle.fill")
@@ -135,6 +145,11 @@ struct CollectionView: View {
                         ShareLink(item: shareURL) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }
+                        if let motionTarget {
+                            Section {
+                                MotionArtworkMenuItems(model: motionEditor, target: motionTarget)
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .accessibilityLabel("More options")
@@ -161,10 +176,13 @@ struct CollectionView: View {
         .task(id: page?.thumbnailUrl) {
             await extractHeaderTint(from: page?.thumbnailUrl)
         }
+        .motionArtworkEditor(motionEditor, target: motionTarget)
     }
 
     private func applyPage(_ nextPage: CollectionPage) {
         page = nextPage
+        let title = nextPage.title.isEmpty ? (initialTitle ?? "") : nextPage.title
+        motionTarget = BrowseType.of(browseId) == .album ? .album(browseId: browseId, title: title, songs: nextPage.songs) : nil
         cachedDiscSections = Self.discSections(nextPage.songs)
         cachedDurationText = collectionLengthText(nextPage.songs)
     }

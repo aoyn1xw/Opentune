@@ -118,3 +118,18 @@ source.
 - [Quick start](QuickStart.md)
 - [Destination adapters](DestinationAdapters.md)
 - [Integration policy](IntegrationPolicy.md)
+
+## Export, Sync and Merge
+
+Beyond transfers, the SDK owns three more flows, each a SwiftUI view that takes the same
+`OpenShareConfiguration`:
+
+| Flow | View | Guide |
+| --- | --- | --- |
+| Export playlists as `.openshare`, property list, XML, JSON or CSV | `OpenShareExportView` | [Export](Export.md) |
+| Keep imported playlists up to date with their source | `OpenShareSyncView` | [Sync](Sync.md) |
+| Combine playlists into a new one | `OpenShareMergeView` | [Merge](Merge.md) |
+
+They require the destination adapter to adopt `OpenSharePlaylistLibrary`
+([Destination adapters](DestinationAdapters.md#playlist-library-capability)). In user-facing text
+the product is called **Open Share**.

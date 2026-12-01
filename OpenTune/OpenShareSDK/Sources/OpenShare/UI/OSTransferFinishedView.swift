@@ -25,6 +25,7 @@ struct OSTransferFinishedView: View {
                     header
                     summary
                     actions(proxy)
+                    if coordinator.syncLink != nil { syncSection }
                     if !result.failedTracks.isEmpty { failedSection.id(Anchor.failed) }
                     if !result.transferredTracks.isEmpty { transferredSection }
                 }
@@ -66,6 +67,21 @@ struct OSTransferFinishedView: View {
         }
     }
 
+    private var syncSection: some View {
+        VStack(alignment: .leading, spacing: OSMetrics.spacingXS) {
+            Toggle(isOn: Binding(get: { coordinator.keepsInSync }, set: { coordinator.setKeepsInSync($0) })) {
+                Label("Keep in Sync", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.body.weight(.semibold))
+            }
+            Text("This playlist is linked to its source. When this is on, Open Share checks the source in the background when the system allows it. What it finds waits for your review in Open Share Sync, where you can also let new songs be added automatically.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(OSMetrics.spacingM)
+        .osCardBackground()
+    }
+
     private enum Anchor: Hashable {
         case failed
     }
@@ -79,14 +95,14 @@ struct OSTransferFinishedView: View {
             )
             .shadow(color: .primary.opacity(0.18), radius: 14, y: 6)
             .overlay(alignment: .bottomTrailing) {
-                Image(systemName: result.outcome.symbolName)
+                Image(systemName: isBatchCheckpoint ? "checkmark.circle.fill" : result.outcome.symbolName)
                     .font(.largeTitle.bold())
-                    .foregroundStyle(result.outcome.color)
+                    .foregroundStyle(isBatchCheckpoint ? Color.green : result.outcome.color)
                     .background(Circle().fill(OSColor.cardBackground))
                     .background(Circle().fill(OSColor.groupedBackground).padding(-3))
                     .accessibilityHidden(true)
             }
-            Text(result.outcome.title)
+            Text(isBatchCheckpoint ? "Batch Complete" : result.outcome.title)
                 .font(.title.bold())
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
@@ -104,9 +120,32 @@ struct OSTransferFinishedView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var isBatchCheckpoint: Bool {
+        coordinator.canLoadNextBatch && result.failedTracks.isEmpty && result.skippedTrackCount == 0 && result.destinationPlaylistID != nil
+    }
+
+    private var nextBatchCaption: String? {
+        guard let range = coordinator.nextBatchRange else { return nil }
+        if let last = range.last, let total = result.reportedTotalTracks {
+            return "Songs \(range.first)–\(last) of \(total) are next."
+        }
+        return "Checks the playlist for songs after the first \(range.first - 1)."
+    }
+
     private var outcomeDescription: String {
         let destination = coordinator.destinationName
         let added = result.transferredTracks.count
+        if coordinator.canLoadNextBatch, result.destinationPlaylistID != nil {
+            let missing = result.failedTracks.count + result.skippedTrackCount
+            let progress: String
+            if let total = result.reportedTotalTracks, total > result.totalTracks {
+                progress = "\(added) of \(total) songs are in your playlist in \(destination) so far."
+            } else {
+                progress = "\(added) \(added == 1 ? "song is" : "songs are") in your playlist in \(destination) so far."
+            }
+            let failures = missing > 0 ? " \(missing) couldn't be transferred." : ""
+            return progress + failures + " Tap Next Batch to continue with the next \(OpenShareTransferSession.batchSize)."
+        }
         switch result.outcome {
         case .completed:
             return "All \(added) \(added == 1 ? "song was" : "songs were") added to your new playlist in \(destination)."
@@ -182,8 +221,28 @@ struct OSTransferFinishedView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
                 }
-                .osGlassButton(prominent: true)
+                .osGlassButton(prominent: !coordinator.canLoadNextBatch)
                 .controlSize(.large)
+            }
+            if coordinator.canLoadNextBatch {
+                VStack(spacing: OSMetrics.spacingXS) {
+                    Button {
+                        Task { await coordinator.nextBatch() }
+                    } label: {
+                        Label("Next Batch", systemImage: "arrow.forward.circle.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .osGlassButton(prominent: true)
+                    .controlSize(.large)
+                    .accessibilityHint("Transfers the next \(OpenShareTransferSession.batchSize) songs into the same playlist")
+                    if let nextBatchCaption {
+                        Text(nextBatchCaption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             if canRetry {
                 actionButton(result.failedTracks.isEmpty ? "Retry Transfer" : "Retry Failed Songs", "arrow.clockwise") {

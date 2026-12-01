@@ -58,6 +58,11 @@ public enum DownloadFailureCategory: String, Codable, Hashable, Sendable {
     }
 }
 
+public enum DownloadOrigin: String, Codable, Hashable, Sendable {
+    case manual
+    case automatic
+}
+
 public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
     public var id: String { videoId }
     public var videoId: String
@@ -74,8 +79,11 @@ public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
     public var batchId: String?
     public var batchTitle: String?
     public var failureCategory: DownloadFailureCategory?
+    public var origin: DownloadOrigin
     public var createdAt: Date
     public var updatedAt: Date
+
+    public var isAutomatic: Bool { origin == .automatic }
 
     public var hasKnownProgress: Bool {
         if state == .completed { return true }
@@ -87,8 +95,10 @@ public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
         song: Song,
         priority: DownloadPriority = .normal,
         batchId: String? = nil,
-        batchTitle: String? = nil
+        batchTitle: String? = nil,
+        origin: DownloadOrigin = .manual
     ) {
+        self.origin = origin
         self.videoId = song.videoId
         self.song = song
         self.state = .queued
@@ -123,6 +133,7 @@ public struct DownloadJob: Codable, Sendable, Identifiable, Hashable {
         batchId = try c.decodeIfPresent(String.self, forKey: .batchId)
         batchTitle = try c.decodeIfPresent(String.self, forKey: .batchTitle)
         failureCategory = try c.decodeIfPresent(DownloadFailureCategory.self, forKey: .failureCategory)
+        origin = try c.decodeIfPresent(DownloadOrigin.self, forKey: .origin) ?? .manual
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }

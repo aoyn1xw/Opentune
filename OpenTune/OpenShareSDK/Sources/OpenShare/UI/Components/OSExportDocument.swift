@@ -3,7 +3,9 @@ import OpenShareCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct OSExportDocument: FileDocument {
+struct OSExportDocument: FileDocument, Identifiable {
+    var id: String { file.suggestedFilename }
+
     static let readableContentTypes: [UTType] = [.data]
 
     var file: OpenShareEncodedFile
@@ -17,7 +19,9 @@ struct OSExportDocument: FileDocument {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: file.data)
+        let wrapper = FileWrapper(regularFileWithContents: file.data)
+        wrapper.preferredFilename = file.suggestedFilename
+        return wrapper
     }
 
     var contentType: UTType {
@@ -28,29 +32,5 @@ struct OSExportDocument: FileDocument {
     }
 }
 
-enum OSExportFormat: String, CaseIterable, Identifiable {
-    case openShare, xml, csv, json, propertyList
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .openShare: return "Open Share"
-        case .xml: return "XML"
-        case .csv: return "CSV"
-        case .json: return "JSON"
-        case .propertyList: return "Property List"
-        }
-    }
-
-    var format: OpenShareFileFormat {
-        switch self {
-        case .openShare: return .openShare
-        case .xml: return .xml
-        case .csv: return .csv
-        case .json: return .json
-        case .propertyList: return .propertyListXML
-        }
-    }
-}
+typealias OSExportFormat = OpenShareExportFormat
 #endif

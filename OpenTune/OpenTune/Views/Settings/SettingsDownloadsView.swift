@@ -4,6 +4,7 @@ import SwiftUI
 struct DownloadsSettingsView: View {
     @EnvironmentObject private var library: Library
     @ObservedObject private var observer = DownloadProgressObserver.shared
+    @ObservedObject private var intelligent = IntelligentDownloadCoordinator.shared
 
     @AppStorage("downloads.wifiOnly") private var wifiOnlyDownloads = false
 
@@ -33,6 +34,26 @@ struct DownloadsSettingsView: View {
                         .foregroundStyle(AppTheme.subtle)
                         .monospacedDigit()
                 }
+            }
+
+            Section {
+                NavigationLink(value: SettingsDestination.intelligentDownloads) {
+                    LabeledContent {
+                        Text(intelligentSummary)
+                            .foregroundStyle(AppTheme.subtle)
+                    } label: {
+                        Label("Intelligent Downloads", systemImage: "sparkles")
+                    }
+                }
+                if intelligent.status.automaticCount > 0 {
+                    LabeledContent("Downloaded Automatically") {
+                        Text("\(songCount(intelligent.status.automaticCount)) • \(ByteCountFormatter.string(fromByteCount: intelligent.status.automaticBytes, countStyle: .file))")
+                            .foregroundStyle(AppTheme.subtle)
+                            .monospacedDigit()
+                    }
+                }
+            } footer: {
+                Text("Automatically keeps music you are likely to play available offline. Off unless you turn it on.")
             }
 
             if !observer.batches.isEmpty {
@@ -127,6 +148,7 @@ struct DownloadsSettingsView: View {
         .task {
             refreshStorage()
             await observer.reload()
+            await intelligent.loadIfNeeded()
         }
         .onChange(of: library.downloads.count) {
             refreshStorage()
@@ -138,6 +160,13 @@ struct DownloadsSettingsView: View {
                 refreshStorage()
             }
         }
+    }
+
+    private var intelligentSummary: String {
+        guard intelligent.isLoaded else { return "" }
+        guard intelligent.preferences.isEnabled else { return String(localized: "Off") }
+        if let reason = intelligent.status.waitReason { return reason.title }
+        return String(localized: "On")
     }
 
     private func settingsJobRow(_ job: DownloadJob) -> some View {

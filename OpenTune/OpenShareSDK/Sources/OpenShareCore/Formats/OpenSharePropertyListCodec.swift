@@ -55,7 +55,7 @@ package struct OpenSharePropertyListCodec: OpenShareFormatCodec, OpenShareLossPr
             throw OpenShareError.malformedFile("it isn't a valid property list.")
         }
         guard document.format == OpenShareDocument.formatName else {
-            throw OpenShareError.malformedFile("its format is “\(String(document.format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
+            throw OpenShareError.malformedFile("its format is “\(String(document.format.prefix(40)))”, so it isn't an Open Share document.")
         }
         var warnings: [String] = []
         if document.schemaVersion > OpenShareDocument.currentSchemaVersion {

@@ -31,7 +31,7 @@ package enum OpenShareDocumentMigrator {
             throw OpenShareError.malformedFile("it has no “format” key, so it isn't an Open Share document.")
         }
         guard format == OpenShareDocument.formatName else {
-            throw OpenShareError.malformedFile("its format is “\(String(format.prefix(40)))”, not “\(OpenShareDocument.formatName)”.")
+            throw OpenShareError.malformedFile("its format is “\(String(format.prefix(40)))”, so it isn't an Open Share document.")
         }
         let version = try schemaVersion(of: object)
         var warnings: [String] = []

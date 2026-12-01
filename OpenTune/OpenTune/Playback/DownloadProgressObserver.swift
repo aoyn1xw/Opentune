@@ -111,6 +111,19 @@ final class DownloadProgressObserver: ObservableObject {
         Task { await downloadManager.cancel(videoId) }
     }
 
+    var automaticCounts: DownloadManager.Counts {
+        var counts = DownloadManager.Counts()
+        counts.active = activeJobs.reduce(0) { $0 + ($1.isAutomatic ? 1 : 0) }
+        counts.queued = queuedJobs.reduce(0) { $0 + ($1.isAutomatic ? 1 : 0) }
+        counts.paused = pausedJobs.reduce(0) { $0 + ($1.isAutomatic ? 1 : 0) }
+        counts.failed = failedJobs.reduce(0) { $0 + ($1.isAutomatic ? 1 : 0) }
+        return counts
+    }
+
+    var incompleteIds: Set<String> {
+        OfflineAvailability.incompleteIds(in: jobsById.values)
+    }
+
     func cancelAll() {
         guard let downloadManager else { return }
         Task { await downloadManager.cancelAll() }
@@ -139,7 +152,7 @@ final class DownloadProgressObserver: ObservableObject {
             coalesceTask = nil
             publishStagedNow()
             if job.state == .completed || job.state == .failed {
-                library?.handleDownloadTerminalState()
+                library?.handleDownloadTerminalState(job)
             }
             return
         }

@@ -222,6 +222,26 @@ public struct QueueState: Codable, Hashable, Sendable {
         }
     }
 
+    public mutating func shuffleUpcoming(ordered songs: [Song]) {
+        guard let playing = currentEntry else { return }
+        if !isShuffled { originalOrder = entries.map(\.id) }
+        let upcomingManual = entries.indices
+            .filter { $0 > index && entries[$0].isManual }
+            .map { entries[$0] }
+        let manualIds = Set(upcomingManual.map(\.id))
+        var pool = entries.filter { $0.id != playing.id && !manualIds.contains($0.id) }
+        var rest: [Entry] = []
+        rest.reserveCapacity(pool.count)
+        for song in songs {
+            guard let at = pool.firstIndex(where: { $0.song.videoId == song.videoId }) else { continue }
+            rest.append(pool.remove(at: at))
+        }
+        rest.append(contentsOf: pool)
+        entries = [playing] + upcomingManual + rest
+        index = 0
+        isShuffled = true
+    }
+
     private enum CodingKeys: String, CodingKey {
         case entries, index, isShuffled, originalOrder, nextId
     }

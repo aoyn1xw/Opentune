@@ -103,6 +103,7 @@ struct ExplicitBadge: View {
 }
 
 struct SubtitleLine: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let text: String
     var explicit = false
     var font: Font = .subheadline
@@ -113,7 +114,7 @@ struct SubtitleLine: View {
             Text(text)
                 .font(font)
                 .foregroundStyle(AppTheme.subtle)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
         }
     }
 }
@@ -137,6 +138,7 @@ extension Array where Element == Song {
 }
 
 struct SongRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var status: NowPlayingStatus
     @EnvironmentObject private var library: Library
     @ScaledMetric(relativeTo: .body) private var artworkSize: CGFloat = 50
@@ -204,7 +206,7 @@ struct SongRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
                             .font(.body.weight(.medium))
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             .foregroundStyle(isPlaying ? AppTheme.textAccent : AppTheme.primaryText)
 
                         HStack(spacing: 5) {
@@ -299,7 +301,6 @@ struct SongDownloadStatusBadge: View {
 struct SongMenu: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
-    @ObservedObject private var downloadObserver = DownloadProgressObserver.shared
     @Environment(\.openRoute) private var openRoute
     let song: Song
     var inPlaylist: String?
@@ -382,52 +383,7 @@ struct SongMenu: View {
             }
 
             Section("Offline") {
-                if song.isLocalTrack {
-                    Button { editingInfo = true } label: {
-                        Label("Edit Info", systemImage: "pencil")
-                    }
-                } else if library.isDownloaded(song) {
-                    Button(role: .destructive) {
-                        library.removeDownload(song.videoId)
-                    } label: {
-                        Label("Remove Download", systemImage: "trash")
-                    }
-                } else if let state = downloadObserver.state(for: song.videoId),
-                          [.queued, .resolving, .downloading, .verifying].contains(state) {
-                    Button {
-                        library.pauseDownload(song.videoId)
-                    } label: {
-                        Label("Pause Download", systemImage: "pause.circle")
-                    }
-                    Button(role: .destructive) {
-                        library.cancelDownload(song.videoId)
-                    } label: {
-                        Label("Cancel Download", systemImage: "xmark.circle")
-                    }
-                } else if downloadObserver.state(for: song.videoId) == .paused {
-                    Button {
-                        library.resumeDownload(song.videoId)
-                    } label: {
-                        Label("Resume Download", systemImage: "play.circle")
-                    }
-                    Button(role: .destructive) {
-                        library.cancelDownload(song.videoId)
-                    } label: {
-                        Label("Cancel Download", systemImage: "xmark.circle")
-                    }
-                } else if downloadObserver.state(for: song.videoId) == .failed {
-                    Button {
-                        library.retryDownload(song.videoId)
-                    } label: {
-                        Label("Retry Download", systemImage: "arrow.clockwise.circle")
-                    }
-                } else {
-                    Button {
-                        library.download(song)
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                    }
-                }
+                SongOfflineMenuItems(song: song) { editingInfo = true }
             }
 
             Section("Navigate") {
@@ -453,12 +409,68 @@ struct SongMenu: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(Text("More options for \(song.title)"))
         .sheet(isPresented: $choosingPlaylist) { PlaylistPicker(song: song) }
         .sheet(isPresented: $editingInfo) { TrackMetadataEditor(videoId: song.videoId) }
+    }
+}
+
+struct SongOfflineMenuItems: View {
+    @EnvironmentObject private var library: Library
+    @ObservedObject private var downloadObserver = DownloadProgressObserver.shared
+    let song: Song
+    var onEditInfo: () -> Void
+
+    var body: some View {
+        if song.isLocalTrack {
+            Button { onEditInfo() } label: {
+                Label("Edit Info", systemImage: "pencil")
+            }
+        } else if library.isDownloaded(song) {
+            Button(role: .destructive) {
+                library.removeDownload(song.videoId)
+            } label: {
+                Label("Remove Download", systemImage: "trash")
+            }
+        } else if let state = downloadObserver.state(for: song.videoId),
+                  [.queued, .resolving, .downloading, .verifying].contains(state) {
+            Button {
+                library.pauseDownload(song.videoId)
+            } label: {
+                Label("Pause Download", systemImage: "pause.circle")
+            }
+            Button(role: .destructive) {
+                library.cancelDownload(song.videoId)
+            } label: {
+                Label("Cancel Download", systemImage: "xmark.circle")
+            }
+        } else if downloadObserver.state(for: song.videoId) == .paused {
+            Button {
+                library.resumeDownload(song.videoId)
+            } label: {
+                Label("Resume Download", systemImage: "play.circle")
+            }
+            Button(role: .destructive) {
+                library.cancelDownload(song.videoId)
+            } label: {
+                Label("Cancel Download", systemImage: "xmark.circle")
+            }
+        } else if downloadObserver.state(for: song.videoId) == .failed {
+            Button {
+                library.retryDownload(song.videoId)
+            } label: {
+                Label("Retry Download", systemImage: "arrow.clockwise.circle")
+            }
+        } else {
+            Button {
+                library.download(song)
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
+        }
     }
 }
 
@@ -538,7 +550,8 @@ struct PreviewButton: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.primaryText)
                 }
-                .frame(width: 28, height: 28)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(previews.isPreviewing(song) ? "Stop preview of \(song.title)" : "Preview \(song.title), 15 seconds")
@@ -863,10 +876,8 @@ extension EnvironmentValues {
 
 enum LibraryDestination: Hashable {
     case collections
-    case smartPlaylists
     case imported
     case automaticCollection(AutomaticCollection)
-    case smartPlaylist(id: String)
     case localCollection(title: String, subtitle: String, songs: [Song])
 }
 
@@ -887,13 +898,15 @@ struct RoutedStack<Content: View>: View {
                 .navigationDestination(for: SettingsDestination.self) { destination in
                     SettingsDestinationView(destination: destination)
                 }
+                .navigationDestination(for: IntelligenceDestination.self) { IntelligenceDestinationView(destination: $0) }
+                .navigationDestination(for: AudioDestination.self) { AudioDestinationView(destination: $0) }
+                .navigationDestination(for: StatisticsDestination.self) { StatisticsDestinationView(destination: $0) }
+                .navigationDestination(for: OfflineDestination.self) { OfflineDestinationView(destination: $0) }
                 .navigationDestination(for: LibraryDestination.self) { destination in
                     switch destination {
                     case .collections: LibraryView.CollectionsListView()
-                    case .smartPlaylists: LibraryView.SmartPlaylistsListView()
                     case .imported: LibraryView.ImportedListView()
                     case let .automaticCollection(collection): AutomaticCollectionDetailView(collection: collection)
-                    case let .smartPlaylist(id): SmartPlaylistDetailView(id: id)
                     case let .localCollection(title, subtitle, songs):
                         LocalCollectionDetailView(title: title, subtitle: subtitle, songs: songs)
                     }

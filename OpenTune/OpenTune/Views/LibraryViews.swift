@@ -8,6 +8,7 @@ struct LibraryView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var openShare: OpenShareCenter
     @ObservedObject private var downloadObserver = DownloadProgressObserver.shared
+    @ObservedObject private var offlineMixes = OfflineMixStore.shared
     @Environment(\.openRoute) private var openRoute
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openLibraryDestination) private var openLibraryDestination
@@ -26,7 +27,6 @@ struct LibraryView: View {
 
     @State private var showNewFolderAlert = false
     @State private var newFolderName = ""
-    @State private var editingSmartPlaylist: SmartPlaylist?
     @State private var activeSheet: LibrarySheet?
     @State private var recentsSection: RecentsSection = .added
 
@@ -115,7 +115,7 @@ struct LibraryView: View {
 
     private enum LibrarySheet: Identifiable {
         case createPlaylist
-        case smartPlaylistEditor
+        case generatePlaylist
         case bulkPlaylistPicker
         case duplicates
         case storage
@@ -126,7 +126,7 @@ struct LibraryView: View {
         var id: String {
             switch self {
             case .createPlaylist: return "createPlaylist"
-            case .smartPlaylistEditor: return "smartPlaylistEditor"
+            case .generatePlaylist: return "generatePlaylist"
             case .bulkPlaylistPicker: return "bulkPlaylistPicker"
             case .duplicates: return "duplicates"
             case .storage: return "storage"
@@ -171,7 +171,7 @@ struct LibraryView: View {
         }
         .background(AppTheme.background)
         .navigationTitle("Library")
-        .modifier(LibrarySearchModifier(text: $searchText, enabled: currentTab != .statistics))
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search your library")
         .toolbar { toolbarContent }
         .onChange(of: tabRaw) {
             isSelecting = false
@@ -211,18 +211,8 @@ struct LibraryView: View {
             switch sheet {
             case .createPlaylist:
                 CreatePlaylistView()
-            case .smartPlaylistEditor:
-                SmartPlaylistEditorSheet(existing: editingSmartPlaylist) { name, rules, matchAll in
-                    if var existing = editingSmartPlaylist {
-                        existing.name = name
-                        existing.rules = rules
-                        existing.matchAll = matchAll
-                        library.updateSmartPlaylist(existing)
-                    } else {
-                        library.createSmartPlaylist(name: name, rules: rules, matchAll: matchAll)
-                    }
-                    editingSmartPlaylist = nil
-                }
+            case .generatePlaylist:
+                GeneratePlaylistView()
             case .bulkPlaylistPicker:
                 BulkPlaylistPicker(songs: selectedSongsForCurrentTab) {
                     isSelecting = false
@@ -330,10 +320,9 @@ struct LibraryView: View {
                     Label(OpenShareEntry.title, systemImage: OpenShareEntry.symbol)
                 }
                 Button {
-                    editingSmartPlaylist = nil
-                    activeSheet = .smartPlaylistEditor
+                    activeSheet = .generatePlaylist
                 } label: {
-                    Label("New Smart Playlist", systemImage: "wand.and.stars")
+                    Label("Generate Playlist", systemImage: "apple.intelligence")
                 }
                 Button {
                     showNewFolderAlert = true
@@ -626,9 +615,9 @@ struct LibraryView: View {
 
             Button {
                 Haptics.selection()
-                openLibraryDestination?(.smartPlaylists)
+                activeSheet = .generatePlaylist
             } label: {
-                LibraryShortcutTile(title: "Smart Playlists", systemImage: "wand.and.stars", count: library.smartPlaylists.count)
+                LibraryShortcutTile(title: "Generate Playlist", systemImage: "apple.intelligence", count: nil)
             }
             .buttonStyle(.plain)
 
@@ -1288,6 +1277,13 @@ struct LibraryView: View {
 
                 if !songs.isEmpty {
                     Section {
+                        if !isSelecting, !offlineMixes.mixes.isEmpty {
+                            NavigationLink(value: OfflineDestination.mixes) {
+                                OfflineMixesRow(mixes: offlineMixes.mixes)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+
                         playShuffleHeader(songs)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -1303,6 +1299,11 @@ struct LibraryView: View {
                                     toggleSelection(song.videoId)
                                 } else {
                                     player.play(songs, from: index)
+                                }
+                            }
+                            .overlay(alignment: .bottomLeading) {
+                                if !isSelecting {
+                                    AutomaticDownloadMark(videoId: song.videoId)
                                 }
                             }
                             .listRowBackground(Color.clear)
@@ -1329,6 +1330,8 @@ struct LibraryView: View {
         .bottomScrollClearance()
         .task {
             await downloadObserver.reload()
+            offlineMixes.activate()
+            await IntelligentDownloadCoordinator.shared.loadIfNeeded()
         }
     }
 
@@ -1548,105 +1551,7 @@ struct CollectionsListView: View {
         .scrollContentBackground(.hidden)
         .bottomScrollClearance()
         .navigationTitle("Collections")
-        .searchable(text: $searchText, prompt: "Search collections")
-    }
-}
-
-struct SmartPlaylistsListView: View {
-    @EnvironmentObject private var library: Library
-
-    @State private var searchText = ""
-    @State private var editingSmartPlaylist: SmartPlaylist?
-    @State private var showEditor = false
-
-    var body: some View {
-        let filtered = library.smartPlaylists.filter {
-            searchText.isEmpty || FuzzyMatcher.matches(query: searchText, in: [$0.name])
-        }
-
-        List {
-            if filtered.isEmpty {
-                EmptyState(
-                    systemImage: "wand.and.stars",
-                    title: "No smart playlists",
-                    message: "Build rule-based playlists that update automatically as your library grows.",
-                    actionTitle: "Create Smart Playlist"
-                ) {
-                    editingSmartPlaylist = nil
-                    showEditor = true
-                }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else {
-                ForEach(filtered) { sp in
-                    let matches = library.evaluateSmartPlaylist(sp)
-                    NavigationLink(value: LibraryDestination.smartPlaylist(id: sp.id)) {
-                        HStack(spacing: AppSpacing.sm) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: AppRadius.sm, style: .continuous)
-                                    .fill(AppTheme.accent.opacity(0.2))
-                                Image(systemName: "wand.and.stars")
-                                    .foregroundStyle(AppTheme.textAccent)
-                            }
-                            .frame(width: 52, height: 52)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(sp.name)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primaryText)
-                                Text("\(songCount(matches.count)) • \(sp.rules.count) \(sp.rules.count == 1 ? "rule" : "rules")")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.subtle)
-                            }
-                        }
-                    }
-                    .listRowBackground(Color.clear)
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            library.deleteSmartPlaylist(sp.id)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        Button {
-                            editingSmartPlaylist = sp
-                            showEditor = true
-                        } label: {
-                            Label("Edit", systemImage: "pencil")
-                        }
-                        .tint(.blue)
-                    }
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .bottomScrollClearance()
-        .navigationTitle("Smart Playlists")
-        .searchable(text: $searchText, prompt: "Search smart playlists")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    editingSmartPlaylist = nil
-                    showEditor = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("New Smart Playlist")
-            }
-        }
-        .sheet(isPresented: $showEditor) {
-            SmartPlaylistEditorSheet(existing: editingSmartPlaylist) { name, rules, matchAll in
-                if var existing = editingSmartPlaylist {
-                    existing.name = name
-                    existing.rules = rules
-                    existing.matchAll = matchAll
-                    library.updateSmartPlaylist(existing)
-                } else {
-                    library.createSmartPlaylist(name: name, rules: rules, matchAll: matchAll)
-                }
-                editingSmartPlaylist = nil
-            }
-        }
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search collections")
     }
 }
 
@@ -1807,7 +1712,7 @@ struct ImportedListView: View {
         .scrollContentBackground(.hidden)
         .bottomScrollClearance()
         .navigationTitle("Imported")
-        .searchable(text: $searchText, prompt: "Search imported")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search imported")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -2039,6 +1944,45 @@ struct ImportedListView: View {
     }
 }
 
+struct AutomaticDownloadMark: View {
+    @ObservedObject private var index = IntelligentDownloadCoordinator.shared.index
+    let videoId: String
+
+    var body: some View {
+        if index.ids.contains(videoId) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(3)
+                .background(AppTheme.accent, in: Circle())
+                .offset(x: -4, y: 2)
+                .accessibilityLabel("Downloaded automatically")
+        }
+    }
+}
+
+struct OfflineMixesRow: View {
+    let mixes: [OfflineMix]
+
+    var body: some View {
+        HStack(spacing: AppSpacing.sm) {
+            MixCover(songs: mixes.first?.songs ?? [])
+                .frame(width: 50, height: 50)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Offline Mixes")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryText)
+                Text(mixes.map(\.title).prefix(3).joined(separator: " • "))
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.subtle)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Offline Mixes, \(mixes.count) built from your downloads")
+    }
+}
+
 struct BulkActionBar: View {
     var selectedCount: Int
     var showsRemove: Bool = true
@@ -2160,19 +2104,6 @@ private struct SelectionCheckmark: View {
             .background(Circle().fill(.black.opacity(0.45)))
             .padding(AppSpacing.xs)
             .accessibilityHidden(true)
-    }
-}
-
-private struct LibrarySearchModifier: ViewModifier {
-    @Binding var text: String
-    var enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $text, prompt: "Search your library")
-        } else {
-            content
-        }
     }
 }
 
@@ -2298,7 +2229,7 @@ struct IconActionButton: View {
 struct LibraryShortcutTile: View {
     let title: LocalizedStringKey
     let systemImage: String
-    let count: Int
+    let count: Int?
 
     var body: some View {
         HStack(spacing: AppSpacing.sm) {
@@ -2314,9 +2245,16 @@ struct LibraryShortcutTile: View {
                     .foregroundStyle(AppTheme.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text("\(count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(AppTheme.subtle)
+                if let count {
+                    Text("\(count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(AppTheme.subtle)
+                } else {
+                    Text("From a prompt")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -2664,259 +2602,6 @@ struct LocalPlaylistView: View {
         Library.customArtworkURL(for: playlist)?.absoluteString ?? playlist.covers.first
     }
 
-}
-
-struct SmartPlaylistEditorSheet: View {
-    @EnvironmentObject private var library: Library
-    @Environment(\.dismiss) private var dismiss
-
-    let existing: SmartPlaylist?
-    let onSave: (String, [SmartPlaylistRule], Bool) -> Void
-
-    @State private var name: String
-    @State private var matchAll: Bool
-    @State private var rules: [SmartPlaylistRule]
-
-    init(existing: SmartPlaylist?, onSave: @escaping (String, [SmartPlaylistRule], Bool) -> Void) {
-        self.existing = existing
-        self.onSave = onSave
-        _name = State(initialValue: existing?.name ?? "")
-        _matchAll = State(initialValue: existing?.matchAll ?? true)
-        _rules = State(initialValue: existing?.rules ?? [
-            SmartPlaylistRule(field: .isLiked, comparison: .isTrue)
-        ])
-    }
-
-    private var previewCount: Int {
-        let preview = SmartPlaylist(id: "preview", name: name, rules: rules, matchAll: matchAll)
-        return library.evaluateSmartPlaylist(preview).count
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Details") {
-                    TextField("Smart Playlist Name", text: $name)
-                    Picker("Match", selection: $matchAll) {
-                        Text("All rules (AND)").tag(true)
-                        Text("Any rule (OR)").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section("Rules (\(previewCount) matching tracks)") {
-                    ForEach(rules.indices, id: \.self) { index in
-                        VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                            Picker("Field", selection: Binding(
-                                get: { rules[index].field },
-                                set: { newField in
-                                    rules[index].field = newField
-                                    let valid = validComparisons(for: newField)
-                                    if !valid.contains(rules[index].comparison), let first = valid.first {
-                                        rules[index].comparison = first
-                                    }
-                                }
-                            )) {
-                                ForEach(SmartPlaylistRule.Field.allCases, id: \.self) { field in
-                                    Text(fieldLabel(field)).tag(field)
-                                }
-                            }
-
-                            Picker("Comparison", selection: $rules[index].comparison) {
-                                ForEach(validComparisons(for: rules[index].field), id: \.self) { comp in
-                                    Text(comparisonLabel(comp)).tag(comp)
-                                }
-                            }
-
-                            if needsValue(rules[index].comparison) {
-                                TextField("Value", text: $rules[index].value)
-                                    .textInputAutocapitalization(.never)
-                                    .keyboardType(isNumeric(rules[index].field) ? .decimalPad : .default)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .onDelete { offsets in
-                        rules.remove(atOffsets: offsets)
-                    }
-
-                    Button {
-                        rules.append(SmartPlaylistRule(field: .artist, comparison: .contains, value: ""))
-                    } label: {
-                        Label("Add Rule", systemImage: "plus.circle")
-                    }
-                }
-            }
-            .navigationTitle(existing == nil ? "New Smart Playlist" : "Edit Smart Playlist")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let resolved = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        onSave(resolved.isEmpty ? "Smart Playlist" : resolved, rules, matchAll)
-                        dismiss()
-                    }
-                }
-            }
-        }
-    }
-
-    private func validComparisons(for field: SmartPlaylistRule.Field) -> [SmartPlaylistRule.Comparison] {
-        switch field {
-        case .artist, .album, .genre, .title:
-            return [.contains, .notContains, .equals, .notEquals]
-        case .duration, .playCount, .skipCount, .releaseYear, .listeningFrequency:
-            return [.equals, .notEquals, .greaterThan, .lessThan, .atLeast, .atMost]
-        case .isLiked, .isDownloaded:
-            return [.isTrue, .isFalse]
-        case .dateAdded, .lastPlayed, .recentlyDiscovered:
-            return [.withinDays, .olderThanDays]
-        }
-    }
-
-    private func isNumeric(_ field: SmartPlaylistRule.Field) -> Bool {
-        switch field {
-        case .artist, .album, .genre, .title, .isLiked, .isDownloaded: return false
-        default: return true
-        }
-    }
-
-    private func needsValue(_ comp: SmartPlaylistRule.Comparison) -> Bool {
-        comp != .isTrue && comp != .isFalse
-    }
-
-    private func fieldLabel(_ field: SmartPlaylistRule.Field) -> LocalizedStringKey {
-        switch field {
-        case .artist: return "Artist"
-        case .album: return "Album"
-        case .genre: return "Genre"
-        case .title: return "Title"
-        case .duration: return "Duration (sec)"
-        case .playCount: return "Play Count"
-        case .skipCount: return "Skip Count"
-        case .isLiked: return "Favorite"
-        case .isDownloaded: return "Downloaded"
-        case .dateAdded: return "Date Added"
-        case .lastPlayed: return "Last Played"
-        case .releaseYear: return "Release Year"
-        case .listeningFrequency: return "Plays per Week (last 4 weeks)"
-        case .recentlyDiscovered: return "First Played (Discovered)"
-        }
-    }
-
-    private func comparisonLabel(_ comp: SmartPlaylistRule.Comparison) -> LocalizedStringKey {
-        switch comp {
-        case .equals: return "is"
-        case .notEquals: return "is not"
-        case .contains: return "contains"
-        case .notContains: return "does not contain"
-        case .greaterThan: return "greater than"
-        case .lessThan: return "less than"
-        case .atLeast: return "at least"
-        case .atMost: return "at most"
-        case .isTrue: return "is true"
-        case .isFalse: return "is false"
-        case .withinDays: return "within last (days)"
-        case .olderThanDays: return "older than (days)"
-        }
-    }
-}
-
-struct SmartPlaylistDetailView: View {
-    @PlayerHandle private var player
-    @EnvironmentObject private var library: Library
-    let id: String
-
-    @State private var showEditor = false
-
-    var body: some View {
-        if let smartPlaylist = library.smartPlaylists.first(where: { $0.id == id }) {
-            content(smartPlaylist)
-        } else {
-            EmptyState(
-                systemImage: "wand.and.stars",
-                title: "Smart playlist deleted",
-                message: "This smart playlist is no longer in your library."
-            )
-        }
-    }
-
-    private func content(_ smartPlaylist: SmartPlaylist) -> some View {
-        let songs = library.evaluateSmartPlaylist(smartPlaylist)
-        return List {
-            DetailHeader(
-                cover: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: AppRadius.md, style: .continuous)
-                            .fill(AppTheme.accent.opacity(0.2))
-                        Image(systemName: "wand.and.stars")
-                            .font(.largeTitle)
-                            .foregroundStyle(AppTheme.accent)
-                    }
-                },
-                title: smartPlaylist.name,
-                subtitle: "\(smartPlaylist.rules.count) \(smartPlaylist.rules.count == 1 ? "rule" : "rules") • \(smartPlaylist.matchAll ? "match all" : "match any")",
-                countText: songCount(songs.count),
-                durationText: totalLengthText(songs),
-                isExplicit: songs.contains { $0.isExplicit == true },
-                showsDownload: true,
-                allDownloaded: !songs.isEmpty && songs.allSatisfy { library.isDownloaded($0) },
-                isEmpty: songs.isEmpty,
-                onPlay: { player.play(songs) },
-                onShuffle: { player.play(songs.shuffled()) },
-                onDownload: { library.downloadAll(songs) }
-            )
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            if songs.isEmpty {
-                EmptyState(
-                    systemImage: "wand.and.stars",
-                    title: "No matching songs",
-                    message: "Adjust the smart playlist rules or add more tracks to your library.",
-                    actionTitle: "Edit Rules",
-                    action: { showEditor = true }
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else {
-                ForEach(songs.indexed) { entry in
-                    let index = entry.index
-                    let song = entry.song
-                    SongRow(song: song) { player.play(songs, from: index) }
-                        .listRowBackground(Color.clear)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .bottomScrollClearance()
-        .artworkBackdrop(songs.first?.thumbnailUrl)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showEditor = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .accessibilityLabel("Edit rules")
-            }
-        }
-        .sheet(isPresented: $showEditor) {
-            SmartPlaylistEditorSheet(existing: smartPlaylist) { name, rules, matchAll in
-                var updated = smartPlaylist
-                updated.name = name
-                updated.rules = rules
-                updated.matchAll = matchAll
-                library.updateSmartPlaylist(updated)
-            }
-        }
-    }
 }
 
 struct AutomaticCollectionDetailView: View {
@@ -3380,7 +3065,7 @@ struct LibraryStorageSheet: View {
                     }
                     if !library.downloads.isEmpty {
                         Button(role: .destructive) {
-                            for d in library.downloads { library.removeDownload(d.song.videoId) }
+                            library.removeDownloads(library.downloads.map(\.song.videoId))
                         } label: {
                             Label("Remove All Downloads", systemImage: "trash")
                         }

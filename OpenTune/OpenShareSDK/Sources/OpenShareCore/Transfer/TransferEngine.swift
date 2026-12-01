@@ -12,12 +12,13 @@ package struct TransferDependencies: Sendable {
     package var searchLimiter: OpenShareSearchLimiter
     package var authorization: (any OpenShareAuthorizationContext)?
     package var now: @Sendable () -> Date
+    package var syncStore: SyncLinkStore?
 
     package init(
         registry: OpenShareProviderRegistry, destination: any OpenShareDestination, storage: OpenShareStorage,
         store: TransferSessionStore, http: OpenShareHTTPClient, searchLimiter: OpenShareSearchLimiter = .shared,
         authorization: (any OpenShareAuthorizationContext)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() }, syncStore: SyncLinkStore? = nil
     ) {
         self.registry = registry
         self.destination = destination
@@ -27,6 +28,7 @@ package struct TransferDependencies: Sendable {
         self.searchLimiter = searchLimiter
         self.authorization = authorization
         self.now = now
+        self.syncStore = syncStore
     }
 }
 
@@ -35,6 +37,7 @@ package actor TransferEngine {
         case full
         case retry([Int])
         case manual(index: Int, track: OpenShareCatalogTrack)
+        case nextBatch
     }
 
     private struct Ready {
@@ -170,6 +173,15 @@ package actor TransferEngine {
         launch(.manual(index: index, track: track))
     }
 
+    package func loadNextBatch() throws {
+        try requireIdleAndFinished()
+        guard session.nextBatchOffset != nil, session.destinationPlaylist != nil else {
+            throw OpenShareError.invalidState("There are no more songs to bring over from this playlist.")
+        }
+        session.retryCount += 1
+        launch(.nextBatch)
+    }
+
     package func cancel() {
         runTask?.cancel()
         commitTask?.cancel()
@@ -215,6 +227,7 @@ package actor TransferEngine {
 
     private func execute(_ run: Run) async {
         let started = dependencies.now()
+        var batchFailure: String?
         emitSession()
         do {
             try dependencies.storage.prepare()
@@ -245,9 +258,24 @@ package actor TransferEngine {
                 ready[index] = Ready(track: track, classification: session.items[index].classification)
                 await drainCommits()
                 if let fatalError { throw fatalError }
+            case .nextBatch:
+                try await recoverIfNeeded()
+                var added: [Int] = []
+                do {
+                    added = try await appendNextBatch()
+                } catch {
+                    let mapped = OpenShareError.wrap(error) { .network($0) }
+                    if mapped == .cancelled || Task.isCancelled { throw CancellationError() }
+                    batchFailure = mapped.userMessage
+                }
+                try await process(added)
             }
             try Task.checkCancellation()
             try await finalize()
+            if let batchFailure {
+                session.failureMessage = "The next batch couldn't be read. \(batchFailure)"
+                if session.status == .completed { session.status = .completedWithErrors }
+            }
         } catch {
             await commitTask?.value
             let mapped = OpenShareError.wrap(error) { .destination($0) }
@@ -300,6 +328,64 @@ package actor TransferEngine {
         setStage(.generatingDocument)
         adopt(try writeDocument(for: playlist))
         await checkpoint()
+    }
+
+    private func appendNextBatch() async throws -> [Int] {
+        guard let offset = session.nextBatchOffset, let reference = session.reference,
+              let provider = dependencies.registry.provider(for: session.provider) else {
+            session.nextBatchOffset = nil
+            return []
+        }
+        setStage(.retrievingTracks)
+        let batch = try await provider.playlistBatch(for: reference, offset: offset, limit: OpenShareTransferSession.batchSize)
+        try Task.checkCancellation()
+
+        let room = max(0, OpenShareLimits.maxTracksPerPlaylist - session.items.count)
+        var incoming = Array(batch.tracks.prefix(room))
+        if incoming.count < batch.tracks.count { session.truncatedTrackCount += batch.tracks.count - incoming.count }
+        var usedIDs = Set(session.items.map(\.id))
+        for index in incoming.indices {
+            incoming[index].position = session.items.count + index
+            if incoming[index].id.isEmpty || !usedIDs.insert(incoming[index].id).inserted {
+                if incoming[index].sourceID == nil, !incoming[index].id.isEmpty { incoming[index].sourceID = incoming[index].id }
+                incoming[index].id = UUID().uuidString
+                usedIDs.insert(incoming[index].id)
+            }
+        }
+
+        if !incoming.isEmpty {
+            setStage(.generatingDocument)
+            appendToDocument(incoming)
+        }
+        let firstNew = session.items.count
+        session.items.append(contentsOf: incoming.map(OpenShareTransferItem.init(track:)))
+        counts = OpenShareTransferCounts(items: session.items)
+        session.possiblyTruncated = false
+        session.nextBatchOffset = room > batch.tracks.count ? batch.nextOffset : nil
+        let accounted = session.items.count + session.skippedEpisodeCount + session.skippedUnavailableCount
+        if let total = batch.totalTracks {
+            session.reportedTotalTracks = total
+            if session.nextBatchOffset == nil, session.truncatedTrackCount == 0, total > accounted {
+                session.skippedUnavailableCount += total - accounted
+            }
+        } else if session.nextBatchOffset == nil {
+            session.reportedTotalTracks = accounted
+        }
+        emitSession()
+        await checkpoint()
+        return Array(firstNew..<session.items.count)
+    }
+
+    private func appendToDocument(_ tracks: [OpenShareTrack]) {
+        guard let name = session.documentFileName, let url = dependencies.storage.documentURL(fileName: name),
+              var document = loadDocument() else { return }
+        document.playlist.tracks.append(contentsOf: tracks)
+        var metadata = document.playlist.metadata ?? [:]
+        metadata["possiblyTruncated"] = nil
+        document.playlist.metadata = metadata.isEmpty ? nil : metadata
+        guard (try? OpenShareDocumentValidator.requireValid(document)) != nil,
+              let encoded = try? OpenShareSerialization.encode(document, format: .openShare) else { return }
+        try? encoded.data.write(to: url, options: .atomic)
     }
 
     private func noteRetrieval(_ progress: OpenShareRetrievalProgress) {
@@ -367,6 +453,9 @@ package actor TransferEngine {
         session.playlistArtwork = playlist.artwork
         session.source = playlist.source
         session.possiblyTruncated = Self.metadataBool(playlist.metadata, key: "possiblyTruncated")
+        let batchOffset = Self.metadataCount(playlist.metadata, key: "nextBatchOffset")
+        let batches = dependencies.registry.provider(for: session.provider)?.capabilities.contains(.batches) ?? false
+        session.nextBatchOffset = batches && batchOffset > 0 && session.reference != nil ? batchOffset : nil
         let expectedTotal = Self.metadataCount(playlist.metadata, key: "expectedTotal")
         if expectedTotal > 0, expectedTotal > (session.reportedTotalTracks ?? 0) {
             session.reportedTotalTracks = expectedTotal
@@ -825,6 +914,7 @@ package actor TransferEngine {
         await preserveUnconfirmedIntent()
         let result = makeResult()
         await dependencies.store.saveHistory(OpenShareHistoryEntry(result: result))
+        await dependencies.syncStore?.recordTransfer(session)
         emitSession()
         emit(.finished(result))
     }
@@ -946,7 +1036,13 @@ package actor TransferEngine {
 
     private func partialRetrievalMessage() -> String? {
         var parts: [String] = []
-        if let reported = session.reportedTotalTracks {
+        if session.nextBatchOffset != nil {
+            if let reported = session.reportedTotalTracks, reported > session.items.count {
+                parts.append("\(session.items.count) of \(reported) songs have been read so far. Use Next Batch to bring over the next \(min(OpenShareTransferSession.batchSize, reported - session.items.count)).")
+            } else {
+                parts.append("The first \(session.items.count) songs have been read. Use Next Batch to check for more.")
+            }
+        } else if let reported = session.reportedTotalTracks {
             let accounted = session.items.count + session.skippedEpisodeCount + session.skippedUnavailableCount
             if reported > accounted {
                 parts.append("The playlist on \(session.provider.displayName) lists \(reported) songs, but only \(session.items.count) could be read.")
@@ -955,7 +1051,7 @@ package actor TransferEngine {
             let skipped = session.skippedEpisodeCount + session.skippedUnavailableCount
             parts.append("\(skipped) \(skipped == 1 ? "entry" : "entries") in the source playlist couldn't be read.")
         }
-        if session.possiblyTruncated {
+        if session.possiblyTruncated, session.nextBatchOffset == nil {
             parts.append("\(session.items.count) songs were retrieved — this playlist may contain more.")
         }
         if session.truncatedTrackCount > 0 {

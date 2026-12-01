@@ -94,7 +94,6 @@ public final class LibraryStore: @unchecked Sendable {
         public var savedArtists: [SavedArtist]
         public var downloads: [DownloadedSong]
         public var searches: [String]
-        public var smartPlaylists: [SmartPlaylist]
         public var folders: [PlaylistFolder]
         public var equalizerPresets: [EqualizerPreset]
         public var importedTracks: [Song]
@@ -164,7 +163,6 @@ public final class LibraryStore: @unchecked Sendable {
                 savedArtists: doc.savedArtists,
                 downloads: doc.downloads,
                 searches: doc.searches,
-                smartPlaylists: doc.smartPlaylists,
                 folders: doc.folders,
                 equalizerPresets: EqualizerPreset.builtInPresets + doc.equalizerPresets,
                 importedTracks: doc.importedTracks,
@@ -193,7 +191,6 @@ public final class LibraryStore: @unchecked Sendable {
     public var searches: [String] { queue.sync { doc.searches } }
     public var skips: [SkipRecord] { queue.sync { doc.skips } }
     public var folders: [PlaylistFolder] { queue.sync { doc.folders } }
-    public var smartPlaylists: [SmartPlaylist] { queue.sync { doc.smartPlaylists } }
     public var importedTracks: [Song] { queue.sync { doc.importedTracks } }
 
     public var equalizerPresets: [EqualizerPreset] {
@@ -509,54 +506,6 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    @discardableResult
-    public func createSmartPlaylist(
-        _ name: String,
-        rules: [SmartPlaylistRule],
-        matchAll: Bool = true,
-        at date: Date = Date()
-    ) -> String {
-        let id = "spl-" + UUID().uuidString.prefix(8).lowercased()
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        queue.sync {
-            let sp = SmartPlaylist(
-                id: id,
-                name: clean.isEmpty ? "Smart Playlist" : clean,
-                rules: rules,
-                matchAll: matchAll,
-                createdAt: date
-            )
-            doc.smartPlaylists.insert(sp, at: 0)
-            save()
-        }
-        return id
-    }
-
-    public func updateSmartPlaylist(
-        _ id: String,
-        name: String? = nil,
-        rules: [SmartPlaylistRule]? = nil,
-        matchAll: Bool? = nil
-    ) {
-        queue.sync {
-            guard let i = doc.smartPlaylists.firstIndex(where: { $0.id == id }) else { return }
-            if let name {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty { doc.smartPlaylists[i].name = clean }
-            }
-            if let rules { doc.smartPlaylists[i].rules = rules }
-            if let matchAll { doc.smartPlaylists[i].matchAll = matchAll }
-            save()
-        }
-    }
-
-    public func deleteSmartPlaylist(_ id: String) {
-        queue.sync {
-            doc.smartPlaylists.removeAll { $0.id == id }
-            save()
-        }
-    }
-
     public func evaluate(_ smartPlaylist: SmartPlaylist, now: Date = Date()) -> [Song] {
         queue.sync {
             let songs = collectAllLibrarySongsLocked()
@@ -764,14 +713,26 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    public func removeDownloads(videoIds: Set<String>) {
+    public func keepDownloads(_ ids: Set<String>) {
+        queue.sync {
+            var changed = false
+            for i in doc.downloads.indices where ids.contains(doc.downloads[i].id) && doc.downloads[i].origin == .automatic {
+                doc.downloads[i].origin = .manual
+                changed = true
+            }
+            if changed { save() }
+        }
+    }
+
+    public func removeDownloads(videoIds: Set<String>, automaticOnly: Bool = false) {
         guard !videoIds.isEmpty else { return }
         queue.sync {
-            for d in doc.downloads where videoIds.contains(d.song.videoId) {
+            let targets = automaticOnly ? Set(doc.downloads.lazy.filter { $0.origin == .automatic && videoIds.contains($0.id) }.map(\.id)) : videoIds
+            for d in doc.downloads where targets.contains(d.song.videoId) {
                 try? FileManager.default.removeItem(at: downloadsFolder.appendingPathComponent(d.fileName))
             }
             let before = doc.downloads.count
-            doc.downloads.removeAll { videoIds.contains($0.song.videoId) }
+            doc.downloads.removeAll { targets.contains($0.song.videoId) }
             if doc.downloads.count != before {
                 save()
             }

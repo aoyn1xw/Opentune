@@ -17,6 +17,12 @@ Related pages: [Configuration](Configuration.md), [Transfer lifecycle](TransferL
 | --- | --- | --- |
 | `OpenShareTransferView` | public | The whole transfer experience. The only way to show the transfer screens. |
 | `OpenShareHistoryView` | public | Transfer history: interrupted and finished transfers. |
+| `OpenShareExportView` | public | Open Share Export: playlist selection, format, loss preview, save and share. |
+| `OpenShareSyncView` | public | Open Share Sync: linked playlists, sync, change review, history. |
+| `OpenShareMergeView` | public | Open Share Merge: sources, preview, duplicates, save as new playlist. |
+| `OpenShareExportSheet`, `OpenShareSyncSheet`, `OpenShareMergeSheet` | public | The three views inside their own `NavigationStack` with a Done button, for modal presentation. |
+| `OSSyncPreviewSheet`, `OSSyncLinkDetailSheet`, `OSSyncHistorySheet`, `OSSyncAddLinkSheet` | internal | Sheets of the sync screen. |
+| `OSExportModel`, `OSSyncModel`, `OSMergeModel` | internal | View models. |
 | `OSSLinkURLView` | internal | First screen: cover, name, link, preview, start. |
 | `OSProgressLoadingView` | internal | Second screen: stage, progress, live queue. |
 | `OSTransferFinishedView` | internal | Third screen: outcome, summary, actions, track lists. |
@@ -305,3 +311,61 @@ Through `OpenShareConfiguration` only: the destination's name, which providers a
 transfer options, which optional actions appear (`OpenShareTransferCapabilities`), whether
 **Open Playlist** is shown, and how the view is presented. The tint inside the view is set by the
 SDK.
+
+## Pushing and presenting the feature views
+
+`OpenShareExportView`, `OpenShareSyncView` and `OpenShareMergeView` declare no `NavigationStack`
+and no `navigationDestination`. Push them inside the application's own stack, or use the matching
+`…Sheet` type for modal presentation. Every sub-page inside them is a sheet or state-driven
+content, so they are safe inside value-based navigation.
+
+```swift
+NavigationLink("Open Share Sync") { OpenShareSyncView(configuration: configuration) }
+
+.sheet(isPresented: $showsMerge) { OpenShareMergeSheet(configuration: configuration) }
+```
+
+All three need the destination to adopt `OpenSharePlaylistLibrary`
+(see [Destination adapters](DestinationAdapters.md#playlist-library-capability)). Without it they
+show an explanation instead of an empty list.
+
+## OpenShareExportView
+
+`init(configuration:)` and `init(configuration:preselectedPlaylistIDs:)`.
+
+- Playlists: searchable multi-selection with Select All.
+- Format: Open Share, XML, CSV, JSON, Property List.
+- What's Included: the metadata-loss preview for the selected playlists and format. It names the
+  fields the format drops, or states that everything is kept.
+- Save to Files uses the system file exporter (one file per playlist); Share uses `ShareLink`
+  with temporary files in the SDK's storage.
+- Playlists that cannot be written are listed with the reason.
+
+## OpenShareSyncView
+
+- A "Sync in Background" switch (off by default) and the list of linked playlists with provider,
+  status and last check. States: up to date, changes to review, synced with issues, source
+  unavailable, rate limited, offline, playlist missing, failed.
+- The sync button on a row checks the source. Additions alone are applied directly; anything that
+  removes, reorders, renames or conflicts with local edits opens the review sheet.
+- Review sheet: added, removed and moved songs, playlist detail changes (each can be switched
+  off), and conflicts with a per-conflict choice (for example "Keep Removed" / "Add Back").
+  Apply is disabled until every conflict is resolved. A notice explains when the source could not
+  be read completely.
+- Details sheet: source link, policy, background inclusion, songs that were not matched with
+  "Retry", the playlist's history, and Unlink.
+- The toolbar menu offers Sync All, Link a Playlist and Sync History.
+
+After a URL transfer, the results screen (`OSTransferFinishedView`) shows a "Keep in Sync" switch
+that turns background sync on for that playlist.
+
+## OpenShareMergeView
+
+- Selection: library playlists (numbered in the order chosen) and pasted playlist links.
+- Preview: name, optional cover (`PhotosPicker`, when the destination stores covers and
+  `.customArtwork` is enabled), order (original, title, artist), the two duplicate switches,
+  duplicate groups with their evidence, "Different Versions" and "Possibly the Same Song" groups
+  that stay separate unless the user chooses otherwise, songs that were not found, and the
+  resulting song list.
+- Save as New Playlist shows progress and ends on a confirmation with Open Playlist
+  (`onOpenPlaylist`).

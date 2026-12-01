@@ -5,11 +5,20 @@ import NaturalLanguage
 #if canImport(Translation)
 import Translation
 #endif
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 public enum LyricsTranslationMode: String, Codable, Sendable, CaseIterable {
     case original
     case originalAndTranslated
     case translatedOnly
+}
+
+public enum LyricsTranslationEngine: String, Codable, Sendable, CaseIterable {
+    case appleTranslation
+    case onDeviceModels
+    case fastest
 }
 
 public struct TranslatedLyrics: Sendable {
@@ -54,6 +63,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
     public static let automaticTranslationDefaultsKey = "lyrics.translation.automatic"
     public static let translationModeDefaultsKey = "lyrics.translation.mode"
     public static let preferredTargetLanguageDefaultsKey = "lyrics.translation.targetLanguage"
+    public static let translationEngineDefaultsKey = "lyrics.translation.engine"
 
     public static let didUpdateTranslationNotification = Notification.Name("com.opentune.lyrics-translation.didUpdate")
     public static let notificationRecordingIdKey = "recordingId"
@@ -75,6 +85,27 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             return mode
         }
         set { userDefaults.set(newValue.rawValue, forKey: Self.translationModeDefaultsKey) }
+    }
+
+    public var translationEngine: LyricsTranslationEngine {
+        get { Self.engine(in: userDefaults) }
+        set {
+            userDefaults.set(newValue.rawValue, forKey: Self.translationEngineDefaultsKey)
+            lock.withLock { availabilityCache.removeAll() }
+        }
+    }
+
+    static func engine(in defaults: UserDefaults) -> LyricsTranslationEngine {
+        defaults.string(forKey: translationEngineDefaultsKey).flatMap(LyricsTranslationEngine.init(rawValue:)) ?? .appleTranslation
+    }
+
+    public static var isOnDeviceModelAvailable: Bool {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            if case .available = SystemLanguageModel.default.availability { return true }
+        }
+        #endif
+        return false
     }
 
     public var isAutomaticTranslationEnabled: Bool {
@@ -146,7 +177,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             self.cacheDirectory = disposable
             self.lyricsCache = lyricsCache ?? LyricsCache.shared
         }
-        self.translator = translator ?? Self.makeDefaultTranslator()
+        self.translator = translator ?? Self.makeDefaultTranslator(userDefaults: userDefaults)
         self.languageDetector = languageDetector ?? Self.makeDefaultDetector()
         self.userDefaults = userDefaults
         self.maxConcurrentTranslations = max(1, maxConcurrentTranslations)
@@ -282,7 +313,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         target: Locale.Language,
         sample: String? = nil
     ) async -> LyricsTranslationAvailability {
-        let pairKey = "\(source?.minimalIdentifier ?? "auto")->\(target.minimalIdentifier)"
+        let pairKey = "\(translationEngine.rawValue)|\(source?.minimalIdentifier ?? "auto")->\(target.minimalIdentifier)"
         if let cached = lock.withLock({ availabilityCache[pairKey] }) {
             return cached
         }
@@ -442,8 +473,9 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         let nonEmpty = originals.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
         guard !nonEmpty.isEmpty else { return nil }
         let translatedTexts: [String]
+        let provider: String
         do {
-            translatedTexts = try await translator.translate(lines: nonEmpty.map(\.element), from: source, to: target)
+            (translatedTexts, provider) = try await translator.translateReportingProvider(lines: nonEmpty.map(\.element), from: source, to: target)
         } catch is CancellationError {
             return nil
         } catch {
@@ -476,7 +508,7 @@ public final class LyricsTranslationManager: @unchecked Sendable {
             lyricsHash: hash,
             sourceLanguage: source?.minimalIdentifier ?? "",
             targetLanguage: target.minimalIdentifier,
-            provider: Self.providerIdentifier,
+            provider: provider,
             providerRevision: Self.providerRevision,
             lines: lines.map { CachedLyricsTranslation.CachedLine(original: $0.original, translated: $0.translated, startTime: $0.startTime, endTime: $0.endTime) },
             cachedAt: Date()
@@ -651,13 +683,20 @@ public final class LyricsTranslationManager: @unchecked Sendable {
         }
     }
 
-    private static func makeDefaultTranslator() -> any LyricsTranslator {
+    private static func makeDefaultTranslator(userDefaults: UserDefaults) -> any LyricsTranslator {
+        var apple: any LyricsTranslator = UnavailableLyricsTranslator()
+        var model: any LyricsTranslator = UnavailableLyricsTranslator()
         #if canImport(Translation)
         if #available(iOS 26.0, macOS 26.0, *) {
-            return AppleLyricsTranslator()
+            apple = AppleLyricsTranslator()
         }
         #endif
-        return UnavailableLyricsTranslator()
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            model = FoundationModelsLyricsTranslator()
+        }
+        #endif
+        return RoutedLyricsTranslator(apple: apple, model: model, userDefaults: userDefaults)
     }
 
     private static func makeDefaultDetector() -> any LyricsLanguageDetector {
@@ -672,6 +711,89 @@ public final class LyricsTranslationManager: @unchecked Sendable {
 public protocol LyricsTranslator: Sendable {
     func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String]
     func availability(sample: String, from source: Locale.Language?, to target: Locale.Language) async -> LyricsTranslationAvailability
+}
+
+public extension LyricsTranslator {
+    func translateReportingProvider(
+        lines: [String], from source: Locale.Language?, to target: Locale.Language
+    ) async throws -> (lines: [String], provider: String) {
+        (try await translate(lines: lines, from: source, to: target), LyricsTranslationManager.providerIdentifier)
+    }
+}
+
+final class RoutedLyricsTranslator: LyricsTranslator, @unchecked Sendable {
+    static let modelProviderIdentifier = "apple-foundation-models"
+
+    private let apple: any LyricsTranslator
+    private let model: any LyricsTranslator
+    private let userDefaults: UserDefaults
+
+    init(apple: any LyricsTranslator, model: any LyricsTranslator, userDefaults: UserDefaults) {
+        self.apple = apple
+        self.model = model
+        self.userDefaults = userDefaults
+    }
+
+    private var engine: LyricsTranslationEngine { LyricsTranslationManager.engine(in: userDefaults) }
+
+    func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String] {
+        try await translateReportingProvider(lines: lines, from: source, to: target).lines
+    }
+
+    func translateReportingProvider(
+        lines: [String], from source: Locale.Language?, to target: Locale.Language
+    ) async throws -> (lines: [String], provider: String) {
+        switch engine {
+        case .appleTranslation:
+            return (try await apple.translate(lines: lines, from: source, to: target), LyricsTranslationManager.providerIdentifier)
+        case .onDeviceModels:
+            return (try await model.translate(lines: lines, from: source, to: target), Self.modelProviderIdentifier)
+        case .fastest:
+            return try await race(lines: lines, from: source, to: target)
+        }
+    }
+
+    private func race(
+        lines: [String], from source: Locale.Language?, to target: Locale.Language
+    ) async throws -> (lines: [String], provider: String) {
+        let contenders: [(translator: any LyricsTranslator, provider: String)] = [
+            (apple, LyricsTranslationManager.providerIdentifier),
+            (model, Self.modelProviderIdentifier),
+        ]
+        return try await withThrowingTaskGroup(of: (lines: [String], provider: String)?.self) { group in
+            for contender in contenders {
+                group.addTask {
+                    guard let translated = try? await contender.translator.translate(lines: lines, from: source, to: target),
+                          translated.count == lines.count,
+                          translated.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
+                    return (translated, contender.provider)
+                }
+            }
+            for try await finished in group {
+                if let finished {
+                    group.cancelAll()
+                    return finished
+                }
+            }
+            try Task.checkCancellation()
+            throw LyricsTranslationError.unavailable
+        }
+    }
+
+    func availability(sample: String, from source: Locale.Language?, to target: Locale.Language) async -> LyricsTranslationAvailability {
+        switch engine {
+        case .appleTranslation:
+            return await apple.availability(sample: sample, from: source, to: target)
+        case .onDeviceModels:
+            return await model.availability(sample: sample, from: source, to: target)
+        case .fastest:
+            async let appleStatus = apple.availability(sample: sample, from: source, to: target)
+            async let modelStatus = model.availability(sample: sample, from: source, to: target)
+            let statuses = await [appleStatus, modelStatus]
+            if statuses.contains(.supported) { return .supported }
+            return statuses.contains(.unsupported) ? .unsupported : .unavailable
+        }
+    }
 }
 
 public protocol LyricsLanguageDetector: Sendable {
@@ -734,6 +856,62 @@ private final class AppleLyricsTranslator: LyricsTranslator, @unchecked Sendable
         } catch {
             return .unavailable
         }
+    }
+}
+#endif
+
+#if canImport(FoundationModels)
+@available(iOS 26.0, macOS 26.0, *)
+private final class FoundationModelsLyricsTranslator: LyricsTranslator, @unchecked Sendable {
+    private static let batchSize = 10
+
+    func translate(lines: [String], from source: Locale.Language?, to target: Locale.Language) async throws -> [String] {
+        guard case .available = SystemLanguageModel.default.availability else { throw LyricsTranslationError.unavailable }
+        let english = Locale(identifier: "en")
+        let targetName = english.localizedString(forIdentifier: target.maximalIdentifier)
+            ?? english.localizedString(forLanguageCode: target.minimalIdentifier)
+            ?? target.minimalIdentifier
+        let sourceName = source.flatMap { english.localizedString(forLanguageCode: $0.minimalIdentifier) }
+        let instructions = """
+        You translate song lyrics\(sourceName.map { " from \($0)" } ?? "") into \(targetName). \
+        You receive numbered lines. Reply with exactly the same numbers, one line each, written as "N: translation". \
+        Keep the meaning and tone of every line. Never merge, split, skip, reorder or add lines, and never add notes.
+        """
+        var translated: [String] = []
+        translated.reserveCapacity(lines.count)
+        for start in stride(from: 0, to: lines.count, by: Self.batchSize) {
+            try Task.checkCancellation()
+            let batch = Array(lines[start..<min(start + Self.batchSize, lines.count)])
+            let prompt = batch.enumerated().map { "\($0.offset + 1): \($0.element)" }.joined(separator: "\n")
+            let session = LanguageModelSession(instructions: instructions)
+            let response = try await session.respond(to: prompt)
+            let parsed = Self.parse(response.content, expecting: batch.count)
+            guard parsed.count == batch.count else { throw LyricsTranslationError.invalidResult }
+            translated.append(contentsOf: parsed)
+        }
+        return translated
+    }
+
+    static func parse(_ text: String, expecting count: Int) -> [String] {
+        var byNumber: [Int: String] = [:]
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            let digits = line.prefix { $0.isNumber }
+            guard !digits.isEmpty, let number = Int(digits), (1...count).contains(number) else { continue }
+            var rest = line.dropFirst(digits.count)
+            guard let separator = rest.first, separator == ":" || separator == "." || separator == ")" else { continue }
+            rest = rest.dropFirst()
+            let value = rest.trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty, byNumber[number] == nil else { continue }
+            byNumber[number] = value
+        }
+        guard byNumber.count == count else { return [] }
+        return (1...count).compactMap { byNumber[$0] }
+    }
+
+    func availability(sample: String, from source: Locale.Language?, to target: Locale.Language) async -> LyricsTranslationAvailability {
+        guard case .available = SystemLanguageModel.default.availability else { return .unavailable }
+        return .supported
     }
 }
 #endif

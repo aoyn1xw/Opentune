@@ -390,6 +390,8 @@ final class GlobalCacheManager: ObservableObject {
     @Published private(set) var metrics = CacheMetrics()
     @Published private(set) var isClearing = false
     @Published private(set) var memoryWarningCount = 0
+    @Published private(set) var featureMetrics: [FeatureCacheMetrics] = []
+    private var featureCaches: [any FeatureCacheParticipant] = []
 
     weak var playlistSuggestionStore: PlaylistSuggestionStore?
     private var observers: [NSObjectProtocol] = []
@@ -420,6 +422,20 @@ final class GlobalCacheManager: ObservableObject {
         )
     }
 
+    func register(_ cache: any FeatureCacheParticipant) {
+        guard !featureCaches.contains(where: { $0.cacheID == cache.cacheID }) else { return }
+        featureCaches.append(cache)
+    }
+
+    var featureDiskBytes: Int64 { featureMetrics.reduce(0) { $0 + $1.diskBytes } }
+
+    func clearFeatureCache(id: String) async {
+        isClearing = true
+        defer { isClearing = false }
+        for cache in featureCaches where cache.cacheID == id { await cache.clearCache() }
+        _ = await refreshMetrics()
+    }
+
     func handleMemoryWarning() {
         memoryWarningCount += 1
         OpenTuneLog.cache.notice("Memory warning #\(self.memoryWarningCount, privacy: .public) — purging disposable in-memory caches")
@@ -432,7 +448,9 @@ final class GlobalCacheManager: ObservableObject {
         LyricsTranslationManager.shared.purgeMemory()
 
         pressureCooldownTask?.cancel()
+        let participants = featureCaches
         pressureCooldownTask = Task {
+            for cache in participants { await cache.purgeCacheMemory() }
             await CacheWarmupCoordinator.shared.cancel()
             await BackgroundWorkCoordinator.shared.handleMemoryPressure(active: true)
             await ArtworkCache.shared.purgeMemory()
@@ -508,6 +526,9 @@ final class GlobalCacheManager: ObservableObject {
             ],
             generatedAt: Date()
         )
+        var features: [FeatureCacheMetrics] = []
+        for cache in featureCaches { features.append(await cache.cacheMetrics()) }
+        if featureMetrics != features { featureMetrics = features }
         metrics = built
         return built
     }
@@ -557,12 +578,17 @@ final class GlobalCacheManager: ObservableObject {
         await SearchCache.shared.clearAll()
         await PlaylistCache.shared.clearAll()
         playlistSuggestionStore?.clearCache()
+        await HapticTimelineStore.shared.clear()
+        await ISRCResolver.shared.clear()
+        for cache in featureCaches { await cache.clearCache() }
         URLCache.shared.removeAllCachedResponses()
         _ = await refreshMetrics()
     }
 
     func performMaintenance() async {
+        let participants = featureCaches
         await BackgroundWorkCoordinator.shared.run(lane: .maintenance, priority: .maintenance) {
+            for cache in participants { await cache.pruneCache() }
             await ArtworkCache.shared.pruneDiskIfNeeded()
             await CatalogCache.shared.pruneDisk()
             await DiscoveryCache.shared.pruneDisk()

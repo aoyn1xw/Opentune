@@ -26,6 +26,7 @@ Related pages: [Provider limitations](ProviderLimitations.md),
 | Release dates | Yes | Yes |
 | Summaries (metadata without the tracklist) | Yes | Yes |
 | Short links | Yes | No |
+| Batches past the first 100 | Yes (undocumented web-player route) | No |
 
 Limits shared by both providers: at most `OpenShareLimits.maxTracksPerPlaylist` (20 000)
 tracks per playlist; fields a source does not supply stay nil — nothing is invented.
@@ -34,7 +35,8 @@ tracks per playlist; fields a source does not supply stay nil — nothing is inv
 
 `SpotifyEmbedProvider` (`Sources/OpenShareCore/Providers/Spotify/SpotifyEmbedProvider.swift`)
 reads the public embed page (`open.spotify.com/embed/playlist/{id}`) plus oEmbed for the title
-and cover. No client id, no sign-in, no token.
+and cover. No client id and no sign-in. Batches after the first 100 songs use the anonymous
+session token the embed page itself carries.
 
 ### Summary
 
@@ -58,9 +60,10 @@ playlist cover only.
 
 ### What is skipped, and counted
 
-- A page that reads exactly 100 tracks is flagged `possiblyTruncated` in the playlist metadata:
-  the playlist may contain more. The transfer ends as completed-with-errors with the message
-  "100 songs were retrieved — this playlist may contain more."
+- A page that reads exactly 100 tracks is flagged `possiblyTruncated` in the playlist metadata
+  and records `nextBatchOffset`: the finished screen then offers Next Batch, which reads the
+  following 100 songs through `playlistBatch(for:offset:limit:)` until the playlist is complete
+  (see [Provider limitations](ProviderLimitations.md#batches-past-the-first-100)).
 - A page that states a total (usually none) writes it to the playlist metadata as
   `expectedTotal`, and the transfer engine compares it against what was retrieved.
 

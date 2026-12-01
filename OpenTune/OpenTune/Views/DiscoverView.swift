@@ -13,13 +13,9 @@ struct DiscoverView: View {
     @State private var savedPlaylistBanner: String?
     @FocusState private var promptFocused: Bool
 
-    @State private var startingRadioMood: String?
-    @State private var moodError: MoodRadioError?
+    @ObservedObject private var rediscover = RediscoverStore.shared
     @State private var selectedTrackSet: TrackCollectionSelection?
-    @State private var editingSmartPlaylist: SmartPlaylist?
     @State private var mixListSheet: MixListSelection?
-
-    private let catalogProvider = InnertubeCatalogProvider()
 
     private let quickPrompts = [
         "new for me",
@@ -30,35 +26,30 @@ struct DiscoverView: View {
         "forgotten"
     ]
 
-    private let moodStarters: [(title: String, icon: String, query: String)] = [
-        ("Chill", "moon.stars.fill", "chill ambient beats"),
-        ("Focus", "brain.head.profile", "deep focus instrumental"),
-        ("Workout", "figure.run", "high energy workout mix"),
-        ("Late Night", "sparkles", "late night lo-fi soul"),
-        ("Indie", "guitars.fill", "indie alternative mix"),
-        ("Electronic", "waveform.path", "electronic dance mix"),
-        ("Jazz", "music.quarternote.3", "modern jazz instrumental"),
-        ("Classical", "pianokeys", "classical piano essentials"),
-    ]
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: AppSpacing.xl) {
+                DJEntryCard()
+
                 askSection
+
+                MoodStationsSection()
 
                 if personalizationEnabled {
                     if !library.intelligentMixes.isEmpty {
                         mixesSection
                     }
 
-                    if !library.automaticCollections.isEmpty {
+                    RediscoverSection()
+
+                    if !smartCollections.isEmpty {
                         collectionsSection
                     }
                 } else {
                     personalizationPausedCard
                 }
 
-                moodRadioSection
+                OfflineMixSection()
             }
             .padding(.vertical, AppSpacing.md)
         }
@@ -71,8 +62,10 @@ struct DiscoverView: View {
         .navigationTitle("Discover")
         .refreshable {
             await library.refreshPersonalizedDiscovery(force: true)
+            await rediscover.refreshAndWait(force: true)
         }
         .task {
+            rediscover.activate()
             await library.refreshPersonalizedDiscovery()
         }
         .sheet(item: $selectedTrackSet) { selection in
@@ -84,36 +77,25 @@ struct DiscoverView: View {
                 )
             }
         }
-        .sheet(item: $editingSmartPlaylist) { suggested in
-            SmartPlaylistEditorSheet(existing: suggested) { name, rules, matchAll in
-                library.createSmartPlaylist(name: name, rules: rules, matchAll: matchAll)
-                savedPlaylistBanner = "Saved smart playlist “\(name)”"
-                editingSmartPlaylist = nil
-            }
-        }
-        .alert("Couldn't Start Radio", isPresented: Binding(
-            get: { moodError != nil },
-            set: { if !$0 { moodError = nil } }
-        )) {
-            Button("Try Again") {
-                if let error = moodError {
-                    moodError = nil
-                    Task { await startMoodRadio(title: error.mood, query: error.query) }
-                }
-            }
-            Button("OK", role: .cancel) { moodError = nil }
-        } message: {
-            Text(moodError?.message ?? "")
-        }
     }
 
     private var askSection: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Ask for Music", strapline: "Describe a mood, an activity, or an artist")
-                .padding(.horizontal)
+            HStack(spacing: AppSpacing.sm) {
+                IntelligenceSymbol(size: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Ask for Music")
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Describe a mood, an activity, or an artist")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.subtle)
+                }
+                Spacer(minLength: 0)
+            }
 
             promptField
-                .padding(.horizontal)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: AppSpacing.xs) {
@@ -124,14 +106,12 @@ struct DiscoverView: View {
                         }
                     }
                 }
-                .padding(.horizontal)
             }
+            .scrollClipDisabled()
 
             if let result = intelligenceResult {
+                Divider()
                 intelligenceResult(result)
-                    .padding(AppSpacing.md)
-                    .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-                    .padding(.horizontal)
                     .transition(.opacity)
             }
 
@@ -139,17 +119,16 @@ struct DiscoverView: View {
                 Label(savedPlaylistBanner, systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.success)
-                    .padding(.horizontal)
             }
         }
+        .padding(AppSpacing.md)
+        .clipShape(RoundedRectangle(cornerRadius: AppRadius.xl, style: .continuous))
+        .intelligenceCard()
+        .padding(.horizontal)
     }
 
     private var promptField: some View {
         HStack(spacing: AppSpacing.xs) {
-            Image(systemName: "wand.and.stars")
-                .foregroundStyle(AppTheme.textAccent)
-                .accessibilityHidden(true)
-
             TextField("Try “chill indie” or “workout”", text: $intelligenceQuery)
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
@@ -182,19 +161,17 @@ struct DiscoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(intelligenceQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Search library with intelligence")
+                .accessibilityLabel("Ask for music")
             }
         }
         .padding(.horizontal, AppSpacing.md)
-        .frame(minHeight: 48)
-        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
+        .frame(minHeight: 46)
+        .background(Color.primary.opacity(0.06), in: Capsule())
     }
 
     private func intelligenceResult(_ result: LibraryQueryResult) -> some View {
         let primarySongs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
-        let defaultTitle = result.generatedPlaylists.first?.title
-            ?? result.suggestedSmartPlaylist?.name
-            ?? intelligenceQuery.capitalized
+        let defaultTitle = result.generatedPlaylists.first?.title ?? intelligenceQuery.capitalized
 
         return VStack(alignment: .leading, spacing: AppSpacing.md) {
             HStack(alignment: .top, spacing: AppSpacing.sm) {
@@ -210,7 +187,7 @@ struct DiscoverView: View {
                     if result.usedFoundationModels {
                         Label("Apple Intelligence", systemImage: "apple.intelligence")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AppTheme.textAccent)
+                            .foregroundStyle(AppTheme.intelligenceGradient)
                             .padding(.top, 2)
                     }
                 }
@@ -218,12 +195,12 @@ struct DiscoverView: View {
                 if !primarySongs.isEmpty {
                     HStack(spacing: AppSpacing.xs) {
                         Button {
-                            saveSmartResultAsPlaylist(result)
+                            saveResultAsPlaylist(result)
                         } label: {
                             Image(systemName: "plus")
                                 .font(.body.weight(.semibold))
                                 .frame(width: 40, height: 40)
-                                .background(AppTheme.elevatedSurface, in: Circle())
+                                .background(Color.primary.opacity(0.08), in: Circle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(AppTheme.primaryText)
@@ -279,80 +256,7 @@ struct DiscoverView: View {
                     .buttonStyle(.plain)
                 }
             }
-
-            if !result.generatedPlaylists.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    Text("Ready-Made Playlists")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-
-                    ForEach(result.generatedPlaylists) { mix in
-                        resultLinkRow(
-                            title: mix.title,
-                            subtitle: "\(mix.songs.count) new songs",
-                            leading: { MixCover(songs: mix.songs) }
-                        ) {
-                            selectedTrackSet = TrackCollectionSelection(
-                                title: mix.title,
-                                subtitle: mix.subtitle,
-                                songs: mix.songs
-                            )
-                        }
-                    }
-                }
-            }
-
-            if let suggested = result.suggestedSmartPlaylist {
-                Divider()
-                resultLinkRow(
-                    title: "Save as Smart Playlist",
-                    subtitle: suggested.name,
-                    leading: {
-                        Image(systemName: "list.bullet.rectangle")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textAccent)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                ) {
-                    editingSmartPlaylist = suggested
-                }
-            }
         }
-    }
-
-    private func resultLinkRow<Leading: View>(
-        title: String,
-        subtitle: String,
-        @ViewBuilder leading: () -> Leading,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            Haptics.selection()
-            action()
-        } label: {
-            HStack(spacing: AppSpacing.sm) {
-                leading()
-                    .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryText)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.subtle)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.subtle)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var mixesSection: some View {
@@ -375,11 +279,17 @@ struct DiscoverView: View {
         }
     }
 
+    private var smartCollections: [AutomaticCollection] {
+        guard !rediscover.collections.isEmpty else { return library.automaticCollections }
+        return library.automaticCollections.filter { $0.type != .forgottenFavorites && $0.type != .rediscover }
+    }
+
     private var collectionsSection: some View {
-        ShelfSection(title: "Smart Collections", seeAll: {
-            mixListSheet = MixListSelection(title: "Smart Collections", mixes: library.automaticCollections.map(MixListEntry.init(collection:)))
+        let collections = smartCollections
+        return ShelfSection(title: "Smart Collections", seeAll: {
+            mixListSheet = MixListSelection(title: "Smart Collections", mixes: collections.map(MixListEntry.init(collection:)))
         }) {
-            ForEach(library.automaticCollections) { collection in
+            ForEach(collections) { collection in
                 Button {
                     Haptics.selection()
                     selectedTrackSet = TrackCollectionSelection(
@@ -425,31 +335,6 @@ struct DiscoverView: View {
         .accessibilityLabel("Personalization is paused. Open Settings to enable personalization.")
     }
 
-    private var moodRadioSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            SectionTitle(title: "Moods & Genres", strapline: "Start a radio")
-                .padding(.horizontal)
-
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 150), spacing: AppSpacing.sm)],
-                spacing: AppSpacing.sm
-            ) {
-                ForEach(moodStarters, id: \.title) { mood in
-                    MoodRadioTile(
-                        title: mood.title,
-                        icon: mood.icon,
-                        query: mood.query,
-                        isStarting: startingRadioMood == mood.title,
-                        catalogProvider: catalogProvider
-                    ) {
-                        Task { await startMoodRadio(title: mood.title, query: mood.query) }
-                    }
-                }
-            }
-            .padding(.horizontal)
-        }
-    }
-
     private func runIntelligenceSearch() async {
         let prompt = intelligenceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !runningIntelligence else { return }
@@ -462,38 +347,14 @@ struct DiscoverView: View {
         withAnimation(.easeInOut(duration: 0.2)) { intelligenceResult = result }
     }
 
-    private func saveSmartResultAsPlaylist(_ result: LibraryQueryResult) {
+    private func saveResultAsPlaylist(_ result: LibraryQueryResult) {
         let songsToSave = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
         guard !songsToSave.isEmpty else { return }
-        let fallback = LibraryIntelligence.buildSmartPlaylist(from: intelligenceQuery)
-        let name = result.generatedPlaylists.first?.title
-            ?? result.suggestedSmartPlaylist?.name
-            ?? fallback.name
+        let trimmed = intelligenceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = result.generatedPlaylists.first?.title ?? (trimmed.isEmpty ? "New Playlist" : trimmed.capitalized)
         library.createPlaylist(name, songs: songsToSave)
         Haptics.notification(.success)
         savedPlaylistBanner = "Saved “\(name)” with \(songsToSave.count) songs"
-    }
-
-    private func startMoodRadio(title: String, query: String) async {
-        guard startingRadioMood == nil else { return }
-        startingRadioMood = title
-        defer { startingRadioMood = nil }
-        do {
-            let results = try await catalogProvider.search(query)
-            let songs: [Song] = results.compactMap { result in
-                switch result {
-                case let .topTrack(song), let .track(song):
-                    return song
-                case .browse:
-                    return nil
-                }
-            }
-            if !songs.isEmpty {
-                player.play(songs)
-            }
-        } catch {
-            moodError = MoodRadioError(mood: title, query: query, message: StructuredNetworkError.from(error).userMessage)
-        }
     }
 }
 
@@ -532,7 +393,7 @@ struct MixCover: View {
     }
 }
 
-private struct MixCard: View {
+struct MixCard: View {
     let title: String
     let subtitle: String
     let songs: [Song]
@@ -566,80 +427,6 @@ private struct MixCard: View {
         .frame(width: width, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(songs.count) songs. \(subtitle)")
-    }
-}
-
-private struct MoodRadioError: Identifiable {
-    let id = UUID()
-    let mood: String
-    let query: String
-    let message: String
-}
-
-private struct MoodRadioTile: View {
-    let title: String
-    let icon: String
-    let query: String
-    let isStarting: Bool
-    let catalogProvider: InnertubeCatalogProvider
-    var onTap: () -> Void
-
-    @State private var artworkURL: String?
-
-    var body: some View {
-        Button {
-            Haptics.impact(.light)
-            onTap()
-        } label: {
-            HStack(spacing: AppSpacing.sm) {
-                Group {
-                    if let artworkURL {
-                        Artwork(url: artworkURL, size: Art.row, corner: 10)
-                    } else {
-                        Image(systemName: icon)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(AppTheme.textAccent)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(AppTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                }
-                .frame(width: 48, height: 48)
-
-                Text(LocalizedStringKey(title))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                Spacer(minLength: 0)
-
-                if isStarting {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "play.fill")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.subtle)
-                }
-            }
-            .padding(AppSpacing.xs)
-            .padding(.trailing, AppSpacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.card, in: RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: AppRadius.lg, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Start \(title) radio")
-        .task {
-            guard artworkURL == nil else { return }
-            guard let results = try? await catalogProvider.search(query) else { return }
-            artworkURL = results.compactMap { result in
-                switch result {
-                case let .topTrack(song), let .track(song): return song.thumbnailUrl
-                case .browse: return nil
-                }
-            }.first
-        }
     }
 }
 

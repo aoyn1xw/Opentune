@@ -41,6 +41,7 @@ struct SearchView: View {
     @PlayerHandle private var player
     @EnvironmentObject private var library: Library
     @Environment(\.openRoute) private var openRoute
+    @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
     @State private var scope: SearchScope = .all
@@ -128,9 +129,12 @@ struct SearchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            searchHeader
             scopeBar
 
             List {
+                suggestionsSection
+
                 if query.isEmpty, searched.isEmpty {
                     recentSearchesSection
                     browseCategoriesSection
@@ -199,6 +203,7 @@ struct SearchView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.immediately)
             .bottomScrollClearance()
         }
         .background(AppTheme.background)
@@ -208,22 +213,7 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Search")
-        .searchable(text: $query, prompt: scope == .inLibrary ? "Search your library" : "Songs, albums, artists")
-        .accessibilityIdentifier("search-field")
-        .searchFocused($searchFocused)
-        .searchSuggestions {
-            if scope != .inLibrary {
-                ForEach(matchingRecentSearches, id: \.self) { s in
-                    Label(s, systemImage: "clock.arrow.circlepath")
-                        .searchCompletion(s)
-                }
-                ForEach(suggestions.filter { !matchingRecentSearches.contains($0) }, id: \.self) { s in
-                    Label(s, systemImage: "magnifyingglass")
-                        .searchCompletion(s)
-                }
-            }
-        }
-        .onSubmit(of: .search) { submit() }
+        .toolbar(.hidden, for: .navigationBar)
         .onReceive(NotificationCenter.default.publisher(for: .openTuneFocusSearch)) { _ in
             DispatchQueue.main.async { consumePendingQuery() }
         }
@@ -280,6 +270,115 @@ struct SearchView: View {
                 isOnline = status.isConnected
             }
         }
+    }
+
+    private var searchHeader: some View {
+        HStack(spacing: AppSpacing.xs) {
+            HStack(spacing: AppSpacing.xs) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.subtle)
+                    .accessibilityHidden(true)
+                TextField(scope == .inLibrary ? "Search your library" : "Songs, albums, artists", text: $query)
+                    .textFieldStyle(.plain)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($searchFocused)
+                    .onSubmit { submit() }
+                    .accessibilityIdentifier("search-field")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(AppTheme.subtle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, AppSpacing.sm)
+            .frame(minHeight: 44)
+            .liquidGlass(in: Capsule(), interactive: true)
+
+            if searchFocused {
+                Button {
+                    searchFocused = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryText)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(in: Circle(), interactive: true)
+                .accessibilityLabel("Hide keyboard")
+                .accessibilityIdentifier("search-hide-keyboard")
+                .transition(.scale.combined(with: .opacity))
+            }
+
+            Button {
+                searchFocused = false
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryText)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .liquidGlass(in: Circle(), interactive: true)
+            .accessibilityLabel("Close search")
+            .accessibilityIdentifier("search-close")
+        }
+        .padding(.horizontal, AppSpacing.md)
+        .padding(.top, AppSpacing.xs)
+        .padding(.bottom, AppSpacing.xxs)
+        .animation(.snappy(duration: 0.2), value: searchFocused)
+    }
+
+    @ViewBuilder
+    private var suggestionsSection: some View {
+        if searchFocused, scope != .inLibrary, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let recents = matchingRecentSearches
+            let remote = Array(suggestions.filter { !recents.contains($0) }.prefix(max(0, 6 - recents.count)))
+            if !recents.isEmpty || !remote.isEmpty {
+                Section {
+                    ForEach(recents, id: \.self) { text in
+                        suggestionRow(text, systemImage: "clock.arrow.circlepath")
+                    }
+                    ForEach(remote, id: \.self) { text in
+                        suggestionRow(text, systemImage: "magnifyingglass")
+                    }
+                }
+                .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    private func suggestionRow(_ text: String, systemImage: String) -> some View {
+        Button {
+            Haptics.selection()
+            query = text
+            submit()
+        } label: {
+            HStack(spacing: AppSpacing.sm) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(AppTheme.subtle)
+                    .frame(width: 22)
+                Text(text)
+                    .foregroundStyle(AppTheme.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.left")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.tertiaryText)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var browseCategoriesSection: some View {
@@ -560,6 +659,7 @@ struct SearchView: View {
 
     private func submit() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchFocused = false
         guard !q.isEmpty else { return }
         library.recordSearch(q)
         suggestions = []

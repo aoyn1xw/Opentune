@@ -7,7 +7,6 @@ public struct LibraryQueryResult: Codable, Hashable, Sendable {
     public var matchedSongs: [Song]
     public var recommendedSongs: [Song]
     public var generatedPlaylists: [IntelligentMix]
-    public var suggestedSmartPlaylist: SmartPlaylist?
     public var explanation: String
     public var usedFoundationModels: Bool
     public var excludedRecommendations: [ExcludedRecommendation]
@@ -16,7 +15,6 @@ public struct LibraryQueryResult: Codable, Hashable, Sendable {
         matchedSongs: [Song],
         recommendedSongs: [Song] = [],
         generatedPlaylists: [IntelligentMix] = [],
-        suggestedSmartPlaylist: SmartPlaylist? = nil,
         explanation: String,
         usedFoundationModels: Bool = false,
         excludedRecommendations: [ExcludedRecommendation] = []
@@ -24,7 +22,6 @@ public struct LibraryQueryResult: Codable, Hashable, Sendable {
         self.matchedSongs = matchedSongs
         self.recommendedSongs = recommendedSongs
         self.generatedPlaylists = generatedPlaylists
-        self.suggestedSmartPlaylist = suggestedSmartPlaylist
         self.explanation = explanation
         self.usedFoundationModels = usedFoundationModels
         self.excludedRecommendations = excludedRecommendations
@@ -35,7 +32,6 @@ public struct LibraryQueryResult: Codable, Hashable, Sendable {
         matchedSongs = try c.decodeIfPresent([Song].self, forKey: .matchedSongs) ?? []
         recommendedSongs = try c.decodeIfPresent([Song].self, forKey: .recommendedSongs) ?? []
         generatedPlaylists = try c.decodeIfPresent([IntelligentMix].self, forKey: .generatedPlaylists) ?? []
-        suggestedSmartPlaylist = try c.decodeIfPresent(SmartPlaylist.self, forKey: .suggestedSmartPlaylist)
         explanation = try c.decodeIfPresent(String.self, forKey: .explanation) ?? ""
         usedFoundationModels = try c.decodeIfPresent(Bool.self, forKey: .usedFoundationModels) ?? false
         excludedRecommendations = try c.decodeIfPresent([ExcludedRecommendation].self, forKey: .excludedRecommendations) ?? []
@@ -56,23 +52,21 @@ public enum LibraryIntelligence {
         let lower = trimmed.lowercased()
 
         if lower.contains("most played") || lower.contains("top tracks") || lower.contains("heavy rotation") {
-            let sp = buildSmartPlaylist(from: trimmed, name: "Most Played")
+            let sp = libraryFilter(from: trimmed, name: "Most Played")
             let songs = store.evaluate(sp, now: now).sorted {
                 store.playCount(for: $0.videoId) > store.playCount(for: $1.videoId)
             }
             return LibraryQueryResult(
                 matchedSongs: songs,
-                suggestedSmartPlaylist: sp,
                 explanation: "Matched your most-played tracks."
             )
         }
 
         if lower.contains("forgotten") || lower.contains("rediscover") {
-            let sp = buildSmartPlaylist(from: trimmed, name: "Forgotten Favorites")
+            let sp = libraryFilter(from: trimmed, name: "Forgotten Favorites")
             let songs = store.evaluate(sp, now: now)
             return LibraryQueryResult(
                 matchedSongs: songs,
-                suggestedSmartPlaylist: sp,
                 explanation: "Matched tracks you haven't played in over 30 days."
             )
         }
@@ -82,49 +76,44 @@ public enum LibraryIntelligence {
             if let mix = mixes.first(where: { $0.type == .lateNightMix || $0.type == .relaxationMix }) {
                 return LibraryQueryResult(
                     matchedSongs: mix.songs,
-                    suggestedSmartPlaylist: buildSmartPlaylist(from: trimmed, name: mix.title),
                     explanation: "Matched tracks suited for late-night or relaxed listening."
                 )
             }
         }
 
         if lower.contains("unplayed") || lower.contains("never played") {
-            let sp = buildSmartPlaylist(from: trimmed, name: "Unplayed Library")
+            let sp = libraryFilter(from: trimmed, name: "Unplayed Library")
             let songs = store.evaluate(sp, now: now)
             return LibraryQueryResult(
                 matchedSongs: songs,
-                suggestedSmartPlaylist: sp,
                 explanation: "Matched songs in your library with zero plays."
             )
         }
 
         if lower.contains("downloaded") || lower.contains("offline") {
-            let sp = buildSmartPlaylist(from: trimmed, name: "Offline Downloads")
+            let sp = libraryFilter(from: trimmed, name: "Offline Downloads")
             let songs = store.evaluate(sp, now: now)
             return LibraryQueryResult(
                 matchedSongs: songs,
-                suggestedSmartPlaylist: sp,
                 explanation: "Matched tracks available offline."
             )
         }
 
         if lower.contains("liked") || lower.contains("favorite") {
-            let sp = buildSmartPlaylist(from: trimmed, name: "Liked Songs")
+            let sp = libraryFilter(from: trimmed, name: "Liked Songs")
             let songs = store.evaluate(sp, now: now)
             return LibraryQueryResult(
                 matchedSongs: songs,
-                suggestedSmartPlaylist: sp,
                 explanation: "Matched your liked songs."
             )
         }
 
-        let built = buildSmartPlaylist(from: trimmed)
+        let built = libraryFilter(from: trimmed)
         if !built.rules.isEmpty {
             let evaluated = store.evaluate(built, now: now)
             return LibraryQueryResult(
                 matchedSongs: evaluated,
-                suggestedSmartPlaylist: built,
-                explanation: "Matched \(evaluated.count) track(s) using smart rules."
+                explanation: "Matched \(evaluated.count) track(s) in your library."
             )
         }
 
@@ -133,12 +122,11 @@ public enum LibraryIntelligence {
         }
         return LibraryQueryResult(
             matchedSongs: matches,
-            suggestedSmartPlaylist: nil,
             explanation: "Matched \(matches.count) track(s) in your library."
         )
     }
 
-    public static func buildSmartPlaylist(from prompt: String, name: String? = nil) -> SmartPlaylist {
+    static func libraryFilter(from prompt: String, name: String? = nil) -> SmartPlaylist {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         var rules: [SmartPlaylistRule] = []
@@ -208,7 +196,7 @@ public enum LibraryIntelligence {
             }
         }
 
-        let resolvedName = name ?? (trimmed.isEmpty ? "Smart Playlist" : trimmed.capitalized)
+        let resolvedName = name ?? (trimmed.isEmpty ? "Library Filter" : trimmed.capitalized)
         return SmartPlaylist(
             id: "spl-" + UUID().uuidString.prefix(8).lowercased(),
             name: resolvedName,
@@ -340,10 +328,10 @@ public enum LibraryIntelligence {
                         do {
                             let session = LanguageModelSession(
                                 instructions: """
-                                You are a music discovery assistant. Given a user request and their top artists/genres, reply with exactly 3 lines:
+                                You are a music discovery assistant. Given a user request and their top artists/genres, reply with one TITLE line and as many QUERY lines as the request needs (2 to 6):
                                 TITLE: <short 2-4 word playlist title>
-                                QUERY1: <concise YouTube Music search query for new songs>
-                                QUERY2: <second diverse YouTube Music search query>
+                                QUERY: <concise YouTube Music search query for new songs>
+                                QUERY: <another, different search query>
                                 """
                             )
                             let prompt = "Request: \(trimmed)\nTop artists: \(artistContext)\nTop genres: \(genreContext)"
@@ -353,8 +341,8 @@ public enum LibraryIntelligence {
                                 if line.uppercased().hasPrefix("TITLE:") {
                                     let t = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
                                     if !t.isEmpty { fmPlaylistTitle = t }
-                                } else if line.uppercased().hasPrefix("QUERY1:") || line.uppercased().hasPrefix("QUERY2:") {
-                                    let q = String(line.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                                } else if line.uppercased().hasPrefix("QUERY"), let colon = line.firstIndex(of: ":") {
+                                    let q = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
                                     if !q.isEmpty { fmSearchQueries.append(q) }
                                 }
                             }
@@ -378,7 +366,7 @@ public enum LibraryIntelligence {
                     from: store,
                     source: source,
                     now: now,
-                    limitPerMix: 20
+                    limitPerMix: 60
                 )
                 let unownedMixes = mixes.filter {
                     $0.type == .recommendedForYou || $0.type == .discoveryMix || $0.type == .activityMix || $0.type == .artistRadioMix || $0.type == .genreExplorerMix
@@ -402,7 +390,6 @@ public enum LibraryIntelligence {
                     matchedSongs: [],
                     recommendedSongs: verifiedFresh,
                     generatedPlaylists: verifiedMixes,
-                    suggestedSmartPlaylist: nil,
                     explanation: explanation,
                     usedFoundationModels: false,
                     excludedRecommendations: excluded
@@ -413,32 +400,30 @@ public enum LibraryIntelligence {
                 return output
             }
 
-            let queries = fmSearchQueries.isEmpty ? buildDiscoveryQueries(from: trimmed, profile: profile) : fmSearchQueries
+            let fallbackQueries = buildDiscoveryQueries(from: trimmed, profile: profile)
+            let queries = fmSearchQueries.isEmpty ? fallbackQueries : fmSearchQueries
             let seedSong = findSeedSong(for: trimmed, in: store, profile: profile)
 
-            var fetched: [Song] = []
-            await withTaskGroup(of: [Song].self) { group in
-                for q in queries.prefix(3) {
-                    group.addTask {
-                        (try? await source.searchSongs(q)) ?? []
-                    }
-                }
-                if let seedSong {
-                    group.addTask {
-                        (try? await source.radio(after: seedSong)) ?? []
-                    }
-                }
-                for await batch in group {
-                    fetched.append(contentsOf: batch)
-                }
+            var fetched = await PlaylistGenerator.collect(
+                queries: Array(queries.prefix(PlaylistGenerator.maxQueries)), radioSeeds: seedSong.map { [$0] } ?? [], source: source
+            )
+            var freshRecommended = RecommendationEngine.filterNewRecommendations(fetched, excluding: profile)
+            if freshRecommended.count < PlaylistGenerator.minimumSongs {
+                let extraQueries = (fallbackQueries + PlaylistGenerator.broadeningQueries(for: trimmed, profile: profile))
+                    .filter { !queries.contains($0) }
+                let extraSeeds = profile.seedSongs.filter { $0.videoId != seedSong?.videoId }.prefix(2)
+                fetched += await PlaylistGenerator.collect(
+                    queries: Array(extraQueries.prefix(PlaylistGenerator.maxQueries)), radioSeeds: Array(extraSeeds), source: source
+                )
+                freshRecommended = RecommendationEngine.filterNewRecommendations(fetched, excluding: profile)
             }
-
-            let freshRecommended = RecommendationEngine.filterNewRecommendations(fetched, excluding: profile, limit: 25)
             let playlistTitle = fmPlaylistTitle ?? derivePlaylistTitle(from: trimmed)
 
-            let (verifiedRecommended, excluded) = RecordingMetadataVerifier.verifyRecommendations(
+            let (verifiedCandidates, excluded) = RecordingMetadataVerifier.verifyRecommendations(
                 freshRecommended, againstSeeds: seedSong.map { [$0] } ?? []
             )
+            let memory = await MusicMemoryStore.shared.snapshot()
+            let verifiedRecommended = RecommendationEngine.personalize(verifiedCandidates, memory: memory, now: now)
 
             var generatedPlaylists: [IntelligentMix] = []
             if !verifiedRecommended.isEmpty {
@@ -472,7 +457,6 @@ public enum LibraryIntelligence {
                 matchedSongs: isExplicitLibraryFilter ? localResult.matchedSongs : [],
                 recommendedSongs: verifiedRecommended,
                 generatedPlaylists: generatedPlaylists,
-                suggestedSmartPlaylist: localResult.suggestedSmartPlaylist,
                 explanation: explanation,
                 usedFoundationModels: usedFM,
                 excludedRecommendations: excluded

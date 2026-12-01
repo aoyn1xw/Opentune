@@ -39,9 +39,9 @@ Almost nothing useful for a transfer:
   (`OpenShareError.privateOrInaccessible`). A public link is not access.
 - **Embed pages are the source.** `SpotifyEmbedProvider` reads the server-rendered embed
   page (`open.spotify.com/embed/playlist/{id}`) plus oEmbed for title and cover. The main
-  `open.spotify.com` page is not used (it needs a session token). No token is extracted
-  from page data. The embed page lists at most 100 tracks and states no total, so a
-  retrieval that reads exactly 100 is reported as possibly truncated.
+  `open.spotify.com` page is not used. The embed page lists at most 100 tracks and states
+  no total, so a first retrieval that reads exactly 100 is reported as possibly truncated
+  and offers **Next Batch** (see [Batches past the first 100](#batches-past-the-first-100)).
 
 ## Spotify: what authorization used to get you
 
@@ -91,14 +91,37 @@ The public playlist page, not an endpoint:
   There is no way to read another user's library playlist without their sign-in, and the
   SDK does not attempt one.
 
+## Batches past the first 100
+
+A transfer moves a Spotify playlist 100 songs at a time. The first batch comes from the embed
+page. When that page is full, the finished screen shows **Next Batch**: it retrieves the next
+100 songs, appends them to the same session, document and destination playlist, and repeats
+until the playlist's stated total has been read.
+
+- **How the later batches are read.** `SpotifyEmbedProvider.playlistBatch(for:offset:limit:)`
+  takes the anonymous session token that Spotify's own embed page hands to every visitor and
+  asks the web player's playlist query (`api-partner.spotify.com/pathfinder`) for one page of
+  tracks. No developer credentials and no user sign-in are involved, and the token is used for
+  that one request and never stored.
+- **This route is undocumented.** It is the embed player's private interface, identified by a
+  persisted-query hash (`SpotifyEmbedProvider.batchQueryHash`). Spotify can change or close it
+  at any time. When it does, Next Batch fails with "Spotify didn't allow the rest of this
+  playlist to be read", the songs already transferred stay in the playlist, and importing a
+  playlist file remains the way to bring over the rest.
+- **What a batch carries.** Title, artists, album name, duration and the explicit flag. Entries
+  that are not songs (episodes, removed tracks) are skipped and counted.
+- **Other providers.** A provider opts in with the `.batches` capability and
+  `playlistBatch(for:offset:limit:)`. Apple Music does not: its page states the total and the
+  SDK reports a shortfall instead.
+
 ## Completeness limits
 
 Even when a provider does return a tracklist, completeness is not always verifiable:
 
-- **Spotify states no total, and caps at 100 tracks.** The embed page lists at most 100
-  tracks and states no total, so a retrieval that reads exactly 100 is flagged
-  `possiblyTruncated` and the transfer ends as completed-with-errors with the message
-  "100 songs were retrieved — this playlist may contain more." The skipped counts
+- **Spotify's embed page states no total, and caps at 100 tracks.** A first retrieval that
+  reads exactly 100 is flagged `possiblyTruncated`, records `nextBatchOffset`, and the
+  transfer ends as completed-with-errors with a message pointing at Next Batch. Each further
+  batch reports the playlist's real total, so the flag is cleared once it is known. The skipped counts
   (`skippedEpisodes`, `skippedUnavailable`) are written to the playlist metadata and read
   back into the session, so tracks lost to skipping count against the reported total.
 - **Apple Music states a total, and the SDK checks it.** The page's "N Songs" total is

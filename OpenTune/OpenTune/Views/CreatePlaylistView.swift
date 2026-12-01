@@ -24,7 +24,8 @@ struct CreatePlaylistView: View {
     @State private var descriptionText = ""
     @State private var selected: [Song] = []
     @State private var recommendations: [Song] = []
-    @State private var prompt = ""
+    @State private var suggestionsExpanded = false
+    @State private var showingGenerator = false
     @State private var loadingRecommendations = false
     @State private var recommendationsLoaded = false
     @State private var searchQuery = ""
@@ -43,6 +44,7 @@ struct CreatePlaylistView: View {
         return NavigationStack {
             List {
                 detailsSection
+                generateSection
                 songsSection
                 suggestionsSection(selectedIds)
                 searchSection(selectedIds)
@@ -64,7 +66,15 @@ struct CreatePlaylistView: View {
             .task {
                 guard !recommendationsLoaded else { return }
                 recommendationsLoaded = true
-                await loadRecommendations(prompt: nil)
+                await loadRecommendations()
+            }
+            .sheet(isPresented: $showingGenerator) {
+                GeneratePlaylistView { generated in
+                    let known = Set(selected.map(\.videoId))
+                    selected.append(contentsOf: generated.songs.filter { !known.contains($0.videoId) })
+                    if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = generated.title }
+                    if descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { descriptionText = generated.summary }
+                }
             }
             .task(id: searchQuery) {
                 let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,7 +141,7 @@ struct CreatePlaylistView: View {
     private var songsSection: some View {
         Section {
             if selected.isEmpty {
-                Label("Add songs from the suggestions or search below.", systemImage: "music.note.list")
+                Label("Generate a playlist, or add songs from the suggestions and search below.", systemImage: "music.note.list")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.subtle)
             } else {
@@ -172,57 +182,73 @@ struct CreatePlaylistView: View {
         .environment(\.editMode, .constant(isEditingSelection ? .active : .inactive))
     }
 
-    private func suggestionsSection(_ selectedIds: Set<String>) -> some View {
+    private var generateSection: some View {
         Section {
-            HStack(spacing: AppSpacing.xs) {
-                Image(systemName: "wand.and.stars")
-                    .foregroundStyle(AppTheme.textAccent)
-                    .accessibilityHidden(true)
-                TextField("Describe it — mood, activity, artists…", text: $prompt, axis: .vertical)
-                    .lineLimit(1...3)
-                    .submitLabel(.search)
-                if loadingRecommendations {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button {
-                        Task { await loadRecommendations(prompt: prompt) }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
+            Button {
+                Haptics.selection()
+                showingGenerator = true
+            } label: {
+                HStack(spacing: AppSpacing.sm) {
+                    IntelligenceSymbol(size: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Generate Playlist")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(AppTheme.primaryText)
+                        Text("Describe it and pick genres, languages and more")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.subtle)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.textAccent)
-                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Suggest songs")
-                }
-            }
-
-            if recommendations.isEmpty {
-                if !loadingRecommendations {
-                    Text("No suggestions yet — describe the playlist above, or search below.")
-                        .font(.subheadline)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.subtle)
                 }
-            } else {
-                ForEach(recommendations) { song in
-                    recommendationRow(song, added: selectedIds.contains(song.videoId))
-                }
-                if recommendations.contains(where: { !selectedIds.contains($0.videoId) }) {
-                    Button {
-                        selected.append(contentsOf: recommendations.filter { !selectedIds.contains($0.videoId) })
-                        Haptics.notification(.success)
-                    } label: {
-                        Label("Add all \(recommendations.count) songs", systemImage: "plus.circle")
-                            .font(.subheadline.weight(.semibold))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("create-playlist-generate")
+        }
+    }
+
+    private func suggestionsSection(_ selectedIds: Set<String>) -> some View {
+        Section {
+            DisclosureGroup(isExpanded: $suggestionsExpanded) {
+                if recommendations.isEmpty {
+                    Text(loadingRecommendations ? "Finding songs you might like…" : "No suggestions yet — search below to add songs.")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.subtle)
+                } else {
+                    ForEach(recommendations) { song in
+                        recommendationRow(song, added: selectedIds.contains(song.videoId))
                     }
-                    .foregroundStyle(AppTheme.textAccent)
+                    if recommendations.contains(where: { !selectedIds.contains($0.videoId) }) {
+                        Button {
+                            selected.append(contentsOf: recommendations.filter { !selectedIds.contains($0.videoId) })
+                            Haptics.notification(.success)
+                        } label: {
+                            Label("Add all \(recommendations.count) songs", systemImage: "plus.circle")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(AppTheme.textAccent)
+                    }
+                }
+            } label: {
+                HStack(spacing: AppSpacing.xs) {
+                    Label("Suggested Songs", systemImage: "sparkles")
+                        .foregroundStyle(AppTheme.primaryText)
+                    Spacer(minLength: 0)
+                    if loadingRecommendations {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if !recommendations.isEmpty {
+                        Text("\(recommendations.count)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(AppTheme.subtle)
+                    }
                 }
             }
-        } header: {
-            Text("Suggestions")
         } footer: {
-            Text("Suggestions come from your listening history and the catalogue — every track is a real song you can add.")
+            Text("Up to 25 songs picked from your listening history and the catalogue. Expand to add them.")
         }
     }
 
@@ -352,24 +378,16 @@ struct CreatePlaylistView: View {
         }
     }
 
-    private func loadRecommendations(prompt: String?) async {
+    private func loadRecommendations() async {
         loadingRecommendations = true
         defer { loadingRecommendations = false }
-        let store = library.intelligenceStore
-        if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let result = await LibraryIntelligence.searchWithIntelligence(prompt, in: store)
-            let songs = result.recommendedSongs.isEmpty ? result.matchedSongs : result.recommendedSongs
-            let selectedIds = Set(selected.map(\.videoId))
-            recommendations = Array(songs.filter { !selectedIds.contains($0.videoId) }.prefix(25))
-        } else {
-            let mixes = await LibraryIntelligence.generateActivityPlaylists(for: store, limitPerPlaylist: 20)
-            let selectedIds = Set(selected.map(\.videoId))
-            var seen = Set<String>()
-            let songs = mixes.flatMap(\.songs).filter { song in
-                !selectedIds.contains(song.videoId) && seen.insert(song.videoId).inserted
-            }
-            recommendations = Array(songs.prefix(25))
+        let mixes = await LibraryIntelligence.generateActivityPlaylists(for: library.intelligenceStore, limitPerPlaylist: 20)
+        let selectedIds = Set(selected.map(\.videoId))
+        var seen = Set<String>()
+        let songs = mixes.flatMap(\.songs).filter { song in
+            !selectedIds.contains(song.videoId) && seen.insert(song.videoId).inserted
         }
+        recommendations = Array(songs.prefix(25))
     }
 
     private func create() {

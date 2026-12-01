@@ -10,6 +10,8 @@ public final class OpenShareClient: Sendable {
     package let store: TransferSessionStore
     package let http: OpenShareHTTPClient
     package let searchLimiter: OpenShareSearchLimiter
+    package let syncStore: SyncLinkStore
+    package let syncEngine: PlaylistSyncEngine
     private let resolver: OpenSharePlaylistResolver
     private let engines = EngineRegistry()
 
@@ -20,6 +22,8 @@ public final class OpenShareClient: Sendable {
         let session = urlSession ?? URLSession(configuration: .ephemeral)
         http = OpenShareHTTPClient(session: session)
         searchLimiter = .shared
+        syncStore = SyncLinkStore(storage: storage)
+        syncEngine = PlaylistSyncEngine(registry: registry, store: syncStore, http: http, searchLimiter: .shared)
         resolver = OpenSharePlaylistResolver(registry: registry, session: urlSession)
         try? storage.prepare()
         storage.removeTemporaryFiles()
@@ -263,6 +267,17 @@ public final class OpenShareClient: Sendable {
         await engines.engine(id)?.cancel()
     }
 
+    public func transferNextBatch(
+        id: String, to destination: any OpenShareDestination, authorization: (any OpenShareAuthorizationContext)? = nil
+    ) async throws -> OpenShareTransferHandle {
+        guard let engine = try await restoredEngine(id: id, destination: destination, authorization: authorization) else {
+            throw OpenShareError.transferNotFound(id: id)
+        }
+        let events = await engine.events()
+        try await engine.loadNextBatch()
+        return OpenShareTransferHandle(id: id, events: events, engine: engine)
+    }
+
     public func resumeTransfer(
         id: String, to destination: any OpenShareDestination, authorization: (any OpenShareAuthorizationContext)? = nil
     ) async throws -> OpenShareTransferHandle {
@@ -366,7 +381,7 @@ public final class OpenShareClient: Sendable {
     ) async throws -> TransferEngine {
         let dependencies = TransferDependencies(
             registry: registry, destination: destination, storage: storage, store: store, http: http,
-            searchLimiter: searchLimiter, authorization: authorization
+            searchLimiter: searchLimiter, authorization: authorization, syncStore: syncStore
         )
         return try await engines.register(TransferEngine(session: session, dependencies: dependencies))
     }
@@ -378,7 +393,7 @@ public final class OpenShareClient: Sendable {
         guard let loaded = await store.load(id) else { return nil }
         let dependencies = TransferDependencies(
             registry: registry, destination: destination, storage: storage, store: store, http: http,
-            searchLimiter: searchLimiter, authorization: authorization
+            searchLimiter: searchLimiter, authorization: authorization, syncStore: syncStore
         )
         return try await engines.register(
             TransferEngine(session: loaded.session, unconfirmedIntent: loaded.unconfirmed, dependencies: dependencies)

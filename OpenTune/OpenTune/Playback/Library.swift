@@ -13,7 +13,6 @@ final class Library: ObservableObject {
     @Published private(set) var savedArtists: [SavedArtist] = []
     @Published private(set) var downloads: [DownloadedSong] = []
     @Published private(set) var searches: [String] = []
-    @Published private(set) var smartPlaylists: [SmartPlaylist] = []
     @Published private(set) var folders: [PlaylistFolder] = []
     @Published private(set) var equalizerPresets: [EqualizerPreset] = []
     @Published private(set) var importedTracks: [Song] = []
@@ -34,6 +33,7 @@ final class Library: ObservableObject {
     private var playlistsById: [String: LocalPlaylist] = [:]
     private var offlineFilesById: [String: (url: URL, loudnessDb: Double?)] = [:]
     private(set) var revision = 0
+    private(set) var offlineRevision = 0
     private var derivedRefreshTask: Task<Void, Never>?
 
     private let store: LibraryStore
@@ -79,6 +79,7 @@ final class Library: ObservableObject {
         }
 
         Task(priority: .utility) { [downloadManager] in
+            await downloadManager.setAutomaticGate(IntelligentDownloadCoordinator.automaticGate)
             await downloadManager.start()
         }
 
@@ -87,8 +88,9 @@ final class Library: ObservableObject {
         }
     }
 
-    func handleDownloadTerminalState() {
+    func handleDownloadTerminalState(_ job: DownloadJob) {
         refresh()
+        IntelligentDownloadCoordinator.shared.noteTerminal(job)
     }
 
     func flushPersistence() {
@@ -98,7 +100,8 @@ final class Library: ObservableObject {
     func isLiked(_ song: Song) -> Bool { likedIds.contains(song.videoId) }
 
     func toggleLike(_ song: Song) {
-        store.toggleLike(song)
+        let liked = store.toggleLike(song)
+        ListeningEventBus.shared.publish(.likeChanged(song: song, liked: liked, at: Date()))
         refresh()
     }
 
@@ -131,6 +134,7 @@ final class Library: ObservableObject {
 
     func clearHistory() {
         store.clearHistory()
+        ListeningEventBus.shared.publish(.historyCleared(at: Date()))
         refresh()
     }
 
@@ -260,10 +264,16 @@ final class Library: ObservableObject {
         refresh()
     }
 
+    func removeAutomaticDownloads(_ ids: [String]) {
+        store.removeDownloads(videoIds: Set(ids), automaticOnly: true)
+        refresh()
+    }
+
     func removeDownloads(_ videoIds: [String]) {
         guard !videoIds.isEmpty else { return }
         store.removeDownloads(videoIds: Set(videoIds))
         refresh()
+        IntelligentDownloadCoordinator.shared.noteRemovedDownloads(videoIds)
         Task { await downloadManager.cancelAndRemove(videoIds) }
     }
 
@@ -287,27 +297,6 @@ final class Library: ObservableObject {
     func movePlaylist(_ playlistId: String, toFolder folderId: String?) {
         store.movePlaylist(playlistId, toFolder: folderId)
         refresh()
-    }
-
-    @discardableResult
-    func createSmartPlaylist(name: String, rules: [SmartPlaylistRule], matchAll: Bool = true) -> String {
-        let id = store.createSmartPlaylist(name, rules: rules, matchAll: matchAll)
-        refresh()
-        return id
-    }
-
-    func updateSmartPlaylist(_ playlist: SmartPlaylist) {
-        store.updateSmartPlaylist(playlist.id, name: playlist.name, rules: playlist.rules, matchAll: playlist.matchAll)
-        refresh()
-    }
-
-    func deleteSmartPlaylist(_ id: String) {
-        store.deleteSmartPlaylist(id)
-        refresh()
-    }
-
-    func evaluateSmartPlaylist(_ playlist: SmartPlaylist) -> [Song] {
-        store.evaluate(playlist)
     }
 
     func isSaved(_ browseId: String) -> Bool { saved.contains { $0.browseId == browseId } }
@@ -336,6 +325,7 @@ final class Library: ObservableObject {
 
     func download(_ song: Song) {
         guard !song.isLocalTrack, !isDownloaded(song) else { return }
+        IntelligentDownloadCoordinator.shared.noteManualDownloads([song.videoId])
         Task { await downloadManager.enqueue(song) }
     }
 
@@ -358,11 +348,29 @@ final class Library: ObservableObject {
     func removeDownload(_ videoId: String) {
         store.removeDownload(videoId)
         refresh()
+        IntelligentDownloadCoordinator.shared.noteRemovedDownloads([videoId])
         Task { await downloadManager.cancelAndRemove([videoId]) }
     }
 
-    func downloadAll(_ songs: [Song], batchTitle: String? = nil) {
-        Task { await downloadManager.enqueueAll(songs, batchTitle: batchTitle) }
+    func downloadAll(_ songs: [Song], batchTitle: String? = nil, origin: DownloadOrigin = .manual) {
+        guard !songs.isEmpty else { return }
+        if origin == .manual {
+            IntelligentDownloadCoordinator.shared.noteManualDownloads(songs.map(\.videoId))
+        }
+        Task {
+            await downloadManager.enqueueAll(songs, batchTitle: batchTitle, priority: origin == .automatic ? .low : .normal, origin: origin)
+        }
+    }
+
+    struct OfflineSources: Sendable {
+        var downloads: [DownloadedSong]
+        var downloadsFolder: URL
+        var imported: [Song]
+        var importedFolder: URL
+    }
+
+    var offlineSources: OfflineSources {
+        OfflineSources(downloads: downloads, downloadsFolder: store.downloadsFolder, imported: importedTracks, importedFolder: importedDirectory)
     }
 
     func downloadJobs() async -> [DownloadJob] { await downloadManager.jobs() }
@@ -706,13 +714,18 @@ final class Library: ObservableObject {
         if playlists != snap.playlists { playlists = snap.playlists }
         if saved != snap.saved { saved = snap.saved }
         if savedArtists != snap.savedArtists { savedArtists = snap.savedArtists }
+        let offlineChanged = downloads != snap.downloads || importedTracks != snap.importedTracks
         if downloads != snap.downloads { downloads = snap.downloads }
         if searches != snap.searches { searches = snap.searches }
-        if smartPlaylists != snap.smartPlaylists { smartPlaylists = snap.smartPlaylists }
         if folders != snap.folders { folders = snap.folders }
         if equalizerPresets != snap.equalizerPresets { equalizerPresets = snap.equalizerPresets }
         if importedTracks != snap.importedTracks { importedTracks = snap.importedTracks }
         if allLibrarySongs != snap.allLibrarySongs { allLibrarySongs = snap.allLibrarySongs }
+
+        if offlineChanged {
+            offlineRevision &+= 1
+            OfflineMixStore.shared.downloadedLibraryChanged()
+        }
 
         scheduleDerivedRefresh(after: derivedDelay)
         AppPlaybackBridge.shared.syncWidgetSnapshot()

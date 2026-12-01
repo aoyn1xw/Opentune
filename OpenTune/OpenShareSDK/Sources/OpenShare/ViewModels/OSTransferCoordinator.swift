@@ -50,6 +50,8 @@ final class OSTransferCoordinator: ObservableObject {
     @Published private(set) var busyItemIDs: Set<String> = []
     @Published var actionError: String?
     @Published private(set) var customArtworkData: Data?
+    @Published private(set) var syncLink: OpenShareSyncLink?
+    @Published private(set) var keepsInSync = false
 
     let configuration: OpenShareConfiguration
     let client: OpenShareClient
@@ -194,6 +196,7 @@ final class OSTransferCoordinator: ObservableObject {
                 if deliveredCompletion {
                     result = stored
                     screen = .finished
+                    await refreshSyncLink()
                 } else {
                     finish(with: stored)
                 }
@@ -437,8 +440,30 @@ final class OSTransferCoordinator: ObservableObject {
         }
     }
 
+    func refreshSyncLink() async {
+        guard let id = result?.transferID ?? session?.id else { return }
+        let link = await client.syncLink(forTransfer: id)
+        syncLink = link
+        keepsInSync = await client.syncSettings().backgroundSyncEnabled && link?.includedInBackgroundSync == true
+    }
+
+    func setKeepsInSync(_ enabled: Bool) {
+        guard let link = syncLink else { return }
+        keepsInSync = enabled
+        Task {
+            do {
+                if enabled { try await client.setSyncSettings(OpenShareSyncSettings(backgroundSyncEnabled: true)) }
+                try await client.setIncludedInBackgroundSync(enabled, forLink: link.id)
+            } catch {
+                actionError = OpenShareError.wrap(error) { .storage($0) }.userMessage
+            }
+            await refreshSyncLink()
+        }
+    }
+
     private func finish(with newResult: OpenShareTransferResult) {
         result = newResult
+        Task { await refreshSyncLink() }
         busyItemIDs.removeAll()
         showsProgressForRun = true
         activeRowID = nil
@@ -464,6 +489,21 @@ final class OSTransferCoordinator: ObservableObject {
         guard let engine else { return }
         showsProgressForRun = true
         await run { try await engine.retryFailed() }
+    }
+
+    var canLoadNextBatch: Bool { session?.hasNextBatch == true && !isRunning && engine != nil }
+
+    var nextBatchRange: (first: Int, last: Int?)? {
+        guard let session, session.hasNextBatch else { return nil }
+        let first = session.items.count + 1
+        guard let total = result?.reportedTotalTracks, total >= first else { return (first, nil) }
+        return (first, min(total, session.items.count + OpenShareTransferSession.batchSize))
+    }
+
+    func nextBatch() async {
+        guard let engine, canLoadNextBatch else { return }
+        showsProgressForRun = true
+        await run { try await engine.loadNextBatch() }
     }
 
     func retry(itemID: String) async {

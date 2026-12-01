@@ -21,6 +21,13 @@ enum SettingsDestination: Hashable {
     case openShareHistory
     case licenses
     case providerPrivacy
+    case musicMemory
+    case transitionStudio
+    case audioEffects
+    case intelligentDownloads
+    case openShareExport
+    case openShareSync
+    case openShareMerge
 }
 
 struct AppearanceView: View {
@@ -53,6 +60,9 @@ struct AppearanceView: View {
                 }
                 NavigationLink(value: SettingsDestination.haptics) {
                     Label("Haptics", systemImage: "waveform")
+                }
+                NavigationLink(value: SettingsDestination.musicMemory) {
+                    Label("Music Memory", systemImage: "brain")
                 }
             }
 
@@ -108,6 +118,13 @@ struct SettingsDestinationView: View {
         case .openShareHistory: OpenShareHistoryView(configuration: openShare.configuration)
         case .licenses: OpenSourceLicensesView()
         case .providerPrivacy: ProviderPrivacyView()
+        case .musicMemory: MusicMemorySettingsView()
+        case .transitionStudio: TransitionStudioView()
+        case .audioEffects: AudioEffectsView()
+        case .intelligentDownloads: IntelligentDownloadsSettingsView()
+        case .openShareExport: OpenShareExportView(configuration: openShare.configuration)
+        case .openShareSync: OpenShareSyncView(configuration: openShare.configuration)
+        case .openShareMerge: OpenShareMergeView(configuration: openShare.configuration)
         }
     }
 }
@@ -126,6 +143,12 @@ func textWeight(_ name: String) -> Font.Weight {
     case "bold": return .bold
     case "regular": return .regular
     default: return .medium
+    }
+}
+
+struct AppAccentTint: ViewModifier {
+    func body(content: Content) -> some View {
+        content.tint(AppTheme.accent)
     }
 }
 

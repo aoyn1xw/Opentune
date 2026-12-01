@@ -264,11 +264,13 @@ public struct DownloadedSong: Codable, Hashable, Identifiable, Sendable {
     public var fileName: String
     public var bytes: Int64
     public var loudnessDb: Double?
+    public var origin: DownloadOrigin?
     public var savedAt: Date
 
     public var id: String { song.videoId }
 
-    public init(song: Song, fileName: String, bytes: Int64, loudnessDb: Double?, savedAt: Date = Date()) {
+    public init(song: Song, fileName: String, bytes: Int64, loudnessDb: Double?, savedAt: Date = Date(), origin: DownloadOrigin? = nil) {
+        self.origin = origin
         self.song = song
         self.fileName = fileName
         self.bytes = bytes

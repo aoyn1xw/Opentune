@@ -21,6 +21,14 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
     case transferNotFound(id: String)
     case invalidState(String)
     case cancelled
+    case unsupportedOperation(String)
+    case exportFailed(String)
+    case syncLinkNotFound(id: String)
+    case syncConflictsUnresolved(count: Int)
+    case syncFailed(String)
+    case destinationPlaylistMissing(name: String)
+    case mergeFailed(String)
+    case nothingToMerge
 
     public var userMessage: String {
         switch self {
@@ -45,6 +53,15 @@ public enum OpenShareError: Error, Hashable, Sendable, LocalizedError {
         case .transferNotFound: return "That transfer no longer exists."
         case let .invalidState(detail): return detail
         case .cancelled: return "The transfer was cancelled."
+        case let .unsupportedOperation(detail): return detail
+        case let .exportFailed(detail): return "The playlist couldn't be exported. \(detail)"
+        case .syncLinkNotFound: return "That playlist is no longer linked to its source."
+        case let .syncConflictsUnresolved(count):
+            return count == 1 ? "Choose how to resolve 1 conflict before syncing." : "Choose how to resolve \(count) conflicts before syncing."
+        case let .syncFailed(detail): return "The playlist wasn't changed. \(detail)"
+        case let .destinationPlaylistMissing(name): return "“\(name)” is no longer in your library."
+        case let .mergeFailed(detail): return "The merged playlist wasn't saved. \(detail)"
+        case .nothingToMerge: return "Choose at least two playlists, or one playlist and a link, to merge."
         }
     }
 
@@ -82,4 +99,7 @@ public enum OpenShareLimits {
     public static let maxNestingDepth = 64
     public static let maxHistoryEntries = 200
     public static let maxStoredTerminalSessions = 50
+    public static let maxSyncHistoryEntries = 200
+    public static let maxSyncLinks = 500
+    public static let maxMergeSources = 20
 }

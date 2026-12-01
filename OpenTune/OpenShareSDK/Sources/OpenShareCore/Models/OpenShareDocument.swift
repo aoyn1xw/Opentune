@@ -33,7 +33,9 @@ public struct OpenShareDocument: Codable, Hashable, Sendable {
 }
 
 public enum OpenShareSDKInfo {
-    public static let version = "1.0.0"
+    public static let version = "1.1.0"
+    public static let documentSchemaVersion = OpenShareDocument.currentSchemaVersion
+    public static let syncStoreSchemaVersion = 1
 }
 
 public struct OpenShareIntegrity: Codable, Hashable, Sendable {

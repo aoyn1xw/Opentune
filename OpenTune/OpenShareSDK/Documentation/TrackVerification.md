@@ -148,3 +148,26 @@ document describes:
 4. **An explicit-version policy knob exists.** `OpenShareMatchingPolicy.explicitCompatibility`
    (default `.review`) decides how a clean source matched to an explicit candidate is
    treated: review, accept at high confidence at most, or reject.
+
+## Comparing two songs with each other
+
+`OpenShareTrackIdentity.compare(_:_:policy:)` applies the verification rules to two
+`OpenShareTrack` values instead of a source song and a catalog candidate. Merge uses it to find
+duplicates, and its result is one of four relations:
+
+| Relation | Evidence required |
+| --- | --- |
+| `sameRecording` | Title match, primary artist match, version match, and an ISRC match or a duration match without a conflicting ISRC. |
+| `versionVariant` | Title and artist match, version mismatch (any hard version tag, or clean versus explicit). |
+| `unverified` | Title and artist match, no version conflict, recording not confirmed. |
+| `different` | Title or artist differ, the candidate was rejected, or the durations are too far apart. |
+
+Live, remix, instrumental, acoustic and clean or explicit versions are therefore never treated as
+the same recording as the original, even when both carry the same ISRC. Disc number, track number
+and release year are ignored here, because the same recording often appears on several releases.
+
+## Stable identity for sync
+
+`OpenShareTrackIdentity.syncKey(for:provider:)` gives each source song a key that survives
+re-reading the playlist: the provider's track id, else the ISRC, else normalized title, primary
+artist, version tags and duration in seconds. See [Sync](Sync.md#stable-track-identity).

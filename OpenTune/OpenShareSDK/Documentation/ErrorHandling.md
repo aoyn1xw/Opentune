@@ -39,6 +39,17 @@ failures from a result.
 | `transferNotFound(id:)` | No transfer with that identifier is stored. | `resumeTransfer` or `.transfer(id:)` for a deleted or unknown transfer. | Refresh the history list. |
 | `invalidState(String)` | The operation is not valid in the transfer's current state. | Retrying while nothing failed, choosing a match while a run is active, starting a finished transfer, transferring the same playlist twice at once, a sign-in already in progress. | Usually a programming or timing issue; show `userMessage` and let the user try again. |
 | `cancelled` | The operation was cancelled. | Task cancellation mapped by `OpenShareError.wrap`; unconverted files in a cancelled batch conversion. | No message is needed. |
+| `unsupportedOperation(String)` | The destination does not offer what the feature needs. | The destination does not adopt `OpenSharePlaylistLibrary`; it adopts it but keeps the default `replaceTracks` or `updatePlaylist`; linking an album for sync. | Show `userMessage`; hide the feature for that destination. |
+| `exportFailed(String)` | A playlist could not be exported. | Encoding fails, temporary share files cannot be written, the file exporter reports an error. | Show `userMessage`; other playlists in the same export are unaffected. |
+| `syncLinkNotFound(id:)` | No sync link with that identifier. | The link was removed while a sheet was open. | Refresh the list. |
+| `syncConflictsUnresolved(count:)` | Conflicts have no resolution. | `applySync` with a plan whose conflicts have neither a decision nor a policy suggestion. | Ask the user to choose. |
+| `syncFailed(String)` | A sync write failed and the playlist is unchanged. | `replaceTracks` threw or the read-back did not match and the previous contents were restored or never changed. | Show `userMessage` ("The playlist wasn't changed. …"); retry later. |
+| `destinationPlaylistMissing(name:)` | The linked playlist no longer exists. | The user deleted it in the host app. | Offer to unlink. |
+| `mergeFailed(String)` | The merged playlist could not be saved. | Creating, filling or verifying the new playlist failed; the new playlist was deleted when the destination supports rollback. | Show `userMessage`. |
+| `nothingToMerge` | There is nothing to save. | Fewer than two sources or no matched song. | Ask for more sources. |
+
+Adding cases to `OpenShareError` is source-breaking for an exhaustive `switch` in an application;
+include a `default` branch.
 
 ## `userMessage`
 
@@ -135,7 +146,23 @@ See [Transfer lifecycle](TransferLifecycle.md#failures) and
 | `maxURLLength` | 2 048 | Longest input accepted as a playlist link, in UTF-8 bytes. |
 | `maxRedirects` | 5 | Most redirects followed when expanding a short link or downloading artwork. |
 | `maxArtworkDimension` | 1 024 | Longest edge, in pixels, of custom playlist artwork handed to a destination. |
+| `maxSyncHistoryEntries` | 200 | Sync history entries kept; older ones are dropped. |
+| `maxSyncLinks` | 500 | Sync links kept. |
+| `maxMergeSources` | 20 | Playlists and links in one merge. |
 
 Other fixed limits in the source: 30 seconds per HTTP request,
 15 seconds per short-link request, 8 MB for a downloaded source cover, and at most 200 listed
 validation issues.
+
+## Sync outcomes
+
+Sync failures are also stored on the link so they can be shown without an alert:
+`OpenShareSyncLink.lastOutcome` (`OpenShareSyncOutcome`) and `lastMessage`.
+
+| Outcome | From |
+| --- | --- |
+| `inaccessible` | `notFound`, `privateOrInaccessible`, `authorizationRequired`, `authorizationDenied`, `notAPlaylist`, `providerUnavailable` |
+| `rateLimited` | `rateLimited` |
+| `offline` | `network` |
+| `destinationMissing` | `destinationPlaylistMissing` |
+| `failed` | Everything else, including `syncFailed` |

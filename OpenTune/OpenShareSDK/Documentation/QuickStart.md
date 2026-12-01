@@ -253,3 +253,72 @@ When `onOpenPlaylist` is nil, the button is not shown.
 - [Configuration](Configuration.md): options, capabilities, storage.
 - [Official UI](OfficialUI.md): what the user sees.
 - [Integration policy](IntegrationPolicy.md): what an application may and may not replace.
+
+## 7. Export, Sync and Merge
+
+Adopt `OpenSharePlaylistLibrary` in the adapter from step 2:
+
+```swift
+extension MyDestination: OpenSharePlaylistLibrary {
+    func libraryPlaylists() async throws -> [OpenShareLibraryPlaylist] {
+        await store.playlists().map {
+            OpenShareLibraryPlaylist(id: $0.id, name: $0.name, trackCount: $0.songs.count)
+        }
+    }
+
+    func libraryPlaylist(id: String) async throws -> OpenShareLibraryPlaylistContents {
+        let playlist = try await store.playlist(id)
+        let catalog = playlist.songs.map(catalogTrack)
+        let tracks = catalog.enumerated().map { index, track in
+            OpenShareTrackIdentity.track(describing: track, provider: "myapp", id: "\(index)-\(track.id)", position: index)
+        }
+        return OpenShareLibraryPlaylistContents(
+            playlist: OpenSharePlaylist(
+                id: playlist.id, title: playlist.name,
+                source: OpenShareSource(provider: "myapp", playlistID: playlist.id), tracks: tracks
+            ),
+            catalogTracks: catalog
+        )
+    }
+
+    func replaceTracks(inPlaylist playlistID: String, with tracks: [OpenShareCatalogTrack]) async throws {
+        try await store.setSongs(tracks.map(song), inPlaylist: playlistID)
+    }
+
+    func updatePlaylist(id: String, _ update: OpenSharePlaylistUpdate) async throws {
+        if let name = update.name { try await store.rename(id, to: name) }
+        if update.updatesDescription { try await store.setDescription(update.description, for: id) }
+        if let artwork = update.artwork { try await store.setCover(artwork.imageData, for: id) }
+    }
+}
+```
+
+Then push or present the views:
+
+```swift
+List {
+    NavigationLink("Open Share Sync") { OpenShareSyncView(configuration: configuration) }
+    NavigationLink("Open Share Merge") { OpenShareMergeView(configuration: configuration) }
+    NavigationLink("Open Share Export") { OpenShareExportView(configuration: configuration) }
+}
+```
+
+Background sync is opt-in for the user and scheduled by the application. On iOS:
+
+```swift
+BGTaskScheduler.shared.register(forTaskWithIdentifier: "com.example.openshare.sync", using: nil) { task in
+    let work = Task {
+        await configuration.client.runBackgroundSync(
+            in: configuration.destination, deadline: Date().addingTimeInterval(120)
+        ) { Task.isCancelled }
+        task.setTaskCompleted(success: !Task.isCancelled)
+    }
+    task.expirationHandler = { work.cancel() }
+}
+
+if await configuration.client.hasBackgroundSyncWork(for: configuration.destination) {
+    let request = BGProcessingTaskRequest(identifier: "com.example.openshare.sync")
+    request.requiresNetworkConnectivity = true
+    try? BGTaskScheduler.shared.submit(request)
+}
+```

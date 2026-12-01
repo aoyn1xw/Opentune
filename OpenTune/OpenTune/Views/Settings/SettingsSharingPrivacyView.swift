@@ -26,6 +26,20 @@ struct OpenShareSettingsView: View {
             } footer: {
                 Text("Open Share rebuilds a playlist from its link: it reads the playlist, finds each song in OpenTune's catalog and creates the playlist for you.")
             }
+
+            Section {
+                NavigationLink(value: SettingsDestination.openShareSync) {
+                    Label("Open Share Sync", systemImage: "arrow.triangle.2.circlepath")
+                }
+                NavigationLink(value: SettingsDestination.openShareMerge) {
+                    Label("Open Share Merge", systemImage: "arrow.triangle.merge")
+                }
+                NavigationLink(value: SettingsDestination.openShareExport) {
+                    Label("Open Share Export", systemImage: "square.and.arrow.up")
+                }
+            } footer: {
+                Text("Sync keeps transferred playlists up to date with their source. Merge combines playlists into a new one. Export saves playlist details as Open Share, JSON, CSV, XML or property list files — never audio.")
+            }
         }
         .navigationTitle("Open Share")
         .navigationBarTitleDisplayMode(.inline)
@@ -46,7 +60,7 @@ struct PrivacySettingsView: View {
             Section {
                 Toggle("Record listening history", isOn: $recordHistory)
             } footer: {
-                Text("Listening history powers statistics, recommendations, smart playlists and collections. It stays on this device.")
+                Text("Listening history powers statistics, recommendations, generated playlists and collections. It stays on this device.")
             }
 
             Section("Clear Data") {

@@ -6,7 +6,7 @@ final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCata
     let identity = OpenShareDestinationIdentity(id: "com.opentune.ios", displayName: "OpenTune")
     let capabilities: OpenShareDestinationCapabilities = .all
 
-    private let library: Library
+    fileprivate let library: Library
     private let search: MusicCatalogSearch
     private static let songCacheLock = NSLock()
     private nonisolated(unsafe) static var decodedSongCache: [String: Song] = [:]
@@ -148,7 +148,7 @@ final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCata
         }
     }
 
-    private static var libraryDirectory: URL? {
+    fileprivate static var libraryDirectory: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("OpenTune", isDirectory: true)
     }
@@ -213,5 +213,115 @@ final class OpenTuneDestinationAdapter: OpenShareDestination, OpenSharePagedCata
         await MainActor.run {
             library.deletePlaylist(id)
         }
+    }
+}
+
+extension OpenTuneDestinationAdapter: OpenSharePlaylistLibrary {
+    static let libraryProvider = OpenShareProviderID("opentune")
+
+    func libraryPlaylists() async throws -> [OpenShareLibraryPlaylist] {
+        await MainActor.run {
+            library.playlists.map { playlist in
+                OpenShareLibraryPlaylist(
+                    id: playlist.id, name: playlist.name, description: playlist.description, trackCount: playlist.songs.count,
+                    artwork: Self.artwork(playlist.covers.first), modifiedAt: nil
+                )
+            }
+        }
+    }
+
+    func libraryPlaylist(id: String) async throws -> OpenShareLibraryPlaylistContents {
+        let playlist = try await MainActor.run {
+            guard let playlist = library.playlist(id) else {
+                throw OpenShareError.destination("The playlist is no longer in OpenTune.")
+            }
+            return playlist
+        }
+        return OpenShareLibraryPlaylistContents(
+            playlist: OpenSharePlaylist(
+                id: playlist.id, title: playlist.name, description: playlist.description,
+                source: OpenShareSource(provider: Self.libraryProvider, playlistID: playlist.id),
+                artwork: Self.artwork(playlist.covers.first), createdAt: playlist.createdAt,
+                tracks: playlist.songs.enumerated().map { Self.exportTrack($1, position: $0) }
+            ),
+            catalogTracks: playlist.songs.map(Self.catalogTrack)
+        )
+    }
+
+    func replaceTracks(inPlaylist playlistID: String, with tracks: [OpenShareCatalogTrack]) async throws {
+        let songs = try tracks.map(Self.song)
+        try await MainActor.run {
+            guard library.playlist(playlistID) != nil else {
+                throw OpenShareError.destination("The playlist is no longer in OpenTune.")
+            }
+            library.setSongs(songs, forPlaylist: playlistID)
+            guard library.playlist(playlistID)?.songs.map(\.videoId) == songs.map(\.videoId) else {
+                throw OpenShareError.destination("OpenTune couldn't update the playlist.")
+            }
+        }
+        guard let directory = Self.libraryDirectory,
+              LibraryStore.persistedSongIDs(forPlaylist: playlistID, in: directory) == songs.map(\.videoId) else {
+            throw OpenShareError.destination("OpenTune couldn't save the playlist.")
+        }
+    }
+
+    func updatePlaylist(id: String, _ update: OpenSharePlaylistUpdate) async throws {
+        try await MainActor.run {
+            guard library.playlist(id) != nil else {
+                throw OpenShareError.destination("The playlist is no longer in OpenTune.")
+            }
+            if let name = update.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                library.renamePlaylist(id, to: name)
+            }
+            if update.updatesDescription {
+                library.setPlaylistDescription(id, description: update.description)
+            }
+            if let artwork = update.artwork {
+                do {
+                    try library.setPlaylistArtwork(id, imageData: artwork.imageData)
+                } catch {
+                    throw OpenShareError.destination("OpenTune couldn't save the playlist cover.")
+                }
+            }
+        }
+    }
+
+    private static func artwork(_ url: String?) -> OpenShareArtwork? {
+        guard let url, let parsed = URL(string: url), parsed.scheme == "https" else { return nil }
+        return OpenShareArtwork(url: parsed)
+    }
+
+    private static func exportTrack(_ song: Song, position: Int) -> OpenShareTrack {
+        let duration = song.durationMs
+        var metadata: OpenShareMetadata = [:]
+        if let genre = song.genre, !genre.isEmpty { metadata["genre"] = .string(genre) }
+        if song.isLocalTrack { metadata["importedFile"] = .bool(true) }
+        if song.isVideo { metadata["video"] = .bool(true) }
+        var identifiers = [OpenShareIdentifier(provider: libraryProvider, value: song.videoId)]
+        if let artistId = song.artistId, !artistId.isEmpty {
+            identifiers.append(OpenShareIdentifier(provider: OpenShareProviderID("opentune.artist"), value: artistId))
+        }
+        return OpenShareTrack(
+            id: "\(position)-\(song.videoId)",
+            title: song.title,
+            artists: OpenShareTrackNormalizer.splitArtists(song.artist).map { OpenShareArtist(name: $0) },
+            album: song.albumName.flatMap { name in
+                name.isEmpty ? nil : OpenShareAlbum(
+                    title: name,
+                    identifiers: song.albumId.map { [OpenShareIdentifier(provider: libraryProvider, value: $0)] }
+                )
+            },
+            durationMs: duration > 0 ? duration : nil,
+            sourceID: song.videoId,
+            sourceURL: song.isLocalTrack ? nil : URL(string: "https://music.youtube.com/watch?v=\(song.videoId)"),
+            releaseDate: song.releaseYear.map(String.init),
+            isExplicit: song.isExplicit,
+            discNumber: song.discNumber,
+            trackNumber: song.trackNumber,
+            artwork: artwork(song.thumbnailUrl),
+            position: position,
+            identifiers: identifiers,
+            metadata: metadata.isEmpty ? nil : metadata
+        )
     }
 }

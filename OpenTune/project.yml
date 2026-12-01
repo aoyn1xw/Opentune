@@ -36,6 +36,7 @@ targets:
         product: OpenShareApple
       - target: OpenTuneWidgets
       - target: OpenTuneShare
+      - sdk: AppIntents.framework
     entitlements:
       path: OpenTune/OpenTune.entitlements
       properties:
@@ -67,6 +68,8 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - com.opentune.downloads.refresh
           - com.opentune.lyrics.refresh
+          - com.opentune.openshare.sync
+          - com.opentune.intelligence.refresh
         ITSAppUsesNonExemptEncryption: false
         NSSupportsLiveActivities: true
         NSUserActivityTypes:
@@ -91,14 +94,14 @@ targets:
               - com.opentune.pls-playlist
               - org.xspf.playlist
               - public.zip-archive
-          - CFBundleTypeName: OpenShare Playlist
+          - CFBundleTypeName: Open Share Playlist
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes:
               - org.openshare.playlist
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: org.openshare.playlist
-            UTTypeDescription: OpenShare Playlist
+            UTTypeDescription: Open Share Playlist
             UTTypeConformsTo: [public.json]
             UTTypeTagSpecification:
               public.filename-extension: [openshare]

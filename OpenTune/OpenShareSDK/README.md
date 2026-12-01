@@ -28,8 +28,14 @@ Only what is implemented in this package is listed.
   de-duplication, a result cache and retry with backoff (`OpenShareMatchingEngine`).
 - A persisted transfer state machine: checkpoint and journal on disk, recovery after the process
   ends, reconciliation against the destination playlist, per-track retry and manual match review.
-- The official interface: `OpenShareTransferView` (link, progress and results screens) and
-  `OpenShareHistoryView`.
+- The official interface: `OpenShareTransferView` (link, progress and results screens),
+  `OpenShareHistoryView`, `OpenShareExportView`, `OpenShareSyncView` and `OpenShareMergeView`.
+- Open Share Export: playlists from the host library as `.openshare`, property list, XML, JSON or
+  CSV files, with a truthful metadata-loss preview. Metadata only, never audio.
+- Open Share Sync: imported playlists follow their source. Three-way diff, conflict resolution,
+  preview before destructive changes, history, retry of unmatched songs, optional background sync.
+- Open Share Merge: several library playlists and public links combined into a new playlist with
+  verified duplicate detection that never merges different versions silently.
 - Headless use through `OpenShareClient` for tools, automation and tests.
 
 ## Supported providers
@@ -47,10 +53,10 @@ not implemented. Add your own by implementing `OpenShareProvider`; see
 
 | Format | `OpenShareFileFormat` | Extensions | Read | Write |
 | --- | --- | --- | --- | --- |
-| OpenShare document | `.openShare` | `openshare` | Yes | Yes |
+| Open Share document | `.openShare` | `openshare` | Yes | Yes |
 | JSON (simple playlist shape) | `.json` | `json` | Yes | Yes |
 | CSV / TSV | `.csv` | `csv`, `tsv` | Yes | Yes |
-| OpenShare XML | `.xml` | `xml` | Yes | Yes |
+| Open Share XML | `.xml` | `xml` | Yes | Yes |
 | Property list (XML) | `.propertyListXML` | `plist` | Yes | Yes |
 | Property list (binary) | `.propertyListBinary` | `bplist` | Yes | Yes |
 | M3U | `.m3u` | `m3u` | Yes | Yes |
@@ -115,6 +121,9 @@ A complete example, including a full destination adapter, is in
 | [Transfer results](Documentation/TransferResults.md) | `OpenShareTransferResult` and the history APIs |
 | [Provider authorization](Documentation/ProviderAuthorization.md) | Spotify, Apple Music, custom providers |
 | [File formats](Documentation/FileFormats.md) | The `.openshare` schema and every other format |
+| [Export](Documentation/Export.md) | Open Share Export: formats, loss preview, API |
+| [Sync](Documentation/Sync.md) | Open Share Sync: links, diff, policies, background sync, limits |
+| [Merge](Documentation/Merge.md) | Open Share Merge: identity rules, duplicate handling, saving |
 | [Error handling](Documentation/ErrorHandling.md) | Every `OpenShareError` case |
 | [Privacy and security](Documentation/PrivacyAndSecurity.md) | What leaves the device and how inputs are checked |
 | [Platform compatibility](Documentation/PlatformCompatibility.md) | Feature availability by platform and OS version |
@@ -161,9 +170,16 @@ available) and `OpenShareApple`.
 
 ## Building the package
 
-From the package directory:
-
 ```sh
 cd OpenShareSDK
 swift build
+swift test
 ```
+
+`OpenShareCoreTests` (Swift Testing) covers the export round trips of all five export formats,
+the `.openshare` schema, migration and integrity, the sync diff and engine (including failed
+writes that must leave a playlist intact), link persistence and the merge identity rules.
+
+Version: `OpenShareSDKInfo.version` is `1.1.0`. The `.openshare` document schema version is 1
+(`OpenShareSDKInfo.documentSchemaVersion`); the sync link store schema version is 1
+(`OpenShareSDKInfo.syncStoreSchemaVersion`).

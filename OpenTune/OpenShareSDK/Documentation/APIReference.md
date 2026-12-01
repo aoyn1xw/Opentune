@@ -51,6 +51,7 @@ Guides: [Configuration](Configuration.md), [Destination adapters](DestinationAda
 - [Networking and retry](#networking-and-retry)
 - [Security](#security)
 - [Errors and limits](#errors-and-limits)
+- [Export, Sync and Merge](#export-sync-and-merge)
 
 ## Official interface and configuration (`OpenShare` module)
 
@@ -876,7 +877,9 @@ SDK version information.
 
 | Declaration | Description |
 | --- | --- |
-| `public static let version = "1.0.0"` | The SDK version, `1.0.0`. |
+| `public static let version = "1.1.0"` | The SDK version, `1.1.0`. |
+| `public static let documentSchemaVersion` | The `.openshare` schema version this SDK writes (`OpenShareDocument.currentSchemaVersion`, 1). |
+| `public static let syncStoreSchemaVersion = 1` | The schema version of the sync link store. |
 
 ### `OpenShareIntegrity`
 
@@ -1776,3 +1779,77 @@ Limits that protect against oversized or hostile inputs.
 | `public static let maxRedirects = 5` | Most redirects followed when expanding a short link. |
 | `public static let maxArtworkDimension = 1_024` | Longest edge, in pixels, of custom playlist artwork handed to a destination. |
 
+## Export, Sync and Merge
+
+Guides: [Export](Export.md), [Sync](Sync.md), [Merge](Merge.md),
+[Destination adapters](DestinationAdapters.md#playlist-library-capability).
+
+### Views (`OpenShare` module)
+
+| Declaration | Description |
+| --- | --- |
+| `OpenShareExportView.init(configuration:)` | Export screen. |
+| `OpenShareExportView.init(configuration:preselectedPlaylistIDs:)` | Export screen with playlists already selected. |
+| `OpenShareSyncView.init(configuration:)` | Sync screen. |
+| `OpenShareMergeView.init(configuration:)` | Merge screen. |
+| `OpenShareExportSheet`, `OpenShareSyncSheet`, `OpenShareMergeSheet` | The same views in their own `NavigationStack` for modal presentation. |
+
+### Host library capability
+
+| Declaration | Description |
+| --- | --- |
+| `protocol OpenSharePlaylistLibrary: OpenShareDestination` | `libraryPlaylists()`, `libraryPlaylist(id:)`, `replaceTracks(inPlaylist:with:)`, `updatePlaylist(id:_:)`. The last two default to `unsupportedOperation`. |
+| `struct OpenShareLibraryPlaylist` | `id`, `name`, `description`, `trackCount`, `artwork`, `modifiedAt`. |
+| `struct OpenShareLibraryPlaylistContents` | `playlist: OpenSharePlaylist` and the parallel `catalogTracks: [OpenShareCatalogTrack]`. |
+| `struct OpenSharePlaylistUpdate` | `name`, `description`, `updatesDescription`, `artwork`, `isEmpty`. |
+| `OpenShareDestination.playlistLibrary`, `requirePlaylistLibrary()` | Access to the capability. |
+| `OpenSharePlaylistArtwork.custom(_:)`, `isCustom` | Custom cover data for `createPlaylist` and `updatePlaylist`. |
+
+### Export
+
+| Declaration | Description |
+| --- | --- |
+| `enum OpenShareExportFormat` | `openShare`, `xml`, `csv`, `json`, `propertyList`; `title`, `format`, `fileExtension`, `summary`. |
+| `OpenShareField.displayName` | Human-readable field name for loss previews. |
+| `OpenShareMetadataLossReport.lostFieldNames`, `keepsEverything` | Readable loss report. |
+| `struct OpenShareExportBundle` | `files: [OpenShareEncodedFile]`, `failures: [Failure]`. |
+| `OpenShareExporter.document(for:exportedAt:)`, `export(_:format:options:exportedAt:)`, `lossReport(for:format:)`, `writeTemporaryFiles(_:storage:)`, `removeTemporaryFiles(storage:)` | Pure export helpers. |
+| `OpenShareClient.libraryPlaylists(in:)`, `libraryPlaylist(id:in:)`, `exportPlaylists(ids:from:format:options:)`, `exportPreview(for:format:)`, `writeTemporaryExport(_:)`, `removeTemporaryExports()`, `temporaryStorageUsage`, `removeTemporaryFiles()` | Client entry points. |
+| `OpenShareStorage.syncDirectory`, `exportDirectory`, `temporaryUsage()` | Storage locations and usage. |
+
+### Sync
+
+| Declaration | Description |
+| --- | --- |
+| `struct OpenShareSyncLink` | Reference, destination playlist, `policy`, `includedInBackgroundSync`, `snapshot`, `acknowledgedLocalTrackIDs`, `lastSyncedAt`, `lastCheckedAt`, `lastOutcome`, `lastMessage`, `pendingReview`, `transferID`, `failedTrackCount`. |
+| `enum OpenShareSyncPolicy` | `mirrorSource`, `keepLocalAdditions`, `ask`; `title`, `explanation`. |
+| `enum OpenShareSyncOutcome` | `upToDate`, `applied`, `appliedWithFailures`, `pendingReview`, `failed`, `inaccessible`, `rateLimited`, `offline`, `destinationMissing`, `cancelled`; `title`, `isFailure`. |
+| `enum OpenShareSyncTrigger` | `manual`, `background`, `retry`. |
+| `struct OpenShareSyncTrack`, `OpenShareSyncSnapshot` | The last synced state with stable track identity. |
+| `struct OpenShareSyncChangeSummary` | `added`, `removed`, `moved`, `metadata`, `conflicts`, `failed`, `text`. |
+| `struct OpenShareSyncHistoryEntry`, `OpenShareSyncSettings` | History entry; `backgroundSyncEnabled` (default `false`). |
+| `enum OpenSharePlaylistDiff` | `entries(for:provider:)`, `plan(base:baseLocalName:source:local:policy:acknowledgedLocalTrackIDs:supportsArtwork:supportsDescriptions:)`, `compose(_:decisions:)`. |
+| `struct OpenShareSyncPlan` | `additions`, `removals`, `moves`, `metadata`, `conflicts`, `sourceIsComplete`, `incompleteReason`, `summary`, `isEmpty`, `hasDestructiveChanges`, `unresolvedConflicts`, `retryCount`. |
+| `struct OpenShareSyncDecisions` | `mode` (`full`, `additionsOnly`, `retryOnly`), `resolutions`, `skippedMetadata`. |
+| `struct OpenShareSyncComposition` | The target order (`slots`) and metadata changes. |
+| `struct OpenShareSyncPreview`, `OpenShareSyncResult`, `OpenShareSyncProgress` | Preview, result and progress of a sync. |
+| `struct OpenShareSourceSnapshot` | A source playlist with `isComplete` and `incompleteReason`. |
+| `OpenShareClient.syncLinks()`, `syncLink(id:)`, `syncLink(forTransfer:)`, `syncLink(forPlaylist:in:)`, `createSyncLink(from:toPlaylist:in:policy:matchingPolicy:)`, `removeSyncLink(id:)`, `setSyncPolicy(_:forLink:)`, `setIncludedInBackgroundSync(_:forLink:)`, `syncSettings()`, `setSyncSettings(_:)`, `hasBackgroundSyncWork(for:)`, `previewSync(linkID:in:progress:)`, `applySync(_:decisions:in:options:progress:)`, `retryFailedSyncTracks(linkID:in:options:progress:)`, `runBackgroundSync(in:deadline:options:isCancelled:)`, `syncHistory(linkID:)`, `clearSyncHistory()` | Client entry points. |
+
+### Merge
+
+| Declaration | Description |
+| --- | --- |
+| `enum OpenShareTrackIdentity` | `compare(_:_:policy:)`, `syncKey(for:provider:)`, `titleKey(for:)`, `catalogTrack(describing:)`, `track(describing:provider:id:position:)`. |
+| `struct OpenShareTrackComparison` | `relation` (`sameRecording`, `versionVariant`, `unverified`, `different`), `evidence`, `reasons`. |
+| `enum PlaylistMergeEngine` | `plan(sources:options:policy:)`, `librarySource(playlistID:destination:)`, `save(_:name:description:artwork:to:progress:)`. |
+| `struct OpenShareMergeSource`, `OpenShareMergeEntry`, `OpenShareMergeDuplicateGroup`, `OpenShareMergeOptions`, `OpenShareMergePlan`, `OpenShareMergeResult`, `OpenShareMergeProgress` | Merge models. |
+| `enum OpenShareMergeOrdering` | `selection`, `title`, `artist`. |
+| `OpenShareClient.mergeSource(libraryPlaylistID:in:)`, `mergeSource(from:matchingIn:options:progress:)`, `mergePlan(sources:options:matchingPolicy:)`, `saveMerge(_:name:description:artworkData:to:progress:)` | Client entry points. |
+| `OpenShareProviderID.merge`, `.library` | Provider ids used for merged playlists and library exports. |
+
+### Errors and limits added in 1.1.0
+
+`OpenShareError.unsupportedOperation`, `exportFailed`, `syncLinkNotFound`,
+`syncConflictsUnresolved`, `syncFailed`, `destinationPlaylistMissing`, `mergeFailed`,
+`nothingToMerge`; `OpenShareLimits.maxSyncHistoryEntries`, `maxSyncLinks`, `maxMergeSources`.

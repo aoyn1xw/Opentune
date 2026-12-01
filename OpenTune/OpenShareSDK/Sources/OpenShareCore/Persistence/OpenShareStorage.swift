@@ -17,9 +17,11 @@ public struct OpenShareStorage: Hashable, Sendable {
     public var sessionsDirectory: URL { rootDirectory.appendingPathComponent("Sessions", isDirectory: true) }
     public var historyDirectory: URL { rootDirectory.appendingPathComponent("History", isDirectory: true) }
     public var temporaryDirectory: URL { rootDirectory.appendingPathComponent("Temporary", isDirectory: true) }
+    public var syncDirectory: URL { rootDirectory.appendingPathComponent("Sync", isDirectory: true) }
+    public var exportDirectory: URL { temporaryDirectory.appendingPathComponent("Export", isDirectory: true) }
 
     public func prepare() throws {
-        for directory in [documentsDirectory, sessionsDirectory, historyDirectory, temporaryDirectory] {
+        for directory in [documentsDirectory, sessionsDirectory, historyDirectory, temporaryDirectory, syncDirectory] {
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             } catch {
@@ -32,6 +34,20 @@ public struct OpenShareStorage: Hashable, Sendable {
         let manager = FileManager.default
         guard let files = try? manager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: nil) else { return }
         for file in files { try? manager.removeItem(at: file) }
+    }
+
+    public func temporaryUsage() -> (bytes: Int64, files: Int) {
+        guard let enumerator = FileManager.default.enumerator(
+            at: temporaryDirectory, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles]
+        ) else { return (0, 0) }
+        var bytes: Int64 = 0
+        var files = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
+            bytes += Int64(values.fileSize ?? 0)
+            files += 1
+        }
+        return (bytes, files)
     }
 
     package func file(named name: String, in directory: URL) -> URL? {

@@ -93,7 +93,7 @@ public actor BackgroundWorkCoordinator {
     private var conditions = BackgroundSystemConditions()
     private var activeByLane: [BackgroundWorkLane: Int] = [:]
     private var waiters: [Waiter] = []
-    private var registeredTasks: [String: (lane: BackgroundWorkLane, task: Task<Void, Never>)] = [:]
+    private var registeredTasks: [String: (id: UUID, lane: BackgroundWorkLane, task: Task<Void, Never>)] = [:]
     private var sequence: UInt64 = 0
     private var completedCount = 0
     private var cancelledCount = 0
@@ -201,15 +201,17 @@ public actor BackgroundWorkCoordinator {
             existing.task.cancel()
             registeredTasks[key] = nil
         }
+        let id = UUID()
         let taskPriority = Self.taskPriority(for: priority)
         let task = Task(priority: taskPriority) { [weak self] in
             guard let self else { return }
             _ = await self.run(lane: lane, priority: priority) {
+                guard !Task.isCancelled else { return }
                 await operation()
             }
-            await self.clearRegisteredTask(key: key)
+            await self.clearRegisteredTask(key: key, id: id)
         }
-        registeredTasks[key] = (lane, task)
+        registeredTasks[key] = (id, lane, task)
     }
 
     public func cancel(key: String) {
@@ -256,7 +258,8 @@ public actor BackgroundWorkCoordinator {
         return try await operation()
     }
 
-    private func clearRegisteredTask(key: String) {
+    private func clearRegisteredTask(key: String, id: UUID) {
+        guard registeredTasks[key]?.id == id else { return }
         registeredTasks.removeValue(forKey: key)
     }
 

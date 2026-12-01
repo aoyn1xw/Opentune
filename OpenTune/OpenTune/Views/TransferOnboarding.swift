@@ -22,7 +22,7 @@ struct TransferOnboardingSheet: View {
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
                         Label("Public playlist links", systemImage: "link")
-                        Label("Playlist files: CSV, M3U, XSPF, JSON and text", systemImage: "doc.text")
+                        Label("Playlist files: CSV, JSON, XML, M3U, XSPF and text", systemImage: "doc.text")
                         Label("Open Share playlist files", systemImage: "square.and.arrow.down")
                     }
                     .font(.subheadline)

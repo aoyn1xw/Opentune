@@ -98,12 +98,21 @@ page (Spotify changed its markup), or the rows on it have no durations at all.
 **Fix.** Import a Spotify account data export or a playlist file. If the page reads again later,
 the link will work; the provider fails loudly rather than returning a partial list.
 
-### "100 songs were retrieved — this playlist may contain more."
+### "The first 100 songs have been read. Use Next Batch to check for more."
 
-**Cause.** Not an error: the transfer completed with errors. The embed page lists at most 100
-tracks and states no total, so a playlist that read exactly 100 may hold more.
+**Cause.** Not an error. A Spotify playlist is transferred 100 songs at a time, and the first
+batch filled up.
 
-**Fix.** Import a Spotify account data export (`PlaylistN.json`) to transfer the whole playlist.
+**Fix.** Tap **Next Batch** on the finished screen. Repeat until the button no longer appears:
+the whole playlist has then been read.
+
+### "Spotify didn't allow the rest of this playlist to be read."
+
+**Cause.** The route used for the songs after the first 100 is Spotify's private embed-player
+interface, and it refused the request or changed.
+
+**Fix.** The songs already transferred stay in the playlist. Import a Spotify account data
+export (`PlaylistN.json`) to bring over the rest.
 
 ## Apple Music
 

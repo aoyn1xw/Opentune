@@ -90,21 +90,13 @@ struct RootView: View {
 
     var body: some View {
         rootTabView
+            .motionArtworkCovered(activeSheet != nil || showingSearch)
             .sheet(item: showingSearch ? .constant(nil) : $activeSheet) { sheet in rootSheet(sheet) }
             .fullScreenCover(isPresented: $showingSearch) {
                 RoutedStack {
                     SearchView()
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button {
-                                    showingSearch = false
-                                } label: {
-                                    Image(systemName: "xmark")
-                                }
-                                .accessibilityLabel("Close search")
-                            }
-                        }
                 }
+                .motionArtworkCovered(activeSheet != nil)
                 .bottomScrollClearance()
                 .safeAreaInset(edge: .bottom) {
                     MiniPlayerSearchBar { activeSheet = .player(lyrics: false) }

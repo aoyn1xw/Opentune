@@ -76,3 +76,49 @@ public typealias OpenShareVerificationSignal = OpenShareCore.OpenShareVerificati
 
 public typealias OpenShareLogRedactor = OpenShareCore.OpenShareLogRedactor
 public typealias OpenShareRetryPolicy = OpenShareCore.OpenShareRetryPolicy
+
+public typealias OpenSharePlaylistLibrary = OpenShareCore.OpenSharePlaylistLibrary
+public typealias OpenShareLibraryPlaylist = OpenShareCore.OpenShareLibraryPlaylist
+public typealias OpenShareLibraryPlaylistContents = OpenShareCore.OpenShareLibraryPlaylistContents
+public typealias OpenSharePlaylistUpdate = OpenShareCore.OpenSharePlaylistUpdate
+public typealias OpenSharePlaylistArtwork = OpenShareCore.OpenSharePlaylistArtwork
+public typealias OpenShareIdentifier = OpenShareCore.OpenShareIdentifier
+public typealias OpenShareTrackIdentity = OpenShareCore.OpenShareTrackIdentity
+public typealias OpenShareTrackComparison = OpenShareCore.OpenShareTrackComparison
+public typealias OpenShareSourceSnapshot = OpenShareCore.OpenShareSourceSnapshot
+
+public typealias OpenShareExportFormat = OpenShareCore.OpenShareExportFormat
+public typealias OpenShareExportBundle = OpenShareCore.OpenShareExportBundle
+public typealias OpenShareExporter = OpenShareCore.OpenShareExporter
+
+public typealias OpenShareSyncLink = OpenShareCore.OpenShareSyncLink
+public typealias OpenShareSyncPolicy = OpenShareCore.OpenShareSyncPolicy
+public typealias OpenShareSyncOutcome = OpenShareCore.OpenShareSyncOutcome
+public typealias OpenShareSyncTrigger = OpenShareCore.OpenShareSyncTrigger
+public typealias OpenShareSyncTrack = OpenShareCore.OpenShareSyncTrack
+public typealias OpenShareSyncSnapshot = OpenShareCore.OpenShareSyncSnapshot
+public typealias OpenShareSyncSettings = OpenShareCore.OpenShareSyncSettings
+public typealias OpenShareSyncHistoryEntry = OpenShareCore.OpenShareSyncHistoryEntry
+public typealias OpenShareSyncChangeSummary = OpenShareCore.OpenShareSyncChangeSummary
+public typealias OpenShareSyncPlan = OpenShareCore.OpenShareSyncPlan
+public typealias OpenShareSyncDecisions = OpenShareCore.OpenShareSyncDecisions
+public typealias OpenShareSyncComposition = OpenShareCore.OpenShareSyncComposition
+public typealias OpenShareSyncPreview = OpenShareCore.OpenShareSyncPreview
+public typealias OpenShareSyncResult = OpenShareCore.OpenShareSyncResult
+public typealias OpenShareSyncProgress = OpenShareCore.OpenShareSyncProgress
+public typealias OpenShareSyncSourceState = OpenShareCore.OpenShareSyncSourceState
+public typealias OpenShareSyncLocalState = OpenShareCore.OpenShareSyncLocalState
+public typealias OpenSharePlaylistDiff = OpenShareCore.OpenSharePlaylistDiff
+
+public typealias PlaylistMergeEngine = OpenShareCore.PlaylistMergeEngine
+public typealias OpenShareMergeSource = OpenShareCore.OpenShareMergeSource
+public typealias OpenShareMergeEntry = OpenShareCore.OpenShareMergeEntry
+public typealias OpenShareMergeOptions = OpenShareCore.OpenShareMergeOptions
+public typealias OpenShareMergeOrdering = OpenShareCore.OpenShareMergeOrdering
+public typealias OpenShareMergePlan = OpenShareCore.OpenShareMergePlan
+public typealias OpenShareMergeDuplicateGroup = OpenShareCore.OpenShareMergeDuplicateGroup
+public typealias OpenShareMergeResult = OpenShareCore.OpenShareMergeResult
+public typealias OpenShareMergeProgress = OpenShareCore.OpenShareMergeProgress
+public typealias OpenShareSDKInfo = OpenShareCore.OpenShareSDKInfo
+public typealias OpenShareMetadata = OpenShareCore.OpenShareMetadata
+public typealias OpenShareJSONValue = OpenShareCore.OpenShareJSONValue

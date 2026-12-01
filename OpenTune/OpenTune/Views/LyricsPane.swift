@@ -53,6 +53,12 @@ struct LyricsPane: View {
     @State private var showReportConfirmation = false
     @State private var reportMessage = ""
     @State private var showSingSheet = false
+    @State private var sectionPick: SectionPick?
+
+    private enum SectionPick: Equatable {
+        case first
+        case last(first: Int)
+    }
 
     @State private var translated: TranslatedLyrics?
     @State private var translationStatus: TranslationStatus = .idle
@@ -193,12 +199,22 @@ struct LyricsPane: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
 
+            if sectionPick != nil, case .synced = player.lyrics {
+                sectionPickBar
+                    .padding(.horizontal, AppSpacing.md)
+                    .padding(.bottom, AppSpacing.xs)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+
             lyricsContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: searchQuery) { recomputeSearchMatches() }
         .onChange(of: isSearching) { recomputeSearchMatches() }
-        .onChange(of: player.lyrics) { recomputeSearchMatches() }
+        .onChange(of: player.lyrics) {
+            recomputeSearchMatches()
+            sectionPick = nil
+        }
         .overlay(alignment: .top) {
             if showReportConfirmation {
                 reportConfirmationBanner
@@ -329,6 +345,21 @@ struct LyricsPane: View {
                     } label: {
                         Label("Adjust Synchronization", systemImage: "timer")
                     }
+                    Button {
+                        Haptics.selection()
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            sectionPick = sectionPick == nil ? .first : nil
+                        }
+                    } label: {
+                        Label("Repeat Lines…", systemImage: "repeat.1")
+                    }
+                    if player.repeatSection != nil {
+                        Button(role: .destructive) {
+                            player.clearRepeatSection()
+                        } label: {
+                            Label("Stop Repeating Lines", systemImage: "xmark.circle")
+                        }
+                    }
                 }
 
                 Picker("Translation", selection: Binding(
@@ -390,6 +421,54 @@ struct LyricsPane: View {
         }
         .padding(.horizontal, AppSpacing.md)
         .padding(.vertical, AppSpacing.xs)
+    }
+
+    private var sectionPickBar: some View {
+        HStack(spacing: AppSpacing.sm) {
+            Image(systemName: "repeat.1")
+                .foregroundStyle(AppTheme.textAccent)
+                .accessibilityHidden(true)
+            Text(sectionPick == .first ? "Tap the first line to repeat" : "Tap the last line to repeat")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryText)
+            Spacer()
+            Button("Cancel") {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { sectionPick = nil }
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, AppSpacing.sm)
+        .padding(.vertical, AppSpacing.xs)
+        .liquidGlass(in: Capsule(), interactive: false)
+    }
+
+    private func pickSectionLine(_ index: Int, lines: [LyricLine]) {
+        switch sectionPick {
+        case .none:
+            return
+        case .first:
+            Haptics.selection()
+            sectionPick = .last(first: index)
+        case let .last(first):
+            let range = SectionRepeat.section(
+                fromLineStarts: lines.map { Double($0.startMs) / 1000 },
+                lineEnds: lines.map { Double($0.words?.last?.endMs ?? $0.endMs) / 1000 },
+                first: first,
+                last: index,
+                duration: player.duration
+            )
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { sectionPick = nil }
+            guard let range else { return }
+            Haptics.notification(.success)
+            player.setRepeatSection(range, enabled: true)
+        }
+    }
+
+    private func lineIsInSection(_ index: Int, line: LyricLine) -> Bool {
+        if case let .last(first) = sectionPick { return index == first }
+        guard let section = player.repeatSection else { return false }
+        let start = Double(line.startMs) / 1000
+        return start >= section.lowerBound - 0.05 && start < section.upperBound - 0.05
     }
 
     private var showSingRow: Bool {
@@ -584,8 +663,22 @@ struct LyricsPane: View {
                                 isSearchMatch: matchingIndices.contains(index),
                                 hasActiveFilter: hasActiveFilter
                             )
+                            .overlay(alignment: .leading) {
+                                if lineIsInSection(index, line: line) {
+                                    Capsule()
+                                        .fill(AppTheme.accent)
+                                        .frame(width: 3)
+                                        .offset(x: -AppSpacing.xs)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                             .id(index)
+                            .accessibilityAddTraits(lineIsInSection(index, line: line) ? [.isButton, .isSelected] : .isButton)
                             .onTapGesture {
+                                if sectionPick != nil {
+                                    pickSectionLine(index, lines: lines)
+                                    return
+                                }
                                 Haptics.selection()
                                 isUserScrolling = false
                                 player.seek(to: Double(line.startMs) / 1000)

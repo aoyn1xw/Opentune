@@ -67,6 +67,9 @@ struct AudioDiagnostics: Sendable {
     var replayGainPeak: Double?
     var replayGainSource: String?
     var isGaplessQueued: Bool
+    var normalizationGainDb: Double?
+    var normalizationBasis: String?
+    var effectsPipeline: EffectsPipeline
 
     init(
         codec: String? = nil,
@@ -80,7 +83,10 @@ struct AudioDiagnostics: Sendable {
         replayGainDb: Double? = nil,
         replayGainPeak: Double? = nil,
         replayGainSource: String? = nil,
-        isGaplessQueued: Bool = false
+        isGaplessQueued: Bool = false,
+        normalizationGainDb: Double? = nil,
+        normalizationBasis: String? = nil,
+        effectsPipeline: EffectsPipeline = .none
     ) {
         self.codec = codec
         self.bitrateKbps = bitrateKbps
@@ -94,707 +100,27 @@ struct AudioDiagnostics: Sendable {
         self.replayGainPeak = replayGainPeak
         self.replayGainSource = replayGainSource
         self.isGaplessQueued = isGaplessQueued
+        self.normalizationGainDb = normalizationGainDb
+        self.normalizationBasis = normalizationBasis
+        self.effectsPipeline = effectsPipeline
     }
 }
 
-private final class MainThreadCleanup: @unchecked Sendable {
-    private let timer: Timer?
-    private let observer: NSObjectProtocol?
+enum EffectsPipeline: String, Sendable {
+    case none, engine, streamTap, streamPending, streamUnprocessed, hls
 
-    init(timer: Timer?, observer: NSObjectProtocol?) {
-        self.timer = timer
-        self.observer = observer
-    }
+    var processes: Bool { self == .engine || self == .streamTap }
+    var supportsReverb: Bool { self == .engine }
 
-    func run() {
-        timer?.invalidate()
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-    }
-
-    func runOnMain() {
-        if Thread.isMainThread { run() } else { DispatchQueue.main.async { self.run() } }
-    }
-}
-
-@MainActor
-final class AudioEnginePlayer {
-    static let frequencies: [Float] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
-
-    private let engine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
-    private let timePitch = AVAudioUnitTimePitch()
-    private let eq = AVAudioUnitEQ(numberOfBands: 10)
-    private let monoMixer = AVAudioMixerNode()
-
-    private let vocalsNode = AVAudioPlayerNode()
-    private let instrumentalNode = AVAudioPlayerNode()
-    private let singMixer = AVAudioMixerNode()
-    private var singStems: (vocals: AVAudioFile, instrumental: AVAudioFile)?
-    private var vocalLevel: Float = 1
-    private var singStemsActive: Bool { singStems != nil }
-    private var timingNode: AVAudioPlayerNode { singStemsActive ? vocalsNode : playerNode }
-
-    private var audioFile: AVAudioFile?
-    private var seekFrameOffset: AVAudioFramePosition = 0
-    private var nodeSampleBase: AVAudioFramePosition = 0
-    private var generation: Int = 0
-    private var segmentCounter: Int = 0
-    private var currentSegment: Int = 0
-    private var pending: (file: AVAudioFile, segment: Int)?
-    nonisolated(unsafe) private var timer: Timer?
-    nonisolated(unsafe) private var configObserver: NSObjectProtocol?
-
-    private var eqEnabled = false
-    private var preampDb: Float = 0
-    private var bandGains: [Float] = Array(repeating: 0, count: 10)
-    private var gainBoostDb: Float = 0
-    private var monoAudio = false
-    private var rate: Float = 1.0
-    private var keepPitch = true
-    private var volume: Float = 1.0
-    private var balance: Float = 0.0
-
-    private(set) var isPlaying = false
-    private(set) var duration: Double = 0
-    private(set) var currentURL: URL?
-    private(set) var queuedURL: URL?
-
-    var onEnded: (() -> Void)?
-    var onTimeUpdate: ((Double) -> Void)?
-    var onGaplessAdvance: (() -> Void)?
-    var onBeforeEngineStart: (() -> Void)?
-    var onPlaybackStateChanged: ((Bool) -> Void)?
-    var onDiagnosticsEvent: ((PlaybackDiagnosticsEvent) -> Void)?
-    private var wantsToPlay = false
-    private var engineRestartTask: Task<Void, Never>?
-
-    var currentTime: Double {
-        guard let file = audioFile else { return 0 }
-        let sampleRate = file.processingFormat.sampleRate
-        guard sampleRate > 0 else { return 0 }
-        return min(max(0, Double(currentFrame(of: file)) / sampleRate), duration)
-    }
-
-    init() {
-        engine.attach(playerNode)
-        engine.attach(timePitch)
-        engine.attach(eq)
-        engine.attach(monoMixer)
-        engine.attach(vocalsNode)
-        engine.attach(instrumentalNode)
-        engine.attach(singMixer)
-
-        for i in 0..<Self.frequencies.count {
-            let band = eq.bands[i]
-            band.filterType = .parametric
-            band.frequency = Self.frequencies[i]
-            band.bandwidth = 1.0
-            band.gain = 0
-            band.bypass = true
+    var summary: String {
+        switch self {
+        case .none: return String(localized: "Nothing is playing")
+        case .engine: return String(localized: "Effects apply to this track")
+        case .streamTap: return String(localized: "Effects apply to this stream. Reverb needs a downloaded copy.")
+        case .streamPending: return String(localized: "Effects attach to this stream when you turn one on.")
+        case .streamUnprocessed: return String(localized: "This stream's audio track couldn't be tapped — effects apply to downloaded and progressive streams.")
+        case .hls: return String(localized: "This stream can't be processed — effects apply to downloaded and progressive streams.")
         }
-
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleConfigurationChange()
-            }
-        }
-    }
-
-    deinit {
-        MainThreadCleanup(timer: timer, observer: configObserver).runOnMain()
-    }
-
-    func load(url: URL, autoplay: Bool) throws {
-        stop()
-        let file = try AVAudioFile(forReading: url)
-        self.audioFile = file
-        self.currentURL = url
-        let sampleRate = file.processingFormat.sampleRate
-        self.duration = sampleRate > 0 ? Double(file.length) / sampleRate : 0
-        self.seekFrameOffset = 0
-
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-
-        if !engine.isRunning {
-            try engine.start()
-        }
-
-        schedule(fromFrame: 0)
-        if autoplay {
-            play()
-        }
-    }
-
-    @discardableResult
-    func queueNext(url: URL) -> Bool {
-        guard singStems == nil else { return false }
-        guard let current = audioFile else { return false }
-        if queuedURL == url { return true }
-        cancelQueued()
-        guard let next = try? AVAudioFile(forReading: url),
-              next.length > 0,
-              next.processingFormat == current.processingFormat else { return false }
-        segmentCounter &+= 1
-        pending = (next, segmentCounter)
-        queuedURL = url
-        scheduleSegment(file: next, from: 0, segment: segmentCounter)
-        return true
-    }
-
-    func cancelQueued() {
-        guard pending != nil else { return }
-        reconcileBoundary()
-        guard pending != nil else { return }
-        pending = nil
-        queuedURL = nil
-        guard let file = audioFile else { return }
-        let frame = currentFrame(of: file)
-        let wasPlaying = isPlaying
-        generation &+= 1
-        stopPlaybackNodes()
-        seekFrameOffset = frame
-        schedule(fromFrame: frame)
-        if wasPlaying {
-            if !engine.isRunning { try? engine.start() }
-            playPlaybackNodes()
-        }
-    }
-
-    func play() {
-        guard audioFile != nil else { return }
-        wantsToPlay = true
-        onBeforeEngineStart?()
-        if !engine.isRunning {
-            guard startEngineWithRetry() else {
-                isPlaying = false
-                stopTimer()
-                onPlaybackStateChanged?(false)
-                return
-            }
-        }
-        playPlaybackNodes()
-        isPlaying = engine.isRunning
-        if isPlaying {
-            startTimer()
-        } else {
-            stopTimer()
-        }
-        onPlaybackStateChanged?(isPlaying)
-    }
-
-    private func startEngineWithRetry() -> Bool {
-        if engine.isRunning { return true }
-        do {
-            try engine.start()
-            return true
-        } catch {
-            logEngineEvent(.engineStartFailed, message: "Audio engine failed to start", detail: "\(error)")
-            scheduleEngineRestart()
-            return false
-        }
-    }
-
-    private func scheduleEngineRestart() {
-        guard wantsToPlay else { return }
-        engineRestartTask?.cancel()
-        engineRestartTask = Task { [weak self] in
-            for attempt in 1...3 {
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 500_000_000)
-                guard !Task.isCancelled, let self, self.wantsToPlay, self.audioFile != nil else { return }
-                self.onBeforeEngineStart?()
-                do {
-                    try self.engine.start()
-                    self.playPlaybackNodes()
-                    self.isPlaying = self.engine.isRunning
-                    if self.isPlaying {
-                        self.startTimer()
-                        self.logEngineEvent(.engineStartRecovered, message: "Audio engine restarted after \(attempt) attempt(s)", detail: nil)
-                    }
-                    self.onPlaybackStateChanged?(self.isPlaying)
-                    return
-                } catch {
-                    self.logEngineEvent(.engineStartFailed, message: "Audio engine restart attempt \(attempt) failed", detail: "\(error)")
-                }
-            }
-            guard let self else { return }
-            self.isPlaying = false
-            self.stopTimer()
-            self.logEngineEvent(.engineStartExhausted, message: "Audio engine could not be restarted", detail: nil)
-            self.onPlaybackStateChanged?(false)
-        }
-    }
-
-    private func logEngineEvent(_ kind: PlaybackDiagnosticsEvent.Kind, message: String, detail: String?) {
-        let event = PlaybackDiagnosticsEvent(kind: kind, message: message, detail: detail)
-        PlaybackDiagnosticsLog.shared.record(event)
-        onDiagnosticsEvent?(event)
-    }
-
-    func handleMediaServicesReset() {
-        let shouldResume = isPlaying
-        guard let file = audioFile else {
-            stop()
-            return
-        }
-        let resumeFrame = currentFrame(of: file)
-        generation &+= 1
-        stopPlaybackNodes()
-        engine.reset()
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-        seekFrameOffset = resumeFrame
-        schedule(fromFrame: resumeFrame)
-        if shouldResume {
-            wantsToPlay = true
-            onBeforeEngineStart?()
-            if startEngineWithRetry() {
-                playPlaybackNodes()
-                isPlaying = engine.isRunning
-                if isPlaying { startTimer() } else { stopTimer() }
-            } else {
-                isPlaying = false
-                stopTimer()
-            }
-            onPlaybackStateChanged?(isPlaying)
-        }
-    }
-
-    private func handleConfigurationChange() {
-        let shouldResume = isPlaying
-        guard let file = audioFile else {
-            if shouldResume {
-                isPlaying = false
-                stopTimer()
-                onPlaybackStateChanged?(false)
-            }
-            return
-        }
-        let resumeFrame = currentFrame(of: file)
-        generation &+= 1
-        stopPlaybackNodes()
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-        seekFrameOffset = resumeFrame
-        schedule(fromFrame: resumeFrame)
-        if shouldResume {
-            wantsToPlay = true
-            onBeforeEngineStart?()
-            if startEngineWithRetry() {
-                playPlaybackNodes()
-                isPlaying = engine.isRunning
-                if !isPlaying { stopTimer() }
-            } else {
-                isPlaying = false
-                stopTimer()
-            }
-            onPlaybackStateChanged?(isPlaying)
-        }
-    }
-
-    func pause() {
-        wantsToPlay = false
-        engineRestartTask?.cancel()
-        engineRestartTask = nil
-        guard isPlaying else { return }
-        reconcileBoundary()
-        if let file = audioFile {
-            seekFrameOffset = currentFrame(of: file)
-        }
-        generation &+= 1
-        stopPlaybackNodes()
-        isPlaying = false
-        stopTimer()
-        if audioFile != nil {
-            schedule(fromFrame: seekFrameOffset)
-        }
-    }
-
-    func stop() {
-        wantsToPlay = false
-        engineRestartTask?.cancel()
-        engineRestartTask = nil
-        generation &+= 1
-        stopPlaybackNodes()
-        isPlaying = false
-        stopTimer()
-        audioFile = nil
-        currentURL = nil
-        pending = nil
-        queuedURL = nil
-        singStems = nil
-        seekFrameOffset = 0
-        nodeSampleBase = 0
-        duration = 0
-        if engine.isRunning {
-            engine.pause()
-        }
-    }
-
-    func seek(to seconds: Double) {
-        reconcileBoundary()
-        guard let file = audioFile else { return }
-        let sampleRate = file.processingFormat.sampleRate
-        guard sampleRate > 0 else { return }
-        let clamped = min(max(0, seconds), duration)
-        let targetFrame = min(file.length, max(0, AVAudioFramePosition(clamped * sampleRate)))
-        let wasPlaying = isPlaying
-
-        generation &+= 1
-        stopPlaybackNodes()
-        seekFrameOffset = targetFrame
-        schedule(fromFrame: targetFrame)
-
-        if wasPlaying {
-            if !engine.isRunning { try? engine.start() }
-            playPlaybackNodes()
-        }
-    }
-
-    func setVolume(_ volume: Float) {
-        self.volume = max(0, min(1, volume))
-        engine.mainMixerNode.outputVolume = self.volume
-    }
-
-    func setGainBoost(_ db: Float) {
-        gainBoostDb = max(0, min(12, db))
-        updateEQ(enabled: eqEnabled, preampDb: preampDb, bands: bandGains)
-    }
-
-    func setRate(_ rate: Float, keepPitch: Bool) {
-        self.rate = rate
-        self.keepPitch = keepPitch
-        timePitch.rate = rate
-        timePitch.pitch = keepPitch ? 0 : (1200 * log2(max(0.25, rate)))
-    }
-
-    func setStereoBalance(_ balance: Float) {
-        self.balance = max(-1, min(1, balance))
-        playerNode.pan = self.balance
-        vocalsNode.pan = self.balance
-        instrumentalNode.pan = self.balance
-    }
-
-    private func playPlaybackNodes() {
-        if singStemsActive {
-            vocalsNode.play()
-            instrumentalNode.play()
-        } else {
-            playerNode.play()
-        }
-    }
-
-    private func stopPlaybackNodes() {
-        playerNode.stop()
-        vocalsNode.stop()
-        instrumentalNode.stop()
-    }
-
-    func setVocalLevel(_ level: Float) {
-        vocalLevel = max(0, min(1, level))
-        vocalsNode.volume = vocalLevel
-    }
-
-    func activateSingStems(vocalsURL: URL, instrumentalURL: URL) -> Bool {
-        guard let file = audioFile else { return false }
-        guard let vocals = try? AVAudioFile(forReading: vocalsURL),
-              let instrumental = try? AVAudioFile(forReading: instrumentalURL),
-              vocals.processingFormat.sampleRate == file.processingFormat.sampleRate,
-              vocals.processingFormat.channelCount == file.processingFormat.channelCount,
-              instrumental.processingFormat.sampleRate == file.processingFormat.sampleRate,
-              instrumental.processingFormat.channelCount == file.processingFormat.channelCount else {
-            return false
-        }
-        let tolerance = AVAudioFramePosition(file.processingFormat.sampleRate / 2)
-        guard abs(vocals.length - file.length) <= tolerance,
-              abs(instrumental.length - file.length) <= tolerance else {
-            return false
-        }
-        reconcileBoundary()
-        let frame = currentFrame(of: file)
-        let wasPlaying = isPlaying
-        generation &+= 1
-        stopPlaybackNodes()
-        singStems = (vocals, instrumental)
-        vocalsNode.volume = vocalLevel
-        instrumentalNode.volume = 1
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-        seekFrameOffset = frame
-        schedule(fromFrame: frame)
-        if wasPlaying {
-            if !engine.isRunning { try? engine.start() }
-            playPlaybackNodes()
-        }
-        return true
-    }
-
-    func deactivateSingStems() {
-        guard singStems != nil, let file = audioFile else {
-            singStems = nil
-            return
-        }
-        reconcileBoundary()
-        let frame = currentFrame(of: file)
-        let wasPlaying = isPlaying
-        generation &+= 1
-        stopPlaybackNodes()
-        singStems = nil
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-        seekFrameOffset = frame
-        schedule(fromFrame: frame)
-        if wasPlaying {
-            if !engine.isRunning { try? engine.start() }
-            playPlaybackNodes()
-        }
-    }
-
-    func setMonoAudio(_ mono: Bool) {
-        guard mono != monoAudio else { return }
-        monoAudio = mono
-        reconcileBoundary()
-        guard let file = audioFile else { return }
-
-        let resumeFrame = currentFrame(of: file)
-        let wasPlaying = isPlaying
-        generation &+= 1
-        stopPlaybackNodes()
-        connectGraph(format: file.processingFormat)
-        applyAllParameters()
-
-        seekFrameOffset = resumeFrame
-        schedule(fromFrame: resumeFrame)
-
-        if wasPlaying {
-            if !engine.isRunning { try? engine.start() }
-            playPlaybackNodes()
-        }
-    }
-
-    func updateEQ(enabled: Bool, preampDb: Float, bands: [Float]) {
-        self.eqEnabled = enabled
-        self.preampDb = max(-12, min(12, preampDb))
-        self.bandGains = Self.normalizeBands(bands)
-
-        eq.globalGain = max(-96, min(24, (enabled ? self.preampDb : 0) + gainBoostDb))
-        for i in 0..<Self.frequencies.count {
-            let band = eq.bands[i]
-            band.gain = enabled ? self.bandGains[i] : 0
-            band.bypass = !enabled
-        }
-    }
-
-    private func connectGraph(format: AVAudioFormat) {
-        let format = singStems?.vocals.processingFormat ?? format
-        engine.disconnectNodeInput(timePitch)
-        engine.disconnectNodeInput(eq)
-        engine.disconnectNodeInput(monoMixer)
-        engine.disconnectNodeInput(engine.mainMixerNode)
-        engine.disconnectNodeInput(singMixer)
-        engine.disconnectNodeOutput(playerNode)
-        engine.disconnectNodeOutput(vocalsNode)
-        engine.disconnectNodeOutput(instrumentalNode)
-        engine.disconnectNodeOutput(singMixer)
-
-        if singStemsActive {
-            engine.connect(vocalsNode, to: singMixer, format: format)
-            engine.connect(instrumentalNode, to: singMixer, format: format)
-            engine.connect(singMixer, to: timePitch, format: format)
-        } else {
-            engine.connect(playerNode, to: timePitch, format: format)
-        }
-        engine.connect(timePitch, to: eq, format: format)
-
-        let mixerInputFormat: AVAudioFormat
-        if monoAudio, let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) {
-            mixerInputFormat = mono
-        } else {
-            mixerInputFormat = format
-        }
-        engine.connect(eq, to: monoMixer, format: mixerInputFormat)
-        engine.connect(monoMixer, to: engine.mainMixerNode, format: nil)
-    }
-
-    private func applyAllParameters() {
-        setVolume(volume)
-        setRate(rate, keepPitch: keepPitch)
-        setStereoBalance(balance)
-        updateEQ(enabled: eqEnabled, preampDb: preampDb, bands: bandGains)
-    }
-
-    private func currentFrame(of file: AVAudioFile) -> AVAudioFramePosition {
-        guard isPlaying,
-              let nodeTime = timingNode.lastRenderTime,
-              let playerTime = timingNode.playerTime(forNodeTime: nodeTime) else {
-            return min(file.length, max(0, seekFrameOffset))
-        }
-        return min(file.length, max(0, seekFrameOffset + playerTime.sampleTime - nodeSampleBase))
-    }
-
-    private func schedule(fromFrame startFrame: AVAudioFramePosition) {
-        nodeSampleBase = 0
-        guard let file = audioFile else { return }
-        let remaining = file.length - startFrame
-        segmentCounter &+= 1
-        currentSegment = segmentCounter
-        guard remaining > 0 else {
-            if let pending {
-                audioFile = pending.file
-                currentURL = queuedURL
-                self.pending = nil
-                queuedURL = nil
-                seekFrameOffset = 0
-                let sampleRate = pending.file.processingFormat.sampleRate
-                duration = sampleRate > 0 ? Double(pending.file.length) / sampleRate : 0
-                currentSegment = pending.segment
-                scheduleSegment(file: pending.file, from: 0, segment: pending.segment)
-                let gen = generation
-                Task { @MainActor [weak self] in
-                    guard let self, gen == self.generation else { return }
-                    self.onGaplessAdvance?()
-                }
-                return
-            }
-            let gen = generation
-            let segment = currentSegment
-            Task { @MainActor [weak self] in
-                self?.handleSegmentCompleted(gen: gen, segment: segment)
-            }
-            return
-        }
-        scheduleSegment(file: file, from: startFrame, segment: currentSegment)
-        if let pending {
-            scheduleSegment(file: pending.file, from: 0, segment: pending.segment)
-        }
-    }
-
-    private func scheduleSegment(file: AVAudioFile, from startFrame: AVAudioFramePosition, segment: Int) {
-        let remaining = file.length - startFrame
-        guard remaining > 0 else { return }
-        let gen = generation
-        if let stems = singStems {
-            let vocalsRemaining = min(remaining, stems.vocals.length - startFrame)
-            let instrumentalRemaining = min(remaining, stems.instrumental.length - startFrame)
-            if vocalsRemaining > 0 {
-                vocalsNode.scheduleSegment(
-                    stems.vocals,
-                    startingFrame: startFrame,
-                    frameCount: AVAudioFrameCount(vocalsRemaining),
-                    at: nil,
-                    completionCallbackType: .dataPlayedBack
-                ) { @Sendable [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.handleSegmentCompleted(gen: gen, segment: segment)
-                    }
-                }
-            }
-            if instrumentalRemaining > 0 {
-                instrumentalNode.scheduleSegment(
-                    stems.instrumental,
-                    startingFrame: startFrame,
-                    frameCount: AVAudioFrameCount(instrumentalRemaining),
-                    at: nil,
-                    completionCallbackType: .dataPlayedBack,
-                    completionHandler: nil
-                )
-            }
-            return
-        }
-        playerNode.scheduleSegment(
-            file,
-            startingFrame: startFrame,
-            frameCount: AVAudioFrameCount(remaining),
-            at: nil,
-            completionCallbackType: .dataPlayedBack
-        ) { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleSegmentCompleted(gen: gen, segment: segment)
-            }
-        }
-    }
-
-    private func reconcileBoundary() {
-        guard let file = audioFile, let pending, isPlaying,
-              let nodeTime = timingNode.lastRenderTime,
-              let playerTime = timingNode.playerTime(forNodeTime: nodeTime) else { return }
-        let consumed = seekFrameOffset + playerTime.sampleTime - nodeSampleBase
-        guard consumed >= file.length else { return }
-        advanceToPending(pending, fileEndNodeSample: nodeSampleBase + (file.length - seekFrameOffset))
-    }
-
-    private func advanceToPending(_ next: (file: AVAudioFile, segment: Int), fileEndNodeSample: AVAudioFramePosition) {
-        nodeSampleBase = fileEndNodeSample
-        seekFrameOffset = 0
-        audioFile = next.file
-        currentURL = queuedURL
-        currentSegment = next.segment
-        pending = nil
-        queuedURL = nil
-        let sampleRate = next.file.processingFormat.sampleRate
-        duration = sampleRate > 0 ? Double(next.file.length) / sampleRate : 0
-        onGaplessAdvance?()
-    }
-
-    private func handleSegmentCompleted(gen: Int, segment: Int) {
-        guard gen == generation, isPlaying, segment == currentSegment else { return }
-        if let pending, let file = audioFile {
-            advanceToPending(pending, fileEndNodeSample: nodeSampleBase + (file.length - seekFrameOffset))
-            return
-        }
-        isPlaying = false
-        stopTimer()
-        if let file = audioFile {
-            seekFrameOffset = file.length
-        }
-        onEnded?()
-    }
-
-    private func startTimer() {
-        stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isPlaying else { return }
-                if !self.engine.isRunning || !self.timingNode.isPlaying {
-                    self.onBeforeEngineStart?()
-                    if !self.engine.isRunning {
-                        guard self.startEngineWithRetry() else {
-                            self.isPlaying = false
-                            self.stopTimer()
-                            self.onPlaybackStateChanged?(false)
-                            return
-                        }
-                    }
-                    if self.engine.isRunning {
-                        self.playPlaybackNodes()
-                    } else {
-                        self.isPlaying = false
-                        self.stopTimer()
-                        self.onPlaybackStateChanged?(false)
-                        return
-                    }
-                }
-                self.reconcileBoundary()
-                self.onTimeUpdate?(self.currentTime)
-            }
-        }
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
-    }
-
-    private static func normalizeBands(_ bands: [Float]) -> [Float] {
-        var result = Array(repeating: Float(0), count: 10)
-        for i in 0..<min(10, bands.count) {
-            result[i] = max(-12, min(12, bands[i]))
-        }
-        return result
     }
 }
 
@@ -853,6 +179,14 @@ final class Player: ObservableObject {
             refreshGapless()
         }
     }
+    @Published var shuffleMode: ShuffleMode = ShuffleMode(rawValue: UserDefaults.standard.string(forKey: "player.shuffleMode") ?? "") ?? .standard {
+        didSet {
+            guard shuffleMode != oldValue else { return }
+            UserDefaults.standard.set(shuffleMode.rawValue, forKey: "player.shuffleMode")
+            reshuffleUpcoming()
+        }
+    }
+
     @Published var speed: Float = Player.savedSpeed {
         didSet {
             UserDefaults.standard.set(speed, forKey: "player.speed")
@@ -967,69 +301,104 @@ final class Player: ObservableObject {
         singState = .separating(progress: progress)
     }
 
-    @Published var eqEnabled: Bool = UserDefaults.standard.object(forKey: "player.eqEnabled") as? Bool ?? false {
+    @Published var audioEffects: AudioEffectsProfile = Player.savedAudioEffects {
         didSet {
-            UserDefaults.standard.set(eqEnabled, forKey: "player.eqEnabled")
-            syncEqualizer()
+            let clamped = audioEffects.clamped()
+            if clamped != audioEffects { audioEffects = clamped; return }
+            guard audioEffects != oldValue else { return }
+            if let data = try? JSONEncoder().encode(audioEffects) { UserDefaults.standard.set(data, forKey: "player.audioEffects") }
+            syncEffects()
         }
     }
-    @Published var eqPreampDb: Float = UserDefaults.standard.object(forKey: "player.eqPreampDb") as? Float ?? 0 {
+    @Published var effectsBypassed: Bool = UserDefaults.standard.bool(forKey: "player.effectsBypassed") {
         didSet {
-            let clamped = max(-12, min(12, eqPreampDb))
-            if clamped != eqPreampDb { eqPreampDb = clamped; return }
-            UserDefaults.standard.set(eqPreampDb, forKey: "player.eqPreampDb")
-            syncEqualizer()
+            guard effectsBypassed != oldValue else { return }
+            UserDefaults.standard.set(effectsBypassed, forKey: "player.effectsBypassed")
+            syncEffects()
         }
     }
-    @Published var eqBands: [Float] = Player.savedEqBands {
-        didSet {
-            let normalized = Player.normalizeEqBands(eqBands)
-            if normalized != eqBands { eqBands = normalized; return }
-            UserDefaults.standard.set(eqBands, forKey: "player.eqBands")
-            syncEqualizer()
-        }
+    @Published private(set) var effectsPipeline: EffectsPipeline = .none
+    @Published private(set) var loudnessGain: LoudnessGain = .none
+
+    var eqEnabled: Bool {
+        get { audioEffects.equalizerEnabled }
+        set { audioEffects.equalizerEnabled = newValue }
     }
-    @Published var selectedPresetId: String = UserDefaults.standard.string(forKey: "player.eqPresetId") ?? "eq-flat" {
-        didSet { UserDefaults.standard.set(selectedPresetId, forKey: "player.eqPresetId") }
+    var eqPreampDb: Float {
+        get { audioEffects.preampDb }
+        set { audioEffects.preampDb = newValue }
     }
-    @Published var stereoBalance: Float = Player.savedStereoBalance {
-        didSet {
-            let clamped = max(-1, min(1, stereoBalance))
-            if clamped != stereoBalance { stereoBalance = clamped; return }
-            UserDefaults.standard.set(stereoBalance, forKey: "player.stereoBalance")
-            audioEnginePlayer.setStereoBalance(stereoBalance)
-        }
+    var eqBands: [Float] {
+        get { audioEffects.bands }
+        set { audioEffects.bands = newValue }
     }
-    @Published var monoAudio: Bool = UserDefaults.standard.object(forKey: "player.monoAudio") as? Bool ?? false {
-        didSet {
-            UserDefaults.standard.set(monoAudio, forKey: "player.monoAudio")
-            audioEnginePlayer.setMonoAudio(monoAudio)
-        }
+    var selectedPresetId: String {
+        get { audioEffects.equalizerPresetId }
+        set { audioEffects.equalizerPresetId = newValue }
+    }
+    var stereoBalance: Float {
+        get { audioEffects.balance }
+        set { audioEffects.balance = newValue }
+    }
+    var monoAudio: Bool {
+        get { audioEffects.monoAudio }
+        set { audioEffects.monoAudio = newValue }
     }
 
-    @Published var crossfadeDuration: Double = Player.savedCrossfadeDuration {
+    @Published var transitionProfile: TransitionProfile = Player.savedTransitionProfile {
         didSet {
-            let clamped = max(0, min(12, crossfadeDuration))
-            if clamped != crossfadeDuration { crossfadeDuration = clamped; return }
-            UserDefaults.standard.set(crossfadeDuration, forKey: "player.crossfadeDuration")
-            refreshGapless()
+            let clamped = transitionProfile.clamped()
+            if clamped != transitionProfile { transitionProfile = clamped; return }
+            guard transitionProfile != oldValue else { return }
+            if let data = try? JSONEncoder().encode(transitionProfile) { UserDefaults.standard.set(data, forKey: "player.transitionProfile") }
+            UserDefaults.standard.set(transitionProfile.crossfadeDuration, forKey: "player.crossfadeDuration")
+            UserDefaults.standard.set(transitionProfile.fadeOutCurve.rawValue, forKey: "player.crossfadeCurve")
+            UserDefaults.standard.set(transitionProfile.gapless, forKey: "player.gapless")
+            transitionSettingsChanged()
         }
     }
-    @Published var crossfadeCurve: CrossfadeCurve = CrossfadeCurve(rawValue: UserDefaults.standard.string(forKey: "player.crossfadeCurve") ?? "") ?? .equalPower {
-        didSet { UserDefaults.standard.set(crossfadeCurve.rawValue, forKey: "player.crossfadeCurve") }
-    }
-    @Published var gaplessEnabled: Bool = UserDefaults.standard.object(forKey: "player.gapless") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(gaplessEnabled, forKey: "player.gapless")
-            refreshGapless()
+    var crossfadeDuration: Double {
+        get { transitionProfile.crossfadeDuration }
+        set {
+            var profile = transitionProfile
+            let followsDuration = profile.overlapSeconds >= profile.crossfadeDuration
+            let ratio = profile.crossfadeDuration > 0 ? profile.overlapSeconds / profile.crossfadeDuration : 1
+            profile.crossfadeDuration = max(0, min(12, newValue))
+            profile.overlapSeconds = followsDuration ? profile.crossfadeDuration : profile.crossfadeDuration * ratio
+            transitionProfile = profile
         }
     }
-    @Published var loudnessNormalization: Bool = UserDefaults.standard.object(forKey: "player.loudnessNormalization") as? Bool ?? true {
+    var crossfadeCurve: CrossfadeCurve {
+        get { transitionProfile.fadeOutCurve }
+        set {
+            transitionProfile.fadeOutCurve = newValue
+            transitionProfile.fadeInCurve = newValue
+        }
+    }
+    var gaplessEnabled: Bool {
+        get { transitionProfile.gapless }
+        set { transitionProfile.gapless = newValue }
+    }
+    @Published var loudness: LoudnessSettings = Player.savedLoudness {
         didSet {
-            UserDefaults.standard.set(loudnessNormalization, forKey: "player.loudnessNormalization")
+            guard loudness != oldValue else { return }
+            if let data = try? JSONEncoder().encode(loudness) { UserDefaults.standard.set(data, forKey: "player.loudness") }
+            UserDefaults.standard.set(loudness.isEnabled, forKey: "player.loudnessNormalization")
             applyNormalization()
+            ensureStreamTapIfNeeded()
         }
     }
+    var loudnessNormalization: Bool {
+        get { loudness.isEnabled }
+        set { loudness.isEnabled = newValue }
+    }
+
+    @Published private(set) var repeatSection: ClosedRange<Double>?
+    @Published private(set) var repeatSectionEnabled = false
+    @Published private(set) var savedRepeatSections = SavedRepeatSections()
+    @Published private(set) var activeSavedSectionId: String?
+    @Published private(set) var activeTransitionPlan: TransitionPlan?
+    var isSectionLooping: Bool { repeatSectionEnabled && repeatSection != nil }
     @Published var wifiOnlyQuality: String = UserDefaults.standard.string(forKey: "player.wifiOnlyQuality") ?? "high" {
         didSet { UserDefaults.standard.set(wifiOnlyQuality, forKey: "player.wifiOnlyQuality") }
     }
@@ -1039,10 +408,29 @@ final class Player: ObservableObject {
 
     @Published var lyricOffsetMs: Int64 = 0
 
-    var isEqualizerActive: Bool { eqEnabled && isUsingAudioEngine }
+    var isEqualizerActive: Bool { audioEffects.equalizerIsShaping && effectsAreProcessing }
+    var effectsAreProcessing: Bool { !effectsBypassed && !audioEffects.isNeutral && effectsPipeline.processes }
+    var currentLocalURL: URL? { current.flatMap { library.offline($0.videoId)?.url } }
+    var nextTransitionSong: Song? {
+        nextTransitionIndex.flatMap { queueState.entries.indices.contains($0) ? queueState.entries[$0].song : nil }
+    }
+    func localURL(for song: Song) -> URL? { library.offline(song.videoId)?.url }
 
     var current: Song? { queueState.current }
-    var currentSongISRC: String? { nil }
+    @Published private(set) var currentISRC: String?
+    var currentSongISRC: String? { currentISRC }
+
+    var precisePosition: Double {
+        if isUsingAudioEngine { return audioEnginePlayer.currentTime }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite && player.currentItem != nil ? max(0, seconds) : position
+    }
+
+    func setISRC(_ isrc: String?, for videoId: String) {
+        guard current?.videoId == videoId, currentISRC != isrc else { return }
+        currentISRC = isrc
+        updateNowPlaying()
+    }
     var upNext: ArraySlice<Song> { queueState.upNext }
 
     private var player = AVPlayer()
@@ -1066,8 +454,22 @@ final class Player: ObservableObject {
     private var countedPlay = false
     private var artworkFor: String?
 
+    private struct ListenTracker {
+        var song: Song
+        var startedAt: Date
+        var startPosition: Double
+        var lastTick: Double
+        var listened: Double = 0
+        var wasShuffled: Bool
+        var isOffline: Bool
+    }
+
+    private var listenTracker: ListenTracker?
+    var intelligentShuffleOrder: (@MainActor (_ upcoming: [Song], _ current: Song?) -> [Song])?
+
     private var wasInterruptedWhilePlaying = false
     private var streamRecoveryAttempts = 0
+    private var streamNeedsReload = false
     private var stallRecoveryTask: Task<Void, Never>?
     private var loadBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var playbackIntent = false
@@ -1098,6 +500,26 @@ final class Player: ObservableObject {
     private var crossfadeResourceLoader: StreamResourceLoader?
     private var crossfadeTask: Task<Void, Never>?
     private var isCrossfading = false
+    private var activeCrossfade: ActiveCrossfade?
+    private var crossfadeRejectedEntryId: Int?
+    private var handoverFade: Float = 1
+    private var engineCrossfadeActive = false
+    private var transitionBuildTask: Task<Void, Never>?
+    private var transitionBuildEntryId: Int?
+
+    private var streamTap: StreamEffectsTap?
+    private var streamTapTask: Task<Void, Never>?
+    private var streamTapFailed = false
+
+    private var sectionSongId: String?
+    private var sectionObserver: Any?
+    private weak var sectionObserverPlayer: AVPlayer?
+    private var sectionLoadTask: Task<Void, Never>?
+
+    private var storedLoudness: LoudnessMeasurement?
+    private var albumLoudness: AlbumLoudness?
+    private var albumGainByURL: [URL: ReplayGainInfo] = [:]
+    private var loudnessTask: Task<Void, Never>?
 
     private var queueUndoSnapshot: QueueState?
 
@@ -1112,6 +534,7 @@ final class Player: ObservableObject {
     private var customLyricsByVideoId: [String: Lyrics] = [:]
 
     private var currentLoudnessDb: Double?
+    private var normalizationRamp: Task<Void, Never>?
     private var baseVolume: Float = 1
     private var fade: Float = 1
 
@@ -1120,29 +543,43 @@ final class Player: ObservableObject {
         return v >= 0.5 && v <= 2 ? v : 1
     }
 
-    nonisolated private static var savedEqBands: [Float] {
-        let raw = UserDefaults.standard.array(forKey: "player.eqBands") as? [Double]
-            ?? (UserDefaults.standard.array(forKey: "player.eqBands") as? [NSNumber])?.map(\.doubleValue)
-            ?? []
-        return normalizeEqBands(raw.map { Float($0) })
-    }
-
-    nonisolated private static func normalizeEqBands(_ bands: [Float]) -> [Float] {
-        var result = Array(repeating: Float(0), count: 10)
-        for i in 0..<min(10, bands.count) {
-            result[i] = max(-12, min(12, bands[i]))
+    nonisolated private static var savedAudioEffects: AudioEffectsProfile {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "player.audioEffects"),
+           let profile = try? JSONDecoder().decode(AudioEffectsProfile.self, from: data) {
+            return profile
         }
-        return result
+        let bands = (defaults.array(forKey: "player.eqBands") as? [NSNumber])?.map(\.floatValue)
+        return AudioEffectsProfile.migrated(
+            eqEnabled: defaults.object(forKey: "player.eqEnabled") as? Bool,
+            preampDb: (defaults.object(forKey: "player.eqPreampDb") as? NSNumber)?.floatValue,
+            bands: bands,
+            presetId: defaults.string(forKey: "player.eqPresetId"),
+            balance: (defaults.object(forKey: "player.stereoBalance") as? NSNumber)?.floatValue,
+            mono: defaults.object(forKey: "player.monoAudio") as? Bool
+        )
     }
 
-    nonisolated private static var savedStereoBalance: Float {
-        guard let v = UserDefaults.standard.object(forKey: "player.stereoBalance") as? NSNumber else { return 0 }
-        return max(-1, min(1, v.floatValue))
+    nonisolated private static var savedTransitionProfile: TransitionProfile {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "player.transitionProfile"),
+           let profile = try? JSONDecoder().decode(TransitionProfile.self, from: data) {
+            return profile
+        }
+        return TransitionProfile.migrated(
+            crossfadeDuration: (defaults.object(forKey: "player.crossfadeDuration") as? NSNumber)?.doubleValue,
+            curve: CrossfadeCurve(rawValue: defaults.string(forKey: "player.crossfadeCurve") ?? ""),
+            gapless: defaults.object(forKey: "player.gapless") as? Bool
+        )
     }
 
-    nonisolated private static var savedCrossfadeDuration: Double {
-        guard let v = UserDefaults.standard.object(forKey: "player.crossfadeDuration") as? NSNumber else { return 0 }
-        return max(0, min(12, v.doubleValue))
+    nonisolated private static var savedLoudness: LoudnessSettings {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "player.loudness"),
+           let settings = try? JSONDecoder().decode(LoudnessSettings.self, from: data) {
+            return settings
+        }
+        return LoudnessSettings(isEnabled: defaults.object(forKey: "player.loudnessNormalization") as? Bool ?? true)
     }
 
     private var libraryCancellable: AnyCancellable?
@@ -1184,6 +621,7 @@ final class Player: ObservableObject {
                 self?.prefetchTask?.cancel()
                 self?.prefetchTask = nil
                 self?.replayGainCache.removeAll()
+                self?.albumGainByURL.removeAll()
             }
         }
     }
@@ -1221,10 +659,8 @@ final class Player: ObservableObject {
     }
 
     private func configureAudioEngine() {
-        audioEnginePlayer.updateEQ(enabled: eqEnabled, preampDb: eqPreampDb, bands: eqBands)
-        audioEnginePlayer.setStereoBalance(stereoBalance)
+        audioEnginePlayer.applyEffects(audioEffects, bypassed: effectsBypassed)
         audioEnginePlayer.setVocalLevel(Float(singVocalLevel))
-        audioEnginePlayer.setMonoAudio(monoAudio)
         audioEnginePlayer.setRate(speed, keepPitch: keepPitch)
         audioEnginePlayer.onTimeUpdate = { [weak self] seconds in
             self?.tick(seconds)
@@ -1255,26 +691,327 @@ final class Player: ObservableObject {
     }
 
     func applyEqualizerPreset(_ preset: EqualizerPreset) {
-        selectedPresetId = preset.id
-        eqPreampDb = max(-12, min(12, preset.preampDb))
-        eqBands = Self.normalizeEqBands(preset.bands)
-        syncEqualizer()
+        audioEffects = audioEffects.applying(preset)
     }
 
     func resetEqualizer() {
-        if let flat = EqualizerPreset.builtInPresets.first(where: { $0.id == "eq-flat" }) {
-            applyEqualizerPreset(flat)
+        let flat = EqualizerPreset.builtInPresets.first { $0.id == "eq-flat" }
+            ?? EqualizerPreset(id: "eq-flat", name: "Flat", isBuiltIn: true, bands: [])
+        applyEqualizerPreset(flat)
+    }
+
+    func resetAllEffects() {
+        audioEffects = audioEffects.resettingEffects()
+        effectsBypassed = false
+    }
+
+    func applySavedEffectsProfile(_ profile: AudioEffectsProfile) {
+        var applied = profile.clamped()
+        applied.id = profile.id
+        applied.name = profile.name
+        audioEffects = applied
+    }
+
+    private var streamProcessingWanted: Bool {
+        (!effectsBypassed && !audioEffects.isNeutral) || (loudness.isEnabled && !loudness.peakProtection)
+    }
+
+    private var tapParameters: [Float] {
+        EffectsKernelParameter.values(
+            profile: audioEffects,
+            bypassed: effectsBypassed,
+            fullChain: true,
+            trackGainDb: Float(loudnessGain.gainDb),
+            limiter: audioEffects.clippingProtection
+        )
+    }
+
+    private func syncEffects() {
+        audioEnginePlayer.applyEffects(audioEffects, bypassed: effectsBypassed)
+        streamTap?.relay.submit(tapParameters)
+        ensureStreamTapIfNeeded()
+        updateDiagnostics()
+    }
+
+    private func refreshEffectsPipeline(isHLS: Bool? = nil) {
+        let pipeline: EffectsPipeline
+        if current == nil {
+            pipeline = .none
+        } else if isUsingAudioEngine {
+            pipeline = .engine
+        } else if streamTap != nil {
+            pipeline = .streamTap
+        } else if isHLS ?? diagnostics.isHLS {
+            pipeline = .hls
+        } else if player.currentItem == nil {
+            pipeline = .none
         } else {
-            selectedPresetId = "eq-flat"
-            eqPreampDb = 0
-            eqBands = Array(repeating: 0, count: 10)
-            syncEqualizer()
+            pipeline = streamTapFailed ? .streamUnprocessed : .streamPending
+        }
+        if effectsPipeline != pipeline { effectsPipeline = pipeline }
+    }
+
+    private static func makeTap(for item: AVPlayerItem) async -> StreamEffectsTap? {
+        guard let made = await StreamEffectsTap.make(for: StreamEffectsTap.Source(asset: item.asset)) else { return nil }
+        item.audioMix = made.mix
+        return made.tap
+    }
+
+    private func ensureStreamTapIfNeeded() {
+        guard !isUsingAudioEngine, streamProcessingWanted, streamTap == nil, streamTapTask == nil, !streamTapFailed,
+              !diagnostics.isHLS, let item = player.currentItem else {
+            refreshEffectsPipeline()
+            return
+        }
+        streamTapTask = Task { [weak self] in
+            let tap = await Self.makeTap(for: item)
+            guard let self else { return }
+            self.streamTapTask = nil
+            guard !Task.isCancelled, self.player.currentItem === item, !self.isUsingAudioEngine else { return }
+            if let tap {
+                self.adoptStreamTap(tap)
+            } else {
+                self.streamTapFailed = true
+                self.refreshEffectsPipeline()
+                self.updateDiagnostics()
+            }
         }
     }
 
-    private func syncEqualizer() {
-        audioEnginePlayer.updateEQ(enabled: eqEnabled, preampDb: eqPreampDb, bands: eqBands)
-        updateDiagnostics()
+    private func adoptStreamTap(_ tap: StreamEffectsTap?) {
+        streamTap = tap
+        applyNormalization()
+        refreshEffectsPipeline()
+    }
+
+    private func dropStreamTap() {
+        streamTapTask?.cancel()
+        streamTapTask = nil
+        streamTap = nil
+        streamTapFailed = false
+    }
+
+    private var nextTransitionIndex: Int? {
+        if index + 1 < queueState.entries.count { return index + 1 }
+        return repeatMode == .all && queueState.entries.count > 1 ? 0 : nil
+    }
+
+    private var effectiveTransitionProfile: TransitionProfile {
+        guard let song = current else { return transitionProfile }
+        return TransitionStore.shared.profile(outgoing: song.videoId, incoming: nextTransitionSong?.videoId, default: transitionProfile)
+    }
+
+    private func updateTransitionReserve() {
+        let profile = effectiveTransitionProfile
+        audioEnginePlayer.transitionReserve = profile.crossfades && !isSectionLooping
+            ? TransitionPlanner.leadTime(profile: profile, preroll: 2)
+            : 0
+    }
+
+    private func transitionSettingsChanged() {
+        updateTransitionReserve()
+        if isUsingAudioEngine, gaplessEntryId != nil || transitionBuildTask != nil {
+            transitionBuildTask?.cancel()
+            transitionBuildTask = nil
+            transitionBuildEntryId = nil
+            audioEnginePlayer.cancelQueued()
+            gaplessEntryId = nil
+            gaplessRejectedEntryId = nil
+        }
+        crossfadeRejectedEntryId = nil
+        refreshGapless()
+    }
+
+    func transitionLibraryDidChange() {
+        transitionSettingsChanged()
+    }
+
+    func audioAnalysisDidFinish(_ analysis: TrackAudioAnalysis) {
+        guard current?.videoId == analysis.videoId else { return }
+        refreshLoudnessFacts()
+    }
+
+    private func requestAnalysisForLocalTracks() {
+        guard isUsingAudioEngine, let song = current, let url = library.offline(song.videoId)?.url else { return }
+        var requests = [AudioAnalysisCoordinator.Request(videoId: song.videoId, url: url, albumKey: AudioAnalysisCoordinator.albumKey(for: song))]
+        if let next = nextTransitionSong, let nextURL = library.offline(next.videoId)?.url {
+            requests.append(.init(videoId: next.videoId, url: nextURL, albumKey: AudioAnalysisCoordinator.albumKey(for: next)))
+        }
+        AudioAnalysisCoordinator.shared.requestAutomatic(requests)
+    }
+
+    private func refreshLoudnessFacts() {
+        loudnessTask?.cancel()
+        guard let song = current else { return }
+        let albumKey = AudioAnalysisCoordinator.albumKey(for: song)
+        let known = LoudnessMeasurement.best([
+            currentReplayGain.map { LoudnessMeasurement(replayGain: $0) },
+            currentLoudnessDb.map { LoudnessMeasurement(streamLoudnessDb: $0) },
+        ])
+        loudnessTask = Task { [weak self] in
+            let store = AudioAnalysisStore.shared
+            if let known { await store.recordLoudness(known, for: song.videoId, albumKey: albumKey) }
+            let stored = await store.loudness(for: song.videoId)
+            let album: AlbumLoudness? = if let albumKey { await store.albumLoudness(albumKey) } else { nil }
+            guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
+            self.storedLoudness = stored
+            self.albumLoudness = album
+            self.applyNormalization()
+        }
+    }
+
+    func setRepeatSectionStart(at seconds: Double) {
+        guard let range = SectionRepeat.settingStart(seconds, current: repeatSection, duration: duration) else { return }
+        setRepeatSection(range, enabled: repeatSectionEnabled)
+    }
+
+    func setRepeatSectionEnd(at seconds: Double) {
+        guard let range = SectionRepeat.settingEnd(seconds, current: repeatSection, duration: duration) else { return }
+        setRepeatSection(range, enabled: true)
+    }
+
+    func setRepeatSection(_ range: ClosedRange<Double>, enabled: Bool, savedId: String? = nil) {
+        guard let song = current,
+              let normalized = SectionRepeat.normalized(start: range.lowerBound, end: range.upperBound, duration: duration) else { return }
+        sectionSongId = song.videoId
+        if let savedId { activeSavedSectionId = savedId }
+        repeatSection = normalized
+        repeatSectionEnabled = enabled
+        applySectionLoop()
+    }
+
+    func setRepeatSectionEnabled(_ enabled: Bool) {
+        guard repeatSection != nil, repeatSectionEnabled != enabled else { return }
+        repeatSectionEnabled = enabled
+        applySectionLoop()
+    }
+
+    func clearRepeatSection() {
+        guard repeatSection != nil || repeatSectionEnabled else { return }
+        repeatSection = nil
+        repeatSectionEnabled = false
+        activeSavedSectionId = nil
+        applySectionLoop()
+    }
+
+    func saveRepeatSection(named name: String) {
+        guard let song = current, let range = repeatSection else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var saved = savedRepeatSections
+        let existing = saved.sections.first { $0.id == activeSavedSectionId }
+        let section = RepeatSection(
+            id: existing?.id ?? UUID().uuidString,
+            name: trimmed.isEmpty ? (existing?.name ?? String(localized: "Section \(saved.sections.count + 1)")) : trimmed,
+            start: range.lowerBound,
+            end: range.upperBound,
+            createdAt: existing?.createdAt ?? Date()
+        )
+        saved.save(section)
+        savedRepeatSections = saved
+        activeSavedSectionId = section.id
+        Task { await SectionRepeatStore.shared.set(saved, for: song.videoId) }
+    }
+
+    func deleteSavedRepeatSection(_ id: String) {
+        guard let song = current else { return }
+        var saved = savedRepeatSections
+        saved.remove(id)
+        savedRepeatSections = saved
+        if activeSavedSectionId == id { activeSavedSectionId = nil }
+        Task { await SectionRepeatStore.shared.set(saved, for: song.videoId) }
+    }
+
+    func applySavedRepeatSection(_ section: RepeatSection, enabled: Bool = true) {
+        guard let song = current else { return }
+        activeSavedSectionId = section.id
+        setRepeatSection(section.start...section.end, enabled: enabled, savedId: section.id)
+        var saved = savedRepeatSections
+        if saved.lastUsedId != section.id, saved.sections.contains(where: { $0.id == section.id }) {
+            saved.lastUsedId = section.id
+            savedRepeatSections = saved
+            Task { await SectionRepeatStore.shared.set(saved, for: song.videoId) }
+        }
+    }
+
+    private func resetSectionState(for song: Song?) {
+        removeSectionObserver()
+        sectionLoadTask?.cancel()
+        sectionLoadTask = nil
+        sectionSongId = song?.videoId
+        if repeatSection != nil { repeatSection = nil }
+        if repeatSectionEnabled { repeatSectionEnabled = false }
+        if activeSavedSectionId != nil { activeSavedSectionId = nil }
+        if !savedRepeatSections.sections.isEmpty || savedRepeatSections.lastUsedId != nil { savedRepeatSections = SavedRepeatSections() }
+        guard let song else { return }
+        sectionLoadTask = Task { [weak self] in
+            let saved = await SectionRepeatStore.shared.sections(for: song.videoId)
+            guard !Task.isCancelled, let self, self.current?.videoId == song.videoId, !saved.sections.isEmpty else { return }
+            self.savedRepeatSections = saved
+            if self.repeatSection == nil, let last = saved.lastUsed {
+                self.repeatSection = last.start...last.end
+                self.activeSavedSectionId = last.id
+            }
+        }
+    }
+
+    private func removeSectionObserver() {
+        if let sectionObserver, let owner = sectionObserverPlayer { owner.removeTimeObserver(sectionObserver) }
+        sectionObserver = nil
+        sectionObserverPlayer = nil
+    }
+
+    private func applySectionLoop() {
+        removeSectionObserver()
+        updateTransitionReserve()
+        guard isSectionLooping, let range = repeatSection else {
+            if isUsingAudioEngine { audioEnginePlayer.setLoop(nil) }
+            refreshGapless()
+            return
+        }
+        cancelCrossfade()
+        transitionBuildTask?.cancel()
+        transitionBuildTask = nil
+        transitionBuildEntryId = nil
+        if isUsingAudioEngine {
+            gaplessEntryId = nil
+            audioEnginePlayer.setLoop(range)
+            position = audioEnginePlayer.currentTime
+            updateDiagnostics()
+            updateNowPlaying()
+            return
+        }
+        guard player.currentItem != nil else { return }
+        let end = CMTime(seconds: range.upperBound, preferredTimescale: 600)
+        sectionObserverPlayer = player
+        sectionObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) { [weak self] in
+            MainActor.assumeIsolated { self?.loopSectionOnPlayer() }
+        }
+        if position >= range.upperBound { loopSectionOnPlayer() }
+    }
+
+    private func loopSectionOnPlayer() {
+        guard isSectionLooping, let range = repeatSection, !isUsingAudioEngine else { return }
+        position = range.lowerBound
+        let start = CMTime(seconds: range.lowerBound, preferredTimescale: 600)
+        player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) { @Sendable [weak self] _ in
+            Task { @MainActor in self?.updateNowPlaying() }
+        }
+    }
+
+    private func restartSectionAfterTrackEnd() -> Bool {
+        guard isSectionLooping, let range = repeatSection else { return false }
+        ensureAudioSessionActive()
+        if isUsingAudioEngine {
+            audioEnginePlayer.seek(to: range.lowerBound)
+            position = range.lowerBound
+            audioEnginePlayer.play()
+            isPlaying = audioEnginePlayer.isPlaying
+            updateNowPlaying()
+        } else {
+            loopSectionOnPlayer()
+            player.play()
+        }
+        return true
     }
 
     func isManuallyQueued(_ song: Song) -> Bool {
@@ -1374,6 +1111,14 @@ final class Player: ObservableObject {
         return added
     }
 
+    @discardableResult
+    func appendAutomatic(_ songs: [Song]) -> Int {
+        guard current != nil else { return 0 }
+        let added = queueState.appendAutoplay(songs)
+        if added > 0 { queueChanged() }
+        return added
+    }
+
     func undoQueueChange() {
         guard let snapshot = queueUndoSnapshot else { return }
         let playingId = queueState.currentEntry?.id
@@ -1389,8 +1134,79 @@ final class Player: ObservableObject {
 
     func toggleShuffle() {
         guard current != nil else { return }
-        queueState.toggleShuffle()
+        if !queueState.isShuffled, shuffleMode == .intelligent, let order = intelligentShuffleOrder {
+            queueState.shuffleUpcoming(ordered: order(automaticUpcoming, current))
+        } else {
+            queueState.toggleShuffle()
+        }
         queueChanged()
+    }
+
+    func reshuffleUpcoming() {
+        guard current != nil, queueState.isShuffled else { return }
+        if shuffleMode == .intelligent, let order = intelligentShuffleOrder {
+            queueState.shuffleUpcoming(ordered: order(automaticUpcoming, current))
+        } else {
+            queueState.shuffleUpcoming(ordered: automaticUpcoming.shuffled())
+        }
+        queueChanged()
+    }
+
+    private var automaticUpcoming: [Song] {
+        let playingId = queueState.currentEntry?.id
+        let index = queueState.index
+        return queueState.entries.enumerated().compactMap { offset, entry in
+            if entry.id == playingId { return nil }
+            if offset > index && entry.isManual { return nil }
+            return entry.song
+        }
+    }
+
+    private func trackListening(at seconds: Double) {
+        guard let song = current else { return }
+        if var tracker = listenTracker, tracker.song.videoId == song.videoId {
+            let delta = seconds - tracker.lastTick
+            if isPlaying, delta > 0, delta <= 2.5 {
+                tracker.listened += delta / Double(max(speed, 0.5))
+            }
+            tracker.lastTick = seconds
+            listenTracker = tracker
+        } else {
+            finishListening(.replaced)
+            guard isPlaying else { return }
+            listenTracker = ListenTracker(
+                song: song,
+                startedAt: Date(),
+                startPosition: seconds,
+                lastTick: seconds,
+                wasShuffled: shuffled,
+                isOffline: library.offline(song.videoId) != nil
+            )
+        }
+    }
+
+    private func finishListening(_ reason: ListeningSession.EndReason) {
+        guard let tracker = listenTracker else { return }
+        listenTracker = nil
+        guard tracker.listened >= 1, library.isRecordingHistory else { return }
+        let trackMs = tracker.song.videoId == current?.videoId && duration > 0
+            ? Int64(duration * 1000)
+            : tracker.song.durationMs
+        ListeningEventBus.shared.publish(.session(ListeningSession(
+            song: tracker.song,
+            startedAt: tracker.startedAt,
+            listenedMs: Int64(tracker.listened * 1000),
+            trackDurationMs: trackMs,
+            startPositionMs: Int64(tracker.startPosition * 1000),
+            endReason: reason,
+            wasShuffled: tracker.wasShuffled,
+            isOffline: tracker.isOffline
+        )))
+    }
+
+    func flushListeningSessionIfIdle() {
+        guard !isPlaying else { return }
+        finishListening(.stopped)
     }
 
     func saveSession() {
@@ -1456,7 +1272,9 @@ final class Player: ObservableObject {
                 isPlaying = audioEnginePlayer.isPlaying
                 updateNowPlaying()
             } else if player.currentItem == nil {
-                load()
+                load(seekTo: position > 1 ? position : nil)
+            } else if player.currentItem?.status == .failed || streamNeedsReload {
+                load(seekTo: position)
             } else {
                 player.play()
             }
@@ -1491,6 +1309,7 @@ final class Player: ObservableObject {
         if queueState.advance(repeatMode: repeatMode) {
             if let outgoing { recordQueueHistory(outgoing) }
             recordPlaybackEvent(.queueTransition, song: outgoing, message: "Advanced to next track", detail: current.map { "now playing: \($0.title)" })
+            finishListening(.skippedNext)
             load()
         } else if autoplay {
             extendWithRadio(thenAdvance: true)
@@ -1504,6 +1323,7 @@ final class Player: ObservableObject {
         } else {
             let outgoing = current
             guard queueState.retreat() else { return seek(to: 0) }
+            finishListening(.skippedPrevious)
             if let outgoing { recordQueueHistory(outgoing) }
             recordPlaybackEvent(.queueTransition, song: outgoing, message: "Went to previous track", detail: current.map { "now playing: \($0.title)" })
             load()
@@ -1511,8 +1331,12 @@ final class Player: ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
         cancelCrossfade()
-        let target = max(0, seconds)
+        var target = duration > 0 ? min(duration, max(0, seconds)) : max(0, seconds)
+        if isSectionLooping, let range = repeatSection, target >= range.upperBound {
+            target = range.lowerBound
+        }
         position = target
         if isUsingAudioEngine {
             audioEnginePlayer.seek(to: target)
@@ -1563,6 +1387,7 @@ final class Player: ObservableObject {
 
     private func load(autoplay play: Bool = true, seekTo initialPosition: Double? = nil, resetRecovery: Bool = true) {
         guard let song = current else { return }
+        if listenTracker?.song.videoId != song.videoId || initialPosition == nil { finishListening(.replaced) }
         cancelCrossfade()
         loadTask?.cancel()
         prefetchTask?.cancel()
@@ -1570,12 +1395,29 @@ final class Player: ObservableObject {
         stallRecoveryTask = nil
         endLoadBackgroundTask()
         if resetRecovery { streamRecoveryAttempts = 0 }
+        streamNeedsReload = false
+        currentISRC = nil
         playbackIntent = play
         Task { await BackgroundWorkCoordinator.shared.setPlaybackState(active: play, starting: play) }
         replayGainTask?.cancel()
         currentReplayGain = nil
+        loudnessTask?.cancel()
+        storedLoudness = nil
+        albumLoudness = nil
         gaplessEntryId = nil
         gaplessRejectedEntryId = nil
+        crossfadeRejectedEntryId = nil
+        transitionBuildTask?.cancel()
+        transitionBuildTask = nil
+        transitionBuildEntryId = nil
+        engineCrossfadeActive = false
+        activeTransitionPlan = nil
+        dropStreamTap()
+        if sectionSongId != song.videoId {
+            resetSectionState(for: song)
+        } else {
+            removeSectionObserver()
+        }
         singTask?.cancel()
         singTask = nil
         singBypassed = false
@@ -1602,10 +1444,19 @@ final class Player: ObservableObject {
         if let offline = library.offline(song.videoId) {
             setLoudness(offline.loudnessDb, replayGain: cachedReplayGain(offline.url))
             do {
-                try audioEnginePlayer.load(url: offline.url, autoplay: play)
+                updateTransitionReserve()
                 isUsingAudioEngine = true
                 applyNormalization()
+                do {
+                    try audioEnginePlayer.load(url: offline.url, autoplay: play)
+                } catch {
+                    isUsingAudioEngine = false
+                    throw error
+                }
+                refreshEffectsPipeline()
                 readReplayGainIfNeeded(offline.url, for: song.videoId)
+                refreshLoudnessFacts()
+                requestAnalysisForLocalTracks()
                 if audioEnginePlayer.duration > 0 {
                     setDuration(audioEnginePlayer.duration, source: .media)
                 }
@@ -1613,6 +1464,7 @@ final class Player: ObservableObject {
                     audioEnginePlayer.seek(to: initialPosition)
                     position = initialPosition
                 }
+                if isSectionLooping { applySectionLoop() }
                 isBuffering = false
                 let nowPlayingLocal = play && audioEnginePlayer.isPlaying
                 isPlaying = nowPlayingLocal
@@ -1643,6 +1495,7 @@ final class Player: ObservableObject {
                 )
                 applyNormalization()
                 readReplayGainIfNeeded(offline.url, for: song.videoId)
+                refreshLoudnessFacts()
                 start(item, playing: play, seekTo: initialPosition)
                 return
             }
@@ -1696,6 +1549,14 @@ final class Player: ObservableObject {
                         isOffline: false,
                         loudnessDb: stream.loudnessDb
                     )
+                    if self.streamProcessingWanted, !stream.isHLS {
+                        let tap = await Self.makeTap(for: item)
+                        guard !Task.isCancelled, self.current?.videoId == song.videoId else { return }
+                        self.streamTapFailed = tap == nil
+                        self.streamTap = tap
+                        self.applyNormalization()
+                    }
+                    self.refreshLoudnessFacts()
                     self.start(item, playing: play, seekTo: initialPosition)
                     return
                 } catch {
@@ -1740,6 +1601,10 @@ final class Player: ObservableObject {
         } else {
             isBuffering = false
         }
+        ensureStreamTapIfNeeded()
+        refreshEffectsPipeline()
+        updateDiagnostics()
+        if isSectionLooping { applySectionLoop() }
     }
 
     private func setLoudness(_ db: Double?, replayGain: ReplayGainInfo? = nil) {
@@ -1748,30 +1613,78 @@ final class Player: ObservableObject {
         applyNormalization()
     }
 
-    private func applyNormalization() {
-        var boostDb: Float = 0
-        if loudnessNormalization, let gain = currentReplayGain {
-            let factor = gain.linearFactor(allowBoost: isUsingAudioEngine)
-            if factor > 1 {
-                baseVolume = 1
-                boostDb = Float(20 * log10(factor))
-            } else {
-                baseVolume = Float(factor)
-            }
-        } else if loudnessNormalization {
-            baseVolume = Self.volumeFactor(forLoudnessDb: currentLoudnessDb)
-        } else {
-            baseVolume = 1
+    private var currentLoudnessMeasurement: LoudnessMeasurement? {
+        LoudnessMeasurement.best([
+            storedLoudness,
+            currentReplayGain.map { LoudnessMeasurement(replayGain: $0) },
+            currentLoudnessDb.map { LoudnessMeasurement(streamLoudnessDb: $0) },
+        ])
+    }
+
+    private var currentAlbumLoudness: AlbumLoudness? {
+        if let url = currentLocalURL, let tag = albumGainByURL[url] {
+            let measurement = LoudnessMeasurement(replayGain: tag)
+            return AlbumLoudness(lufs: measurement.lufs, peakDb: measurement.peakDb, trackCount: 0)
         }
-        audioEnginePlayer.setGainBoost(isUsingAudioEngine ? boostDb : 0)
+        return albumLoudness
+    }
+
+    private func applyNormalization() {
+        let processed = isUsingAudioEngine || streamTap != nil
+        let gain = LoudnessGain.compute(
+            settings: loudness,
+            track: currentLoudnessMeasurement,
+            album: currentAlbumLoudness,
+            pipelineCanBoost: processed
+        )
+        if loudnessGain != gain { loudnessGain = gain }
+        normalizationRamp?.cancel()
+        normalizationRamp = nil
+        if isUsingAudioEngine {
+            baseVolume = 1
+            audioEnginePlayer.setTrackGain(Float(gain.gainDb))
+        } else if let streamTap {
+            baseVolume = 1
+            streamTap.relay.submit(tapParameters)
+        } else {
+            let target = Float(min(1, gain.linear))
+            if player.rate > 0, baseVolume != target {
+                let initial = baseVolume
+                normalizationRamp = Task { [weak self] in
+                    for step in 1...12 {
+                        try? await Task.sleep(for: .milliseconds(20))
+                        guard !Task.isCancelled, let self else { return }
+                        self.baseVolume = initial + (target - initial) * Float(step) / 12
+                        self.applyVolume()
+                    }
+                }
+            } else {
+                baseVolume = target
+            }
+        }
         applyVolume()
         updateDiagnostics()
     }
 
-    private func volumeFactor(loudnessDb: Double?, replayGain: ReplayGainInfo?) -> Float {
-        guard loudnessNormalization else { return 1 }
-        if let replayGain { return Float(min(1, replayGain.linearFactor(allowBoost: false))) }
-        return Self.volumeFactor(forLoudnessDb: loudnessDb)
+    private func incomingGain(loudnessDb: Double?, replayGain: ReplayGainInfo?, albumGain: ReplayGainInfo?, tap: StreamEffectsTap?) -> Float {
+        let track = LoudnessMeasurement.best([
+            replayGain.map { LoudnessMeasurement(replayGain: $0) },
+            loudnessDb.map { LoudnessMeasurement(streamLoudnessDb: $0) },
+        ])
+        let album = albumGain.map { tag -> AlbumLoudness in
+            let measurement = LoudnessMeasurement(replayGain: tag)
+            return AlbumLoudness(lufs: measurement.lufs, peakDb: measurement.peakDb, trackCount: 0)
+        }
+        let gain = LoudnessGain.compute(settings: loudness, track: track, album: album, pipelineCanBoost: tap != nil)
+        guard let tap else { return Float(min(1, gain.linear)) }
+        tap.relay.submit(EffectsKernelParameter.values(
+            profile: audioEffects,
+            bypassed: effectsBypassed,
+            fullChain: true,
+            trackGainDb: Float(gain.gainDb),
+            limiter: audioEffects.clippingProtection
+        ))
+        return 1
     }
 
     private func cachedReplayGain(_ url: URL) -> ReplayGainInfo? {
@@ -1783,23 +1696,26 @@ final class Player: ObservableObject {
         replayGainTask = Task { [weak self] in
             guard let self else { return }
             let info = await self.replayGain(for: url)
-            guard !Task.isCancelled, self.current?.videoId == videoId, let info else { return }
-            self.currentReplayGain = info
+            guard !Task.isCancelled, self.current?.videoId == videoId else { return }
+            if let info { self.currentReplayGain = info }
             self.applyNormalization()
+            if info != nil { self.refreshLoudnessFacts() }
         }
     }
 
     private func replayGain(for url: URL) async -> ReplayGainInfo? {
         if let cached = replayGainCache[url] { return cached }
-        let info = await Self.readReplayGain(url)
+        let tags = await Self.readReplayGain(url)
         if replayGainCache.count >= 256, let firstKey = replayGainCache.keys.first {
             replayGainCache.removeValue(forKey: firstKey)
+            albumGainByURL.removeValue(forKey: firstKey)
         }
-        replayGainCache[url] = .some(info)
-        return info
+        replayGainCache[url] = .some(tags.track)
+        if let album = tags.album { albumGainByURL[url] = album }
+        return tags.track
     }
 
-    nonisolated private static func readReplayGain(_ url: URL) async -> ReplayGainInfo? {
+    nonisolated private static func readReplayGain(_ url: URL) async -> (track: ReplayGainInfo?, album: ReplayGainInfo?) {
         let asset = AVURLAsset(url: url)
         var items = (try? await asset.load(.metadata)) ?? []
         if let formats = try? await asset.load(.availableMetadataFormats) {
@@ -1816,17 +1732,13 @@ final class Player: ObservableObject {
             if let extra = try? await item.load(.extraAttributes), let info = extra[.info] as? String { keys.append(info) }
             for key in keys { tags.append((key, value)) }
         }
-        return ReplayGain.info(fromTags: tags)
-    }
-
-    private static func volumeFactor(forLoudnessDb db: Double?) -> Float {
-        db.map { Float(min(1, pow(10, -max(0, $0) / 20))) } ?? 1
+        return (ReplayGain.info(fromTags: tags), ReplayGain.albumInfo(fromTags: tags))
     }
 
     private func applyVolume() {
-        let v = baseVolume * fade
-        player.volume = v
-        audioEnginePlayer.setVolume(v)
+        guard !isCrossfading else { return }
+        player.volume = baseVolume * fade * handoverFade
+        audioEnginePlayer.setVolume(fade)
     }
 
     private var pitchAlgorithm: AVAudioTimePitchAlgorithm { keepPitch ? .spectral : .varispeed }
@@ -1838,33 +1750,78 @@ final class Player: ObservableObject {
         updateNowPlaying()
     }
 
+    private struct PreparedItem {
+        var item: AVPlayerItem
+        var loader: StreamResourceLoader?
+        var loudnessDb: Double?
+        var durationMs: Int64?
+        var codec: String?
+        var bitrateKbps: Int?
+        var isHLS: Bool
+        var isOffline: Bool
+        var replayGain: ReplayGainInfo?
+        var albumGain: ReplayGainInfo?
+        var tap: StreamEffectsTap?
+    }
+
+    private struct ActiveCrossfade {
+        var plan: TransitionPlan
+        var incomingPlayer: AVPlayer
+        var prepared: PreparedItem
+        var incomingEntryId: Int
+        var incomingSong: Song
+        var outgoingSong: Song
+        var incomingBase: Float
+        var started = false
+    }
+
+    private var crossfadeHandedOver = false
+
     private func startCrossfadeIfNeeded(at seconds: Double) {
+        guard crossfadeTask == nil, !isSectionLooping, let outgoingSong = current, let targetIndex = nextTransitionIndex,
+              queueState.entries.indices.contains(targetIndex) else { return }
+        let incomingEntry = queueState.entries[targetIndex]
+        guard incomingEntry.id != crossfadeRejectedEntryId else { return }
+        let profile = effectiveTransitionProfile
+        guard profile.crossfades else { return }
+        let incomingSong = incomingEntry.song
+        let incomingEntryId = incomingEntry.id
+        let incomingIsLocal = library.offline(incomingSong.videoId) != nil
+        let outgoingOnEngine = isUsingAudioEngine
+        let lead = outgoingOnEngine
+            ? TransitionPlanner.leadTime(profile: profile, preroll: 4)
+            : profile.crossfadeDuration + profile.outgoingEndOffset + 4
         let input = CrossfadePlanner.Input(
-            crossfadeDuration: crossfadeDuration,
-            pipelineSupportsCrossfade: !isUsingAudioEngine,
+            crossfadeDuration: min(lead, max(0, duration - 2)),
+            pipelineSupportsCrossfade: !outgoingOnEngine || !incomingIsLocal || gaplessRejectedEntryId == incomingEntryId,
             repeatMode: repeatMode,
             sleepAtSongEnd: sleepAtSongEnd,
             sleepTimerRemaining: sleepAt?.timeIntervalSinceNow,
-            alreadyCrossfading: crossfadeTask != nil,
+            alreadyCrossfading: false,
             isPlaying: isPlaying,
             duration: duration,
             position: seconds,
             index: index,
             queueCount: queue.count
         )
-        guard let plan = CrossfadePlanner.plan(input),
-              let outgoingSong = current,
-              queueState.entries.indices.contains(plan.targetIndex) else { return }
+        guard let trigger = CrossfadePlanner.plan(input), trigger.targetIndex == targetIndex else { return }
 
-        let incomingEntryId = queueState.entries[plan.targetIndex].id
-        let incomingSong = queueState.entries[plan.targetIndex].song
-        let curve = crossfadeCurve
-        isCrossfading = true
-        updateDiagnostics()
-
+        crossfadeHandedOver = false
         crossfadeTask = Task { [weak self] in
             guard let self else { return }
             do {
+                let outgoingAnalysis = outgoingOnEngine ? await AudioAnalysisStore.shared.cached(outgoingSong.videoId) : nil
+                let incomingAnalysis = incomingIsLocal ? await AudioAnalysisStore.shared.cached(incomingSong.videoId) : nil
+                guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId,
+                      let plan = TransitionPlanner.plan(
+                          profile: profile,
+                          outgoing: .init(duration: self.duration, analysis: outgoingAnalysis),
+                          incoming: .init(duration: Double(incomingSong.durationMs) / 1000, analysis: incomingAnalysis)
+                      ),
+                      self.precisePosition < plan.outgoingFadeStart + plan.incomingEntryDelay else {
+                    self.rejectCrossfade(incomingEntryId)
+                    return
+                }
                 let prepared = try await self.prepareItem(for: incomingSong)
                 guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else {
                     self.cancelCrossfade()
@@ -1878,128 +1835,193 @@ final class Player: ObservableObject {
                 incomingPlayer.defaultRate = self.speed
                 incomingPlayer.volume = 0
                 prepared.item.audioTimePitchAlgorithm = self.pitchAlgorithm
-
                 self.crossfadePlayer = incomingPlayer
                 self.crossfadeResourceLoader = prepared.loader
-                self.ensureAudioSessionActive()
-                incomingPlayer.play()
+                if plan.incomingStart > 0 {
+                    _ = await incomingPlayer.seek(
+                        to: CMTime(seconds: plan.incomingStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero
+                    )
+                }
+                let incomingBase = self.incomingGain(
+                    loudnessDb: prepared.loudnessDb, replayGain: prepared.replayGain, albumGain: prepared.albumGain, tap: prepared.tap
+                )
+                guard !Task.isCancelled, self.current?.videoId == outgoingSong.videoId else {
+                    self.cancelCrossfade()
+                    return
+                }
+                self.activeCrossfade = ActiveCrossfade(
+                    plan: plan,
+                    incomingPlayer: incomingPlayer,
+                    prepared: prepared,
+                    incomingEntryId: incomingEntryId,
+                    incomingSong: incomingSong,
+                    outgoingSong: outgoingSong,
+                    incomingBase: incomingBase
+                )
 
-                if !prepared.isOffline {
-                    for _ in 0..<15 {
-                        if prepared.item.isPlaybackLikelyToKeepUp || prepared.item.status == .failed { break }
-                        try await Task.sleep(nanoseconds: 100_000_000)
+                while true {
+                    try await Task.sleep(for: .milliseconds(40))
+                    if self.crossfadeHandedOver {
+                        let elapsed = incomingPlayer.currentTime().seconds
+                        guard elapsed.isFinite else { continue }
+                        let time = elapsed - plan.incomingStart + plan.incomingEntryDelay
+                        self.handoverFade = Float(plan.incomingGain(at: time))
+                        self.applyVolume()
+                        if time >= plan.totalDuration { break }
+                        continue
                     }
-                    guard !Task.isCancelled,
-                          self.current?.videoId == outgoingSong.videoId,
+                    guard self.current?.videoId == outgoingSong.videoId, self.activeCrossfade != nil,
                           prepared.item.status != .failed else {
                         self.cancelCrossfade()
                         return
                     }
-                }
-
-                let incomingBaseVolume = self.volumeFactor(loudnessDb: prepared.loudnessDb, replayGain: prepared.replayGain)
-                let fadeSeconds = max(CrossfadePlanner.minimumFade, min(plan.fadeSeconds, self.duration - self.position))
-                let steps = max(10, Int(fadeSeconds * 20))
-                let stepNs = UInt64((fadeSeconds / Double(steps)) * 1_000_000_000)
-
-                for step in 1...steps {
-                    try await Task.sleep(nanoseconds: stepNs)
-                    guard !Task.isCancelled else { return }
-                    guard self.current?.videoId == outgoingSong.videoId else {
+                    let time = self.precisePosition - plan.outgoingFadeStart
+                    guard time.isFinite, time >= 0 else { continue }
+                    if !self.isCrossfading {
+                        self.isCrossfading = true
+                        self.activeTransitionPlan = plan
+                        self.updateDiagnostics()
+                    }
+                    let outgoingGain = Float(plan.outgoingGain(at: time))
+                    if self.isUsingAudioEngine {
+                        self.audioEnginePlayer.setVolume(self.fade * outgoingGain)
+                    } else {
+                        self.player.volume = self.baseVolume * self.fade * outgoingGain
+                    }
+                    if time >= plan.incomingEntryDelay {
+                        if self.activeCrossfade?.started == false {
+                            self.activeCrossfade?.started = true
+                            self.ensureAudioSessionActive()
+                            incomingPlayer.play()
+                        }
+                        incomingPlayer.volume = incomingBase * self.fade * Float(plan.incomingGain(at: time))
+                    }
+                    if time >= plan.fadeDuration - 0.12, !self.completeCrossfadeHandover() {
                         self.cancelCrossfade()
                         return
                     }
-                    let progress = Double(step) / Double(steps)
-                    self.player.volume = self.baseVolume * self.fade * Float(curve.fadeOut(progress))
-                    incomingPlayer.volume = incomingBaseVolume * self.fade * Float(curve.fadeIn(progress))
                 }
-
-                guard !Task.isCancelled else { return }
-                guard self.current?.videoId == outgoingSong.videoId,
-                      prepared.item.status != .failed else {
-                    self.cancelCrossfade()
-                    return
-                }
-                guard let targetIndex = self.queueState.entries.firstIndex(where: { $0.id == incomingEntryId }) else {
-                    self.cancelCrossfade()
-                    return
-                }
-
-                let oldPlayer = self.player
-                self.streamRecoveryAttempts = 0
-                self.stallRecoveryTask?.cancel()
-                self.stallRecoveryTask = nil
-                self.recordQueueHistory(outgoingSong)
-                self.queueState.jump(to: targetIndex)
-                self.countedPlay = false
-                self.currentLoudnessDb = prepared.loudnessDb
-                self.currentReplayGain = self.loudnessNormalization ? prepared.replayGain : nil
-                self.baseVolume = incomingBaseVolume
-                self.configureAVPlayer(incomingPlayer)
-                self.resourceLoader = prepared.loader
-                self.observe(prepared.item)
-                self.applyVolume()
-
-                oldPlayer.pause()
-                oldPlayer.replaceCurrentItem(with: nil)
-
-                self.crossfadePlayer = nil
-                self.crossfadeResourceLoader = nil
+                self.handoverFade = 1
+                self.crossfadeHandedOver = false
                 self.crossfadeTask = nil
-                self.isCrossfading = false
-
-                let elapsed = incomingPlayer.currentTime().seconds
-                self.position = elapsed.isFinite ? max(0, elapsed) : 0
-                self.duration = 0
-                self.durationSource = .none
-                self.setDuration(
-                    prepared.durationMs.map { Double($0) / 1000 } ?? (Double(incomingSong.durationMs) / 1000),
-                    source: prepared.isOffline ? .catalog : .streamMetadata
-                )
-                if prepared.item.duration.isNumeric {
-                    self.setDuration(prepared.item.duration.seconds, source: .media)
-                }
-                self.updateDiagnostics(
-                    codec: prepared.codec,
-                    bitrateKbps: prepared.bitrateKbps,
-                    isHLS: prepared.isHLS,
-                    isOffline: prepared.isOffline,
-                    loudnessDb: prepared.loudnessDb
-                )
-                self.loadLyrics(for: incomingSong)
-                self.updateNowPlaying()
-                self.saveSession()
+                self.activeTransitionPlan = nil
+                self.applyVolume()
             } catch {
                 self.cancelCrossfade()
             }
         }
     }
 
-    private func prepareItem(for song: Song) async throws -> (
-        item: AVPlayerItem,
-        loader: StreamResourceLoader?,
-        loudnessDb: Double?,
-        durationMs: Int64?,
-        codec: String?,
-        bitrateKbps: Int?,
-        isHLS: Bool,
-        isOffline: Bool,
-        replayGain: ReplayGainInfo?
-    ) {
+    private func rejectCrossfade(_ entryId: Int) {
+        crossfadeRejectedEntryId = entryId
+        cancelCrossfade()
+    }
+
+    @discardableResult
+    private func completeCrossfadeHandover() -> Bool {
+        guard let active = activeCrossfade, active.started,
+              active.prepared.item.status != .failed,
+              current?.videoId == active.outgoingSong.videoId,
+              let targetIndex = queueState.entries.firstIndex(where: { $0.id == active.incomingEntryId }) else { return false }
+        let prepared = active.prepared
+        let incomingPlayer = active.incomingPlayer
+        let incomingSong = active.incomingSong
+        let oldPlayer = player
+        let wasUsingEngine = isUsingAudioEngine
+
+        streamRecoveryAttempts = 0
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = nil
+        recordQueueHistory(active.outgoingSong)
+        finishListening(.finished)
+        queueState.jump(to: targetIndex)
+        countedPlay = false
+        if wasUsingEngine {
+            audioEnginePlayer.stop()
+            isUsingAudioEngine = false
+            gaplessEntryId = nil
+            gaplessRejectedEntryId = nil
+            singTask?.cancel()
+            singTask = nil
+            singBypassed = false
+            singStemsActive = false
+            singState = .notSeparated
+        }
+        transitionBuildTask?.cancel()
+        transitionBuildTask = nil
+        transitionBuildEntryId = nil
+        loudnessTask?.cancel()
+        storedLoudness = nil
+        albumLoudness = nil
+        currentLoudnessDb = prepared.loudnessDb
+        currentReplayGain = prepared.replayGain
+        dropStreamTap()
+        streamTap = prepared.tap
+        streamTapFailed = prepared.tap == nil && streamProcessingWanted && !prepared.isHLS
+        activeCrossfade = nil
+        isCrossfading = false
+        crossfadeHandedOver = true
+        handoverFade = Float(active.plan.incomingGain(at: active.plan.fadeDuration))
+        normalizationRamp?.cancel()
+        baseVolume = active.incomingBase
+        configureAVPlayer(incomingPlayer)
+        resourceLoader = prepared.loader
+        observe(prepared.item)
+        applyVolume()
+
+        oldPlayer.pause()
+        oldPlayer.replaceCurrentItem(with: nil)
+        crossfadePlayer = nil
+        crossfadeResourceLoader = nil
+        resetSectionState(for: incomingSong)
+
+        let elapsed = incomingPlayer.currentTime().seconds
+        position = elapsed.isFinite ? max(0, elapsed) : 0
+        duration = 0
+        durationSource = .none
+        setDuration(
+            prepared.durationMs.map { Double($0) / 1000 } ?? (Double(incomingSong.durationMs) / 1000),
+            source: prepared.isOffline ? .catalog : .streamMetadata
+        )
+        if prepared.item.duration.isNumeric {
+            setDuration(prepared.item.duration.seconds, source: .media)
+        }
+        updateDiagnostics(
+            codec: prepared.codec,
+            bitrateKbps: prepared.bitrateKbps,
+            isHLS: prepared.isHLS,
+            isOffline: prepared.isOffline,
+            loudnessDb: prepared.loudnessDb
+        )
+        diagnostics.loudnessDb = prepared.loudnessDb
+        applyNormalization()
+        refreshLoudnessFacts()
+        refreshEffectsPipeline()
+        if incomingPlayer.timeControlStatus == .paused { incomingPlayer.play() }
+        loadLyrics(for: incomingSong)
+        updateNowPlaying()
+        saveSession()
+        return true
+    }
+
+    private func prepareItem(for song: Song) async throws -> PreparedItem {
         if let offline = library.offline(song.videoId) {
             let item = AVPlayerItem(url: offline.url)
             let dur = Double(song.durationMs) / 1000
             let gain = await replayGain(for: offline.url)
-            return (
-                item,
-                nil,
-                offline.loudnessDb,
-                song.durationMs,
-                Self.inferLocalCodec(from: offline.url),
-                Self.inferLocalBitrateKbps(url: offline.url, duration: dur),
-                false,
-                true,
-                gain
+            let tap = streamProcessingWanted ? await Self.makeTap(for: item) : nil
+            return PreparedItem(
+                item: item,
+                loader: nil,
+                loudnessDb: offline.loudnessDb,
+                durationMs: song.durationMs,
+                codec: Self.inferLocalCodec(from: offline.url),
+                bitrateKbps: Self.inferLocalBitrateKbps(url: offline.url, duration: dur),
+                isHLS: false,
+                isOffline: true,
+                replayGain: gain,
+                albumGain: albumGainByURL[offline.url],
+                tap: tap
             )
         }
 
@@ -2027,16 +2049,19 @@ final class Player: ObservableObject {
         if let peak = Self.peakBitrate(for: quality) {
             item.preferredPeakBitRate = peak
         }
-        return (
-            item,
-            loader,
-            stream.loudnessDb,
-            stream.durationMs,
-            Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
-            stream.bitrate.map { max(1, $0 / 1000) },
-            stream.isHLS,
-            false,
-            nil
+        let tap = streamProcessingWanted && !stream.isHLS ? await Self.makeTap(for: item) : nil
+        return PreparedItem(
+            item: item,
+            loader: loader,
+            loudnessDb: stream.loudnessDb,
+            durationMs: stream.durationMs,
+            codec: Self.parseCodec(from: stream.mimeType, isHLS: stream.isHLS),
+            bitrateKbps: stream.bitrate.map { max(1, $0 / 1000) },
+            isHLS: stream.isHLS,
+            isOffline: false,
+            replayGain: nil,
+            albumGain: nil,
+            tap: tap
         )
     }
 
@@ -2047,22 +2072,35 @@ final class Player: ObservableObject {
         crossfadePlayer?.replaceCurrentItem(with: nil)
         crossfadePlayer = nil
         crossfadeResourceLoader = nil
-        if isCrossfading {
-            isCrossfading = false
+        activeCrossfade = nil
+        crossfadeHandedOver = false
+        let wasFading = isCrossfading || handoverFade != 1
+        isCrossfading = false
+        handoverFade = 1
+        if !engineCrossfadeActive, activeTransitionPlan != nil { activeTransitionPlan = nil }
+        if wasFading {
             applyVolume()
             updateDiagnostics()
         }
     }
 
     private func refreshGapless() {
-        guard isUsingAudioEngine else {
+        guard isUsingAudioEngine, !isSectionLooping else {
+            transitionBuildTask?.cancel()
+            transitionBuildTask = nil
+            transitionBuildEntryId = nil
+            if isUsingAudioEngine, gaplessEntryId != nil || audioEnginePlayer.queuedURL != nil {
+                audioEnginePlayer.cancelQueued()
+                updateDiagnostics()
+            }
             gaplessEntryId = nil
             return
         }
         let entries = queueState.entries
+        let profile = effectiveTransitionProfile
         let target = GaplessPlanner.targetIndex(
-            enabled: gaplessEnabled,
-            crossfadeDuration: crossfadeDuration,
+            enabled: profile.gapless || profile.crossfades,
+            crossfadeDuration: 0,
             repeatMode: repeatMode,
             sleepAtSongEnd: sleepAtSongEnd,
             currentIsLocal: true,
@@ -2072,10 +2110,17 @@ final class Player: ObservableObject {
             index: index,
             queueCount: entries.count,
             duration: duration,
-            position: position
+            position: position,
+            lookahead: profile.crossfades
+                ? TransitionPlanner.leadTime(profile: profile, preroll: 2) + 8
+                : GaplessPlanner.defaultLookahead
         )
         let targetEntry = target.map { entries[$0] }
         if let gaplessEntryId, gaplessEntryId == targetEntry?.id, audioEnginePlayer.queuedURL != nil { return }
+        if let transitionBuildEntryId, transitionBuildEntryId == targetEntry?.id, transitionBuildTask != nil { return }
+        transitionBuildTask?.cancel()
+        transitionBuildTask = nil
+        transitionBuildEntryId = nil
 
         let wasQueued = gaplessEntryId != nil || audioEnginePlayer.queuedURL != nil
         if wasQueued {
@@ -2089,7 +2134,9 @@ final class Player: ObservableObject {
         }
         if let targetEntry, targetEntry.id != gaplessRejectedEntryId,
            let offline = library.offline(targetEntry.song.videoId) {
-            if audioEnginePlayer.queueNext(url: offline.url) {
+            if profile.crossfades, let outgoing = current, let outgoingURL = library.offline(outgoing.videoId)?.url {
+                queueEngineTransition(profile: profile, outgoing: outgoing, outgoingURL: outgoingURL, entry: targetEntry, incomingURL: offline.url)
+            } else if audioEnginePlayer.queueNext(url: offline.url) {
                 gaplessEntryId = targetEntry.id
                 let url = offline.url
                 Task { [weak self] in _ = await self?.replayGain(for: url) }
@@ -2098,6 +2145,44 @@ final class Player: ObservableObject {
             }
         }
         if wasQueued || gaplessEntryId != nil { updateDiagnostics() }
+    }
+
+    private func queueEngineTransition(
+        profile: TransitionProfile, outgoing: Song, outgoingURL: URL, entry: QueueState.Entry, incomingURL: URL
+    ) {
+        let entryId = entry.id
+        let incoming = entry.song
+        let outgoingEntryId = queueState.currentEntry?.id
+        let outgoingDuration = audioEnginePlayer.duration
+        transitionBuildEntryId = entryId
+        transitionBuildTask = Task { [weak self] in
+            let store = AudioAnalysisStore.shared
+            let outgoingAnalysis = await store.cached(outgoing.videoId)
+            let incomingAnalysis = await store.cached(incoming.videoId)
+            let plan = TransitionPlanner.plan(
+                profile: profile,
+                outgoing: .init(duration: outgoingDuration, analysis: outgoingAnalysis),
+                incoming: .init(duration: incomingAnalysis?.durationSeconds ?? Double(incoming.durationMs) / 1000, analysis: incomingAnalysis)
+            )
+            var transition: EngineTransition?
+            if let plan {
+                transition = await Task.detached(priority: .userInitiated) {
+                    TransitionMixBuilder.build(outgoing: outgoingURL, incoming: incomingURL, plan: plan)
+                }.value
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.transitionBuildTask = nil
+            self.transitionBuildEntryId = nil
+            guard self.isUsingAudioEngine, !self.isSectionLooping, self.queueState.currentEntry?.id == outgoingEntryId,
+                  let next = self.nextTransitionIndex, self.queueState.entries[next].id == entryId else { return }
+            if let transition, self.audioEnginePlayer.queueNext(url: incomingURL, transition: transition) {
+                self.gaplessEntryId = entryId
+                _ = await self.replayGain(for: incomingURL)
+            } else {
+                self.gaplessRejectedEntryId = entryId
+            }
+            self.updateDiagnostics()
+        }
     }
 
     private func handleGaplessAdvance() {
@@ -2114,10 +2199,19 @@ final class Player: ObservableObject {
             return
         }
         if let outgoing { recordQueueHistory(outgoing) }
+        finishListening(.finished)
         gaplessEntryId = nil
         gaplessRejectedEntryId = nil
+        crossfadeRejectedEntryId = nil
+        engineCrossfadeActive = false
+        activeTransitionPlan = nil
+        loudnessTask?.cancel()
+        storedLoudness = nil
+        albumLoudness = nil
         queueState.jump(to: newIndex)
         guard let song = current else { return }
+        resetSectionState(for: song)
+        updateTransitionReserve()
         recordPlaybackEvent(.queueTransition, song: outgoing, message: "Gapless hand-over to next track", detail: "now playing: \(song.title)")
         countedPlay = false
         error = nil
@@ -2136,6 +2230,8 @@ final class Player: ObservableObject {
             isOffline: true
         )
         diagnostics.loudnessDb = offline?.loudnessDb
+        refreshLoudnessFacts()
+        requestAnalysisForLocalTracks()
         loadLyrics(for: song)
         updateNowPlaying()
         saveSession()
@@ -2224,22 +2320,33 @@ final class Player: ObservableObject {
         if library.offline(song.videoId) == nil, streamRecoveryAttempts < 2 {
             streamRecoveryAttempts += 1
             let resumeAt = position
-            Task { await Innertube.shared.invalidateStream(song.videoId) }
             recordPlaybackEvent(
                 .recoveryAttempt,
                 song: song,
                 message: "Re-resolving stream (attempt \(streamRecoveryAttempts)/2)",
                 detail: "resuming at \(String(format: "%.1f", resumeAt))s, will resume: \(playbackIntent)"
             )
-            load(autoplay: playbackIntent, seekTo: resumeAt, resetRecovery: false)
+            reloadFromFreshStream(song, resumeAt: resumeAt, autoplay: playbackIntent)
             return
         }
         Task { await BackgroundWorkCoordinator.shared.setPlaybackState(active: false, starting: false) }
+        streamNeedsReload = true
+        player.pause()
         isBuffering = false
         isPlaying = false
         error = Self.describe(err)
         recordPlaybackEvent(.unexpectedStop, song: song, message: "Playback stopped after recovery was exhausted", detail: Self.describe(err))
         updateNowPlaying()
+    }
+
+    private func reloadFromFreshStream(_ song: Song, resumeAt: Double, autoplay: Bool) {
+        loadTask?.cancel()
+        isBuffering = true
+        loadTask = Task { [weak self] in
+            await Innertube.shared.reportStreamBlocked(song.videoId)
+            guard !Task.isCancelled, let self, self.current?.videoId == song.videoId else { return }
+            self.load(autoplay: autoplay, seekTo: resumeAt, resetRecovery: false)
+        }
     }
 
     private func handleAVPlayerStall() {
@@ -2285,7 +2392,9 @@ final class Player: ObservableObject {
                             message: "Stall persisted; re-resolving stream (attempt \(self.streamRecoveryAttempts)/2)",
                             detail: nil
                         )
-                        self.load(autoplay: true, seekTo: self.position, resetRecovery: false)
+                        if let song = self.current {
+                            self.reloadFromFreshStream(song, resumeAt: self.position, autoplay: true)
+                        }
                     } else {
                         self.recordPlaybackEvent(
                             .unexpectedStop,
@@ -2293,6 +2402,12 @@ final class Player: ObservableObject {
                             message: "Stall persisted after recovery was exhausted",
                             detail: nil
                         )
+                        self.streamNeedsReload = true
+                        self.player.pause()
+                        self.isBuffering = false
+                        self.isPlaying = false
+                        self.error = "Playback stopped because the stream stopped responding. Tap play to reconnect."
+                        self.updateNowPlaying()
                     }
                 } else if self.current?.videoId == videoId, self.isPlaying {
                     self.recordPlaybackEvent(.stallRecovered, song: self.current, message: "Stall cleared", detail: nil)
@@ -2304,6 +2419,9 @@ final class Player: ObservableObject {
     }
 
     private func handleCurrentTrackEnded() {
+        if restartSectionAfterTrackEnd() { return }
+        if activeCrossfade?.started == true, completeCrossfadeHandover() { return }
+        finishListening(.finished)
         recordPlaybackEvent(
             .trackEnded,
             song: current,
@@ -2336,6 +2454,7 @@ final class Player: ObservableObject {
     private func tick(_ seconds: Double) {
         guard seconds.isFinite else { return }
         position = seconds
+        trackListening(at: seconds)
         if !countedPlay, let song = current, seconds >= min(30, max(duration, 1) / 2) {
             countedPlay = true
             library.recordPlay(song)
@@ -2352,11 +2471,22 @@ final class Player: ObservableObject {
                 applyVolume()
             }
         }
-        if isUsingAudioEngine, gaplessEntryId == nil, duration > 0, (duration - seconds) <= 15 {
-            refreshGapless()
-        }
         if duration > 0, (duration - seconds) < 25 {
             scheduleNextStreamPrefetch()
+        }
+        guard !isSectionLooping else { return }
+        if isUsingAudioEngine, gaplessEntryId == nil, transitionBuildTask == nil, duration > 0,
+           (duration - seconds) <= max(15, audioEnginePlayer.transitionReserve + 8) {
+            refreshGapless()
+        }
+        if isUsingAudioEngine {
+            let plan = audioEnginePlayer.queuedTransition
+            let active = plan.map { seconds >= $0.outgoingFadeStart } ?? false
+            if active != engineCrossfadeActive {
+                engineCrossfadeActive = active
+                activeTransitionPlan = active ? plan : nil
+                updateDiagnostics()
+            }
         }
         if autoplay, repeatMode != .all, index == queue.count - 1, duration > 0, duration - seconds < 25, radioTask == nil {
             extendWithRadio()
@@ -2375,6 +2505,11 @@ final class Player: ObservableObject {
         radioTask = Task { [weak self] in
             defer { Task { @MainActor in self?.radioTask = nil } }
             guard let self else { return }
+            guard await NetworkMonitor.shared.status.isConnected else {
+                self.recordPlaybackEvent(.radioAdvanceSkipped, song: seed, message: "Radio skipped while offline", detail: nil)
+                self.endPendingRadioAdvanceOffline()
+                return
+            }
             do {
                 let more = try await MusicRepository.radio(after: seed)
                 guard !Task.isCancelled else { return }
@@ -2421,6 +2556,16 @@ final class Player: ObservableObject {
             isPlaying = false
             updateNowPlaying()
         }
+    }
+
+    private func endPendingRadioAdvanceOffline() {
+        guard radioAdvancePending else { return }
+        radioAdvancePending = false
+        pendingRadioSeedVideoId = nil
+        pendingRadioSeedPosition = 0
+        isBuffering = false
+        isPlaying = false
+        updateNowPlaying()
     }
 
     private func failPendingRadioAdvance(reason: String) {
@@ -2588,6 +2733,7 @@ final class Player: ObservableObject {
         loudnessDb: Double? = nil
     ) {
         let route = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "Speaker"
+        refreshEffectsPipeline(isHLS: isHLS ?? diagnostics.isHLS)
         diagnostics = AudioDiagnostics(
             codec: codec ?? diagnostics.codec,
             bitrateKbps: bitrateKbps ?? diagnostics.bitrateKbps,
@@ -2595,12 +2741,15 @@ final class Player: ObservableObject {
             isOffline: isOffline ?? diagnostics.isOffline,
             outputRoute: route,
             isEqualizerActive: isEqualizerActive,
-            isCrossfadeActive: isCrossfading,
+            isCrossfadeActive: isCrossfading || engineCrossfadeActive,
             loudnessDb: loudnessDb ?? diagnostics.loudnessDb,
             replayGainDb: loudnessNormalization ? currentReplayGain?.gainDb : nil,
             replayGainPeak: loudnessNormalization ? currentReplayGain?.peak : nil,
             replayGainSource: loudnessNormalization ? currentReplayGain?.source : nil,
-            isGaplessQueued: isUsingAudioEngine && gaplessEntryId != nil
+            isGaplessQueued: isUsingAudioEngine && gaplessEntryId != nil,
+            normalizationGainDb: loudnessGain.basis == .off || loudnessGain.basis == .unmeasured ? nil : loudnessGain.gainDb,
+            normalizationBasis: loudnessGain.basis.rawValue,
+            effectsPipeline: effectsPipeline
         )
     }
 
@@ -2716,6 +2865,11 @@ final class Player: ObservableObject {
                 self.updateDiagnostics()
             }
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.verifyPlaybackAfterForeground()
+            }
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -2732,6 +2886,23 @@ final class Player: ObservableObject {
                     self.load(autoplay: shouldPlay, seekTo: resumeAt)
                 }
             }
+        }
+    }
+
+    private func verifyPlaybackAfterForeground() {
+        guard playbackIntent, !wasInterruptedWhilePlaying, !isUsingAudioEngine, let song = current, player.currentItem != nil else { return }
+        let before = position
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.playbackIntent, !self.wasInterruptedWhilePlaying, !self.isUsingAudioEngine,
+                  self.current?.videoId == song.videoId, abs(self.position - before) < 0.25 else { return }
+            self.recordPlaybackEvent(
+                .recoveryAttempt,
+                song: song,
+                message: "Playback wasn't advancing after returning to the app; reloading the stream",
+                detail: Self.accessLogSummary(for: self.player.currentItem)
+            )
+            self.reloadFromFreshStream(song, resumeAt: self.position, autoplay: true)
         }
     }
 
@@ -2765,6 +2936,7 @@ final class Player: ObservableObject {
         ]
         if let album = song.albumName { info[MPMediaItemPropertyAlbumTitle] = album }
         if let isrc = currentSongISRC { info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc }
+        info.merge(MotionArtworkManager.shared.nowPlayingAnimatedArtworkInfo(for: song)) { _, new in new }
         let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo
         if artworkFor == song.videoId, let art = existing?[MPMediaItemPropertyArtwork] { info[MPMediaItemPropertyArtwork] = art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2828,10 +3000,12 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         let task: Task<URL?, Never> = lock.withLock {
             if let existing = refreshTask { return existing }
             let created = Task<URL?, Never> { [weak self, videoId] in
-                await Innertube.shared.invalidateStream(videoId)
+                await Innertube.shared.reportStreamBlocked(videoId)
                 guard let fresh = try? await Innertube.shared.stream(videoId, forceRefresh: true), !fresh.isHLS else {
                     return nil
                 }
+                let known = self?.lock.withLock { self?.knownLength }
+                if let known, let length = fresh.contentLength, known != length { return nil }
                 self?.lock.withLock {
                     self?.currentURL = fresh.url
                     self?.currentHeaders = fresh.headers
@@ -2861,7 +3035,7 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 var remaining = Int64(dataReq?.requestedLength ?? 2)
                 if infoReq != nil && dataReq == nil { remaining = 2 }
                 let chunkSize: Int64 = 512 * 1024
-                var refreshedOnce = false
+                var refreshes = 0
 
                 while remaining > 0 {
                     try Task.checkCancellation()
@@ -2873,8 +3047,8 @@ private final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
                     let (data, response) = try await fetchWithTransientRetry(req)
                     let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    if (code == 403 || code == 410), !refreshedOnce {
-                        refreshedOnce = true
+                    if (code == 403 || code == 410), refreshes < 2 {
+                        refreshes += 1
                         if await refreshExpiredStreamURL() {
                             continue
                         }

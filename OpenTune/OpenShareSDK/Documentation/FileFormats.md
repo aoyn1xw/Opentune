@@ -488,6 +488,17 @@ skipped and counted in a warning; saved albums list no songs and are skipped wit
 streaming-history files are refused. The export arrives as a zip; extract it first, because the
 codec reads the JSON files only.
 
+## Export formats
+
+Open Share Export offers five of these formats (`OpenShareExportFormat`): `.openShare`,
+`.propertyListXML`, `.xml`, `.json` and `.csv`. The other writable formats (binary property list,
+M3U, M3U8, PLS, XSPF, plain text) remain available through `OpenShareClient.export` and
+`convert`. Which fields each export format keeps, and how the loss preview is produced, is
+described in [Export](Export.md).
+
+All five export formats keep song order and repeated songs. The `.openshare` and property list
+formats round-trip a playlist without any loss; this is asserted by `ExportTests`.
+
 ## Conversion APIs
 
 All file operations go through `OpenShareClient`. The serialization, file IO and converter

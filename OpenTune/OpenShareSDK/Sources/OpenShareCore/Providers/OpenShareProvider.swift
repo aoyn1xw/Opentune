@@ -14,6 +14,7 @@ public struct OpenShareProviderCapabilities: OptionSet, Codable, Hashable, Senda
     public static let releaseDates = OpenShareProviderCapabilities(rawValue: 1 << 7)
     public static let summaries = OpenShareProviderCapabilities(rawValue: 1 << 8)
     public static let shortLinks = OpenShareProviderCapabilities(rawValue: 1 << 9)
+    public static let batches = OpenShareProviderCapabilities(rawValue: 1 << 10)
 }
 
 public enum OpenShareAuthorizationRequirement: String, Codable, Hashable, Sendable {
@@ -89,6 +90,18 @@ public struct OpenShareRetrievalProgress: Hashable, Sendable {
     }
 }
 
+public struct OpenSharePlaylistBatch: Hashable, Sendable {
+    public var tracks: [OpenShareTrack]
+    public var totalTracks: Int?
+    public var nextOffset: Int?
+
+    public init(tracks: [OpenShareTrack], totalTracks: Int? = nil, nextOffset: Int? = nil) {
+        self.tracks = tracks
+        self.totalTracks = totalTracks
+        self.nextOffset = nextOffset
+    }
+}
+
 public protocol OpenShareProvider: Sendable {
     var id: OpenShareProviderID { get }
     var displayName: String { get }
@@ -106,6 +119,8 @@ public protocol OpenShareProvider: Sendable {
         for reference: OpenSharePlaylistReference,
         progress: (@Sendable (OpenShareRetrievalProgress) -> Void)?
     ) async throws -> OpenSharePlaylist
+
+    func playlistBatch(for reference: OpenSharePlaylistReference, offset: Int, limit: Int) async throws -> OpenSharePlaylistBatch
 }
 
 public extension OpenShareProvider {
@@ -115,6 +130,10 @@ public extension OpenShareProvider {
 
     func summary(for reference: OpenSharePlaylistReference) async throws -> OpenSharePlaylistSummary {
         throw OpenShareError.unsupportedFormat("\(displayName) doesn't offer playlist previews.")
+    }
+
+    func playlistBatch(for reference: OpenSharePlaylistReference, offset: Int, limit: Int) async throws -> OpenSharePlaylistBatch {
+        throw OpenShareError.unsupportedFormat("\(displayName) playlists can't be read in batches.")
     }
 
     func authorizationStatus() async -> OpenShareAuthorizationStatus {

@@ -281,9 +281,14 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
     package var truncatedTrackCount: Int = 0
     package var reconciliationUnverified: Bool = false
     package var possiblyTruncated: Bool = false
+    package var nextBatchOffset: Int? = nil
+
+    public static let batchSize = 100
+
+    public var hasNextBatch: Bool { nextBatchOffset != nil && status.isTerminal && destinationPlaylist != nil }
 
     public var retrievalIncomplete: Bool {
-        if possiblyTruncated || truncatedTrackCount > 0 { return true }
+        if possiblyTruncated || truncatedTrackCount > 0 || nextBatchOffset != nil { return true }
         guard let reported = reportedTotalTracks else { return false }
         return reported > items.count + skippedEpisodeCount + skippedUnavailableCount
     }
@@ -345,6 +350,7 @@ public struct OpenShareTransferSession: Codable, Hashable, Sendable, Identifiabl
         truncatedTrackCount = try container.decodeIfPresent(Int.self, forKey: .truncatedTrackCount) ?? 0
         reconciliationUnverified = try container.decodeIfPresent(Bool.self, forKey: .reconciliationUnverified) ?? false
         possiblyTruncated = try container.decodeIfPresent(Bool.self, forKey: .possiblyTruncated) ?? false
+        nextBatchOffset = try container.decodeIfPresent(Int.self, forKey: .nextBatchOffset)
     }
 
     public var counts: OpenShareTransferCounts { OpenShareTransferCounts(items: items) }
