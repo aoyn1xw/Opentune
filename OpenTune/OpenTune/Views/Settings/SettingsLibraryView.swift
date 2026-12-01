@@ -8,7 +8,7 @@ struct LibrarySettingsView: View {
     @AppStorage("library.layoutGrid") private var libraryGrid = false
     @AppStorage("discovery.personalizationEnabled") private var personalizationEnabled = true
 
-    @State private var exportURL: URL?
+    @State private var exportFile: SettingsExportFile?
     @State private var errorMessage: String?
     @State private var confirmResetProfile = false
 
@@ -79,10 +79,7 @@ struct LibrarySettingsView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .sheet(item: Binding(
-            get: { exportURL.map { SettingsExportFile(url: $0) } },
-            set: { if $0 == nil { exportURL = nil } }
-        )) { item in
+        .sheet(item: $exportFile) { item in
             ShareSheet(items: [item.url])
         }
         .confirmationDialog("Clear listening history & reset recommendations?", isPresented: $confirmResetProfile, titleVisibility: .visible) {
@@ -95,13 +92,13 @@ struct LibrarySettingsView: View {
     }
 
     private func exportLibraryBackup() {
-        exportURL = nil
+        exportFile = nil
         do {
             let data = try library.exportBackup()
             let filename = "OpenTune-Backup-\(Int(Date().timeIntervalSince1970)).json"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
             try data.write(to: url, options: .atomic)
-            exportURL = url
+            exportFile = SettingsExportFile(url: url)
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -30,9 +30,12 @@ struct LibraryView: View {
     @State private var activeSheet: LibrarySheet?
     @State private var recentsSection: RecentsSection = .added
 
-    @State private var showAudioImporter = false
+    private enum ActiveImporter {
+        case audio, backup
+    }
+
+    @State private var activeImporter: ActiveImporter?
     @State private var showBackupExporter = false
-    @State private var showBackupImporter = false
     @State private var backupDocument = LibraryBackupDocument(data: Data())
     @State private var statusBanner: String?
     @State private var errorMessage: String?
@@ -233,11 +236,21 @@ struct LibraryView: View {
             }
         }
         .fileImporter(
-            isPresented: $showAudioImporter,
-            allowedContentTypes: supportedAudioTypes,
-            allowsMultipleSelection: true
+            isPresented: Binding(
+                get: { activeImporter != nil },
+                set: { if !$0 { activeImporter = nil } }
+            ),
+            allowedContentTypes: activeImporter == .backup ? [.json] : supportedAudioTypes,
+            allowsMultipleSelection: activeImporter != .backup
         ) { result in
-            handleAudioImport(result)
+            let importer = activeImporter
+            activeImporter = nil
+            switch importer {
+            case .backup:
+                handleBackupImport(result)
+            case .audio, nil:
+                handleAudioImport(result)
+            }
         }
         .fileExporter(
             isPresented: $showBackupExporter,
@@ -272,13 +285,6 @@ struct LibraryView: View {
                 renamingFolder = nil
             }
             Button("Cancel", role: .cancel) { renamingFolder = nil }
-        }
-        .fileImporter(
-            isPresented: $showBackupImporter,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            handleBackupImport(result)
         }
     }
 
@@ -339,7 +345,7 @@ struct LibraryView: View {
                 Divider()
 
                 Button {
-                    showAudioImporter = true
+                    activeImporter = .audio
                 } label: {
                     Label("Import Audio Files", systemImage: "square.and.arrow.down")
                 }
@@ -358,7 +364,7 @@ struct LibraryView: View {
                     Label("Export Backup", systemImage: "square.and.arrow.up")
                 }
                 Button {
-                    showBackupImporter = true
+                    activeImporter = .backup
                 } label: {
                     Label("Import Backup", systemImage: "arrow.down.doc")
                 }
@@ -1607,20 +1613,19 @@ struct ImportedListView: View {
             FuzzyMatcher.matches(query: searchText, in: [$0.title, $0.artist, $0.albumName ?? ""])
         }
         let sorted = filtered.sorted { lhs, rhs in
-            let ordered: Bool
+            let (a, b) = sortAscending ? (lhs, rhs) : (rhs, lhs)
             switch sortFieldRaw {
             case "Artist":
-                ordered = lhs.artist.localizedCaseInsensitiveCompare(rhs.artist) == .orderedAscending
+                return a.artist.localizedCaseInsensitiveCompare(b.artist) == .orderedAscending
             case "Album":
-                ordered = (lhs.albumName ?? "").localizedCaseInsensitiveCompare(rhs.albumName ?? "") == .orderedAscending
+                return (a.albumName ?? "").localizedCaseInsensitiveCompare(b.albumName ?? "") == .orderedAscending
             case "Date Added":
-                ordered = (library.dateAdded(for: lhs.videoId) ?? .distantPast) < (library.dateAdded(for: rhs.videoId) ?? .distantPast)
+                return (library.dateAdded(for: a.videoId) ?? .distantPast) < (library.dateAdded(for: b.videoId) ?? .distantPast)
             case "Play Count":
-                ordered = library.playCount(for: lhs.videoId) < library.playCount(for: rhs.videoId)
+                return library.playCount(for: a.videoId) < library.playCount(for: b.videoId)
             default:
-                ordered = lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
             }
-            return sortAscending ? ordered : !ordered
         }
         importedMemo.key = key
         importedMemo.songs = sorted
@@ -1761,18 +1766,26 @@ struct ImportedListView: View {
             case .success(let urls):
                 Task {
                     var importedCount = 0
+                    var lastError: Error?
                     for url in urls {
-                        if (try? await library.importLocalAudio(from: url)) != nil {
+                        do {
+                            _ = try await library.importLocalAudio(from: url)
                             importedCount += 1
+                        } catch {
+                            lastError = error
                         }
                     }
                     if importedCount > 0 {
                         Haptics.notification(.success)
                         statusMessage = "Imported \(importedCount) audio \(importedCount == 1 ? "file" : "files")."
+                    } else if let lastError {
+                        errorMessage = "Import failed: \(lastError.localizedDescription)"
                     }
                 }
             case .failure(let error):
-                errorMessage = "Import failed: \(error.localizedDescription)"
+                if (error as? CocoaError)?.code != .userCancelled {
+                    errorMessage = "Import failed: \(error.localizedDescription)"
+                }
             }
         }
         .alert("Import", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
@@ -1876,20 +1889,19 @@ struct ImportedListView: View {
     private func filteredAndSorted(_ songs: [Song]) -> [Song] {
         let filtered = filteredSongs(songs)
         return filtered.sorted { lhs, rhs in
-            let ordered: Bool
+            let (a, b) = sortAscending ? (lhs, rhs) : (rhs, lhs)
             switch sortField {
             case .title:
-                ordered = lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
             case .artist:
-                ordered = lhs.artist.localizedCaseInsensitiveCompare(rhs.artist) == .orderedAscending
+                return a.artist.localizedCaseInsensitiveCompare(b.artist) == .orderedAscending
             case .album:
-                ordered = (lhs.albumName ?? "").localizedCaseInsensitiveCompare(rhs.albumName ?? "") == .orderedAscending
+                return (a.albumName ?? "").localizedCaseInsensitiveCompare(b.albumName ?? "") == .orderedAscending
             case .dateAdded:
-                ordered = (library.dateAdded(for: lhs.videoId) ?? .distantPast) < (library.dateAdded(for: rhs.videoId) ?? .distantPast)
+                return (library.dateAdded(for: a.videoId) ?? .distantPast) < (library.dateAdded(for: b.videoId) ?? .distantPast)
             case .playCount:
-                ordered = library.playCount(for: lhs.videoId) < library.playCount(for: rhs.videoId)
+                return library.playCount(for: a.videoId) < library.playCount(for: b.videoId)
             }
-            return sortAscending ? ordered : !ordered
         }
     }
 
@@ -1920,18 +1932,26 @@ struct ImportedListView: View {
         case .success(let urls):
             Task {
                 var importedCount = 0
+                var lastError: Error?
                 for url in urls {
-                    if (try? await library.importLocalAudio(from: url)) != nil {
+                    do {
+                        _ = try await library.importLocalAudio(from: url)
                         importedCount += 1
+                    } catch {
+                        lastError = error
                     }
                 }
                 if importedCount > 0 {
                     Haptics.notification(.success)
                     statusBanner = "Imported \(importedCount) audio \(importedCount == 1 ? "file" : "files")."
+                } else if let lastError {
+                    errorMessage = "Import failed: \(lastError.localizedDescription)"
                 }
             }
         case .failure(let error):
-            errorMessage = "Import failed: \(error.localizedDescription)"
+            if (error as? CocoaError)?.code != .userCancelled {
+                errorMessage = "Import failed: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1951,7 +1971,9 @@ struct ImportedListView: View {
                 errorMessage = "Couldn't restore backup: \(error.localizedDescription)"
             }
         case .failure(let error):
-            errorMessage = "Couldn't open backup file: \(error.localizedDescription)"
+            if (error as? CocoaError)?.code != .userCancelled {
+                errorMessage = "Couldn't open backup file: \(error.localizedDescription)"
+            }
         }
     }
 }
@@ -2482,7 +2504,9 @@ struct LocalPlaylistView: View {
                         .listRowBackground(Color.clear)
                     }
                     .onDelete { offsets in
-                        library.remove(offsets.map { p.songs[$0].videoId }, from: id)
+                        var songs = p.songs
+                        songs.remove(atOffsets: offsets)
+                        library.reorder(id, songs)
                     }
                     .onMove { from, to in
                         var songs = p.songs
@@ -2674,9 +2698,7 @@ struct BulkPlaylistPicker: View {
 
                 ForEach(library.playlists) { playlist in
                     Button {
-                        for song in songs {
-                            library.add(song, to: playlist.id)
-                        }
+                        library.add(songs, to: playlist.id)
                         Haptics.notification(.success)
                         onComplete()
                         dismiss()

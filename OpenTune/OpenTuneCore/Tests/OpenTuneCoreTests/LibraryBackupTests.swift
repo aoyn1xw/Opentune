@@ -110,6 +110,44 @@ import Testing
         _ = try JSONDecoder().decode(LibraryStore.Document.self, from: data)
     }
 
+    @Test func failedSynchronousSaveRemainsDirtyAndFlushesLater() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Library", isDirectory: true)
+        let store = LibraryStore(directory: directory)
+        store.createPlaylist("Initial playlist")
+        try store.saveNow()
+
+        try withBlockedDirectory(directory) { _ in
+            store.createPlaylist("Pending sync save")
+            #expect(store.lastSaveError != nil)
+        }
+
+        store.flushSync()
+        #expect(store.lastSaveError == nil)
+        let reopened = LibraryStore(directory: directory)
+        #expect(reopened.playlists.map(\.name) == ["Initial playlist", "Pending sync save"])
+    }
+
+    @Test func deinitDoesNotDeadlockWithPendingSessionSave() throws {
+        let directory = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let song = Song(videoId: "session-song", title: "Session", artist: "Artist")
+        do {
+            let store = LibraryStore(directory: directory)
+            store.saveSession(PlaybackSessionState(
+                queue: [song],
+                index: 0,
+                position: 12,
+                shuffled: false,
+                repeatMode: "off"
+            ))
+            store.recordSearch("pending")
+        }
+        let reopened = LibraryStore(directory: directory)
+        #expect(reopened.snapshot().searches == ["pending"])
+    }
+
     private func temporaryFolder() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -77,6 +77,8 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    private static let queueKey = DispatchSpecificKey<UInt8>()
+
     private let file: URL
     private let queue = DispatchQueue(label: "opentune.library")
     private var doc: Document
@@ -110,6 +112,7 @@ public final class LibraryStore: @unchecked Sendable {
     public let directory: URL
 
     public init(directory: URL) {
+        queue.setSpecific(key: Self.queueKey, value: 1)
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         file = directory.appendingPathComponent("library.json")
@@ -141,12 +144,17 @@ public final class LibraryStore: @unchecked Sendable {
     }
 
     deinit {
-        queue.sync {
-            pendingSaveWorkItem?.cancel()
-            pendingSaveWorkItem = nil
-            if isDirty {
-                _ = saveLocked()
+        let flush = {
+            self.pendingSaveWorkItem?.cancel()
+            self.pendingSaveWorkItem = nil
+            if self.isDirty {
+                _ = self.saveLocked()
             }
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
+            flush()
+        } else {
+            queue.sync(execute: flush)
         }
     }
 
@@ -821,7 +829,8 @@ public final class LibraryStore: @unchecked Sendable {
     }
 
     public func saveSession(_ state: PlaybackSessionState) {
-        queue.async { [self] in
+        queue.async { [weak self] in
+            guard let self else { return }
             doc.playbackSession = state
             scheduleSaveLocked()
         }
@@ -1018,6 +1027,7 @@ public final class LibraryStore: @unchecked Sendable {
 
     @discardableResult
     private func save() -> Bool {
+        isDirty = true
         pendingSaveWorkItem?.cancel()
         pendingSaveWorkItem = nil
         return saveLocked()
